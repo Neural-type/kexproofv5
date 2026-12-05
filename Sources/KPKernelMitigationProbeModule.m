@@ -54,7 +54,7 @@ typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t use
         [report appendString:@"  csops status unavailable\n"];
     }
 
-    [report appendString:@"\n--- Phase 2: Benign VM Protect & CoW Boundary Check ---\n"];
+    [report appendString:@"\n--- Phase 2: Benign VM Protect, CoW & Shared Remap Check ---\n"];
     vm_address_t addr = 0;
     kern_return_t kr = vm_allocate(mach_task_self(), &addr, 16384, VM_FLAGS_ANYWHERE);
     if (kr == KERN_SUCCESS && addr != 0) {
@@ -64,8 +64,23 @@ typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t use
         vm_prot_t curProt = 0, maxProt = 0;
         kern_return_t rkr = vm_remap(mach_task_self(), &alias, 16384, 0, VM_FLAGS_ANYWHERE,
                                      mach_task_self(), addr, TRUE, &curProt, &maxProt, VM_INHERIT_COPY);
-        [report appendFormat:@"  vm_allocate=OK prot_ro=0x%x cow_remap=0x%x curProt=0x%x maxProt=0x%x\n",
+        vm_address_t sharedAlias = 0;
+        vm_prot_t sCur = 0, sMax = 0;
+        kern_return_t skr = vm_remap(mach_task_self(), &sharedAlias, 16384, 0, VM_FLAGS_ANYWHERE,
+                                     mach_task_self(), addr, FALSE, &sCur, &sMax, VM_INHERIT_SHARE);
+        vm_address_t rAddr = alias;
+        vm_size_t rSize = 0;
+        vm_region_basic_info_data_64_t rInfo = {0};
+        mach_msg_type_number_t rCnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objName = MACH_PORT_NULL;
+        kern_return_t qkr = vm_region_64(mach_task_self(), &rAddr, &rSize, VM_REGION_BASIC_INFO_64,
+                                         (vm_region_info_t)&rInfo, &rCnt, &objName);
+        if (objName != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), objName);
+        [report appendFormat:@"  vm_allocate=OK prot_ro=0x%x cow_remap=0x%x cur=0x%x max=0x%x\n",
          pkr, rkr, curProt, maxProt];
+        [report appendFormat:@"  shared_remap=0x%x cur=0x%x max=0x%x region64=0x%x(share=%u prot=0x%x/0x%x)\n",
+         skr, sCur, sMax, qkr, rInfo.share_mode, rInfo.protection, rInfo.max_protection];
+        if (sharedAlias) vm_deallocate(mach_task_self(), sharedAlias, 16384);
         if (alias) vm_deallocate(mach_task_self(), alias, 16384);
         vm_deallocate(mach_task_self(), addr, 16384);
     } else {

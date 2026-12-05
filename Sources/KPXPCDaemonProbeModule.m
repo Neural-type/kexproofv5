@@ -20,6 +20,7 @@ typedef void (*KPXPCConnCancelFn)(xpc_connection_t conn);
 typedef void (*KPXPCSendWithReplyFn)(xpc_connection_t conn, xpc_object_t msg, dispatch_queue_t q, void (^handler)(xpc_object_t reply));
 typedef xpc_object_t (*KPXPCDictCreateFn)(const char *const *keys, const void *values, size_t count);
 typedef void (*KPXPCDictSetStringFn)(xpc_object_t dict, const char *key, const char *val);
+typedef void (*KPXPCDictSetInt64Fn)(xpc_object_t dict, const char *key, int64_t val);
 typedef xpc_type_t (*KPXPCGetTypeFn)(xpc_object_t obj);
 typedef const char *(*KPXPCTypeGetNameFn)(xpc_type_t type);
 typedef char *(*KPXPCCopyDescFn)(xpc_object_t obj);
@@ -33,6 +34,7 @@ typedef struct {
     KPXPCSendWithReplyFn sendWithReply;
     KPXPCDictCreateFn dictCreate;
     KPXPCDictSetStringFn dictSetString;
+    KPXPCDictSetInt64Fn dictSetInt64;
     KPXPCGetTypeFn getType;
     KPXPCTypeGetNameFn typeName;
     KPXPCCopyDescFn copyDesc;
@@ -49,6 +51,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         api.sendWithReply = (KPXPCSendWithReplyFn)dlsym(RTLD_DEFAULT, "xpc_connection_send_message_with_reply");
         api.dictCreate = (KPXPCDictCreateFn)dlsym(RTLD_DEFAULT, "xpc_dictionary_create");
         api.dictSetString = (KPXPCDictSetStringFn)dlsym(RTLD_DEFAULT, "xpc_dictionary_set_string");
+        api.dictSetInt64 = (KPXPCDictSetInt64Fn)dlsym(RTLD_DEFAULT, "xpc_dictionary_set_int64");
         api.getType = (KPXPCGetTypeFn)dlsym(RTLD_DEFAULT, "xpc_get_type");
         api.typeName = (KPXPCTypeGetNameFn)dlsym(RTLD_DEFAULT, "xpc_type_get_name");
         api.copyDesc = (KPXPCCopyDescFn)dlsym(RTLD_DEFAULT, "xpc_copy_description");
@@ -73,19 +76,16 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     if (self) {
         _identifier = @"v5.xpc.daemons";
         _title = @"XPC Daemon Reachability";
-        _subtitle = @"27.2/27.2.1 diff Mach services: revisiond, linkd, aned, containermanagerd";
+        _subtitle = @"27.2/27.2.1 diff Mach services + sb=0 full reply & schema checks";
         _icon = @"antenna.radiowaves.left.and.right";
         _section = KPTestSectionKernelProbes;
     }
     return self;
 }
 
-- (NSString *)probeService:(const char *)name note:(const char *)note api:(const KPXPCAPI *)xpc {
-    int sb = KPSandboxCheckSoft("mach-lookup", 2, name);
+- (NSString *)sendDict:(xpc_object_t)msg toService:(const char *)name timeoutMs:(int64_t)timeoutMs api:(const KPXPCAPI *)xpc {
     xpc_connection_t conn = xpc->create(name, NULL, 0);
-    if (!conn) {
-        return [NSString stringWithFormat:@"  %-48s sb=%d conn=NULL (%s)\n", name, sb, note];
-    }
+    if (!conn) return @"conn=NULL";
 
     __block NSString *replySummary = @"TIMEOUT";
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -95,13 +95,8 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     });
     xpc->resume(conn);
 
-    xpc_object_t ping = xpc->dictCreate(NULL, NULL, 0);
-    if (xpc->dictSetString) {
-        xpc->dictSetString(ping, "kp_probe", "status");
-    }
-
     dispatch_queue_t rq = dispatch_queue_create("com.stealth.kexproofv5.xpc", DISPATCH_QUEUE_SERIAL);
-    xpc->sendWithReply(conn, ping, rq, ^(xpc_object_t reply) {
+    xpc->sendWithReply(conn, msg, rq, ^(xpc_object_t reply) {
         if (!reply) {
             replySummary = @"NULL_REPLY";
         } else {
@@ -111,19 +106,32 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
             NSString *dstr = desc ? [NSString stringWithUTF8String:desc] : @"";
             if (desc) free(desc);
             dstr = [[dstr stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
-                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-            if (dstr.length > 96) {
-                dstr = [[dstr substringToIndex:96] stringByAppendingString:@"..."];
+                    stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+            while ([dstr containsString:@"  "]) {
+                dstr = [dstr stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+            }
+            dstr = [dstr stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            if (dstr.length > 260) {
+                dstr = [[dstr substringToIndex:260] stringByAppendingString:@"..."];
             }
             replySummary = [NSString stringWithFormat:@"type=%s %@", tname ?: "?", dstr];
         }
         dispatch_semaphore_signal(sem);
     });
 
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1200 * NSEC_PER_MSEC)));
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeoutMs * NSEC_PER_MSEC));
     xpc->cancel(conn);
+    return replySummary;
+}
 
-    return [NSString stringWithFormat:@"  %-48s sb=%d %@ (%s)\n", name, sb, replySummary, note];
+- (NSString *)probeService:(const char *)name note:(const char *)note api:(const KPXPCAPI *)xpc {
+    int sb = KPSandboxCheckSoft("mach-lookup", 2, name);
+    xpc_object_t ping = xpc->dictCreate(NULL, NULL, 0);
+    if (xpc->dictSetString) {
+        xpc->dictSetString(ping, "kp_probe", "status");
+    }
+    NSString *reply = [self sendDict:ping toService:name timeoutMs:1200 api:xpc];
+    return [NSString stringWithFormat:@"  %-48s sb=%d %@ (%s)\n", name, sb, reply, note];
 }
 
 - (NSString *)runReport {
@@ -137,6 +145,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         return report;
     }
 
+    [report appendString:@"--- Phase 1: Service Matrix (260-char full reply) ---\n"];
     struct { const char *name; const char *note; } services[] = {
         { "com.apple.revisiond", "Storage CVE-2026-112487 / revisiond.md" },
         { "com.apple.containermanagerd", "Container manager" },
@@ -153,6 +162,29 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     size_t count = sizeof(services) / sizeof(services[0]);
     for (size_t i = 0; i < count; i++) {
         [report appendString:[self probeService:services[i].name note:services[i].note api:xpc]];
+    }
+
+    [report appendString:@"\n--- Phase 2: sb=0 Schema Handshake Probes ---\n"];
+    if (xpc->dictSetString && xpc->dictSetInt64) {
+        xpc_object_t rev1 = xpc->dictCreate(NULL, NULL, 0);
+        xpc->dictSetString(rev1, "command", "status");
+        [report appendFormat:@"  revisiond [command=status] -> %@\n",
+         [self sendDict:rev1 toService:"com.apple.revisiond" timeoutMs:1200 api:xpc]];
+
+        xpc_object_t rev2 = xpc->dictCreate(NULL, NULL, 0);
+        xpc->dictSetInt64(rev2, "GSMessageType", 0);
+        [report appendFormat:@"  revisiond [GSMessageType=0] -> %@\n",
+         [self sendDict:rev2 toService:"com.apple.revisiond" timeoutMs:1200 api:xpc]];
+
+        xpc_object_t mcm1 = xpc->dictCreate(NULL, NULL, 0);
+        xpc->dictSetInt64(mcm1, "Command", 0);
+        [report appendFormat:@"  containermanagerd [Command=0] -> %@\n",
+         [self sendDict:mcm1 toService:"com.apple.containermanagerd" timeoutMs:1200 api:xpc]];
+
+        xpc_object_t cm1 = xpc->dictCreate(NULL, NULL, 0);
+        xpc->dictSetString(cm1, "op", "ping");
+        [report appendFormat:@"  mediaplaybackd [op=ping] -> %@\n",
+         [self sendDict:cm1 toService:"com.apple.coremedia.mediaplaybackd.bytestream.xpc" timeoutMs:1200 api:xpc]];
     }
 
     [report appendString:@"\nVERDICT: XPC_MATRIX_COMPLETE\n"];

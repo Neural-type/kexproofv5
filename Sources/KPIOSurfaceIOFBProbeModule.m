@@ -2,6 +2,7 @@
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
 #import <IOSurface/IOSurfaceRef.h>
+#import <mach/mach.h>
 
 @interface KPIOSurfaceIOFBProbeModule ()
 @property (nonatomic, copy) NSString *identifier;
@@ -17,8 +18,8 @@
     self = [super init];
     if (self) {
         _identifier = @"v5.iosurface.iofb";
-        _title = @"IOSurface & IOMFB State Audit";
-        _subtitle = @"27.2 kext diff: IOSurface lock/map & IOMobileFramebufferUserClient";
+        _title = @"IOSurface & IOKit Open Surface";
+        _subtitle = @"27.2 kext diff: IOSurface lock/useCount/port & open UserClient ucType audit";
         _icon = @"rectangle.3.group";
         _section = KPTestSectionKernelProbes;
     }
@@ -27,10 +28,10 @@
 
 - (NSString *)runReport {
     NSMutableString *report = [NSMutableString string];
-    [report appendString:@"=== KexProofV5 · IOSurface & IOMFB State Audit ===\n"];
+    [report appendString:@"=== KexProofV5 · IOSurface & IOKit Open Surface ===\n"];
     [report appendFormat:@"iOS %@ uid=%d\n", UIDevice.currentDevice.systemVersion, getuid()];
 
-    [report appendString:@"\n--- Phase 1: IOSurface Allocation & Lock Telemetry ---\n"];
+    [report appendString:@"\n--- Phase 1: IOSurface Allocation, Lock, UseCount & Mach Port ---\n"];
     NSDictionary *props = @{
         (__bridge NSString *)kIOSurfaceWidth: @64,
         (__bridge NSString *)kIOSurfaceHeight: @64,
@@ -41,29 +42,58 @@
     if (surface) {
         uint32_t sid = IOSurfaceGetID(surface);
         size_t allocSize = IOSurfaceGetAllocSize(surface);
-        uint32_t seed = 0;
-        kern_return_t lk = IOSurfaceLock(surface, kIOSurfaceLockReadOnly, &seed);
+        uint32_t seedBefore = IOSurfaceGetSeed(surface);
+        uint32_t seedRO = 0, seedRW = 0;
+        kern_return_t lkRO = IOSurfaceLock(surface, kIOSurfaceLockReadOnly, &seedRO);
         void *base = IOSurfaceGetBaseAddress(surface);
-        kern_return_t ulk = IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &seed);
-        [report appendFormat:@"  IOSurfaceCreate OK id=%u allocSize=%zu lock=0x%x base=%p unlock=0x%x\n",
-         sid, allocSize, lk, base, ulk];
+        kern_return_t ulkRO = IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &seedRO);
+
+        kern_return_t lkRW = IOSurfaceLock(surface, 0, &seedRW);
+        kern_return_t ulkRW = IOSurfaceUnlock(surface, 0, &seedRW);
+        uint32_t seedAfter = IOSurfaceGetSeed(surface);
+
+        int32_t uc0 = IOSurfaceGetUseCount(surface);
+        IOSurfaceIncrementUseCount(surface);
+        int32_t uc1 = IOSurfaceGetUseCount(surface);
+        Boolean inUse = IOSurfaceIsInUse(surface);
+        IOSurfaceDecrementUseCount(surface);
+        int32_t uc2 = IOSurfaceGetUseCount(surface);
+
+        IOSurfaceRef looked = IOSurfaceLookup(sid);
+        uint32_t lookedId = looked ? IOSurfaceGetID(looked) : 0;
+        if (looked) CFRelease(looked);
+
+        mach_port_t surfPort = IOSurfaceCreateMachPort(surface);
+        IOSurfaceRef fromPort = (surfPort != MACH_PORT_NULL) ? IOSurfaceLookupFromMachPort(surfPort) : NULL;
+        uint32_t portSid = fromPort ? IOSurfaceGetID(fromPort) : 0;
+        if (fromPort) CFRelease(fromPort);
+        if (surfPort != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), surfPort);
+
+        uint32_t oldPurge = 0;
+        kern_return_t pkr = IOSurfaceSetPurgeable(surface, kIOSurfacePurgeableKeepCurrent, &oldPurge);
+
+        [report appendFormat:@"  IOSurfaceCreate OK id=%u allocSize=%zu base=%p\n", sid, allocSize, base];
+        [report appendFormat:@"  lockRO=0x%x unlockRO=0x%x lockRW=0x%x unlockRW=0x%x seed=%u->%u\n",
+         lkRO, ulkRO, lkRW, ulkRW, seedBefore, seedAfter];
+        [report appendFormat:@"  useCount=%d->%d->%d isInUse=%d lookupId=%u machPort=0x%x portSid=%u purgeKr=0x%x(state=%u)\n",
+         uc0, uc1, uc2, (int)inUse, lookedId, surfPort, portSid, pkr, oldPurge];
         CFRelease(surface);
     } else {
         [report appendString:@"  IOSurfaceCreate FAILED\n"];
     }
 
-    [report appendString:@"\n--- Phase 2: IOKit IOSurfaceRoot & IOMobileFramebuffer ---\n"];
+    [report appendString:@"\n--- Phase 2: Open IOKit Drivers ucType Sweep (0..8) & Properties ---\n"];
     const KPIOKitAPI *io = KPGetIOKitAPI();
     if (!io->ready) {
         [report appendString:@"  IOKit unavailable\nVERDICT: IOKIT_UNAVAILABLE\n"];
         return report;
     }
 
-    struct { const char *svc; uint32_t ucType; } targets[] = {
-        { "IOSurfaceRoot", 0 },
-        { "IOMobileFramebuffer", 0 },
-        { "AppleH16ANEInterface", 0 },
-        { "H11ANEIn", 0 }
+    struct { const char *svc; uint32_t maxType; } targets[] = {
+        { "IOSurfaceRoot", 8 },
+        { "IOMobileFramebuffer", 8 },
+        { "AppleM2ScalerCSCDriver", 8 },
+        { "AppleJPEGDriver", 8 }
     };
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
         CFMutableDictionaryRef match = io->matching(targets[i].svc);
@@ -72,17 +102,35 @@
             [report appendFormat:@"  %-24s service=NOT_FOUND\n", targets[i].svc];
             continue;
         }
-        kp_io_connect_t conn = 0;
-        kern_return_t kr = io->serviceOpen(svc, mach_task_self(), targets[i].ucType, &conn);
-        [report appendFormat:@"  %-24s open_kr=0x%x conn=0x%x\n", targets[i].svc, kr, conn];
-        if (kr == KERN_SUCCESS && conn != 0) {
-            if (io->callMethod) {
-                uint64_t outVals[4] = {0};
+        NSString *ucClass = nil;
+        NSString *bundleId = nil;
+        if (io->createCFProperty) {
+            CFTypeRef p1 = io->createCFProperty(svc, CFSTR("IOUserClientClass"), kCFAllocatorDefault, 0);
+            if (p1 && CFGetTypeID(p1) == CFStringGetTypeID()) ucClass = [(__bridge NSString *)p1 copy];
+            if (p1) CFRelease(p1);
+            CFTypeRef p2 = io->createCFProperty(svc, CFSTR("CFBundleIdentifier"), kCFAllocatorDefault, 0);
+            if (p2 && CFGetTypeID(p2) == CFStringGetTypeID()) bundleId = [(__bridge NSString *)p2 copy];
+            if (p2) CFRelease(p2);
+        }
+        [report appendFormat:@"  %-24s ucClass=%@ bundle=%@\n",
+         targets[i].svc, ucClass ?: @"<none>", bundleId ?: @"<none>"];
+        for (uint32_t t = 0; t <= targets[i].maxType; t++) {
+            kp_io_connect_t conn = 0;
+            kern_return_t kr = io->serviceOpen(svc, mach_task_self(), t, &conn);
+            if (kr == KERN_SUCCESS && conn != 0) {
+                kern_return_t mkr = 0;
                 uint32_t outCnt = 4;
-                kern_return_t mkr = io->callMethod(conn, 0, NULL, 0, NULL, 0, outVals, &outCnt, NULL, NULL);
-                [report appendFormat:@"    selector[0] probe -> kr=0x%x outCnt=%u\n", mkr, outCnt];
+                if (t == 0 && io->callMethod) {
+                    uint64_t outVals[4] = {0};
+                    mkr = io->callMethod(conn, 0, NULL, 0, NULL, 0, outVals, &outCnt, NULL, NULL);
+                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x sel[0]=0x%x(out=%u)\n", t, conn, mkr, outCnt];
+                } else {
+                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x\n", t, conn];
+                }
+                io->serviceClose(conn);
+            } else if (t == 0 || kr != (kern_return_t)0xe00002c7) {
+                [report appendFormat:@"    type=%u kr=0x%x\n", t, kr];
             }
-            io->serviceClose(conn);
         }
         io->objectRelease(svc);
     }

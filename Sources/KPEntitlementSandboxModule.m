@@ -62,6 +62,7 @@ static NSString *KPSBVerdict(int rc) {
     }
 
     [report appendString:@"\n--- Phase 2: sandbox_check() Policy Matrix ---\n"];
+    [report appendString:@"  Note: IOServiceOpen() is authoritative; sandbox_check(ftype=4) may disagree.\n"];
     struct { const char *op; int ftype; const char *arg; } sbChecks[] = {
         { "file-read-data", 1, "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist" },
         { "file-read-data", 1, "/var/containers/Data/System" },
@@ -92,18 +93,18 @@ static NSString *KPSBVerdict(int rc) {
         return report;
     }
 
-    struct { const char *svc; uint32_t ucType; const char *note; } ioTargets[] = {
-        { "IOSurfaceRoot", 0, "container-open (27.2 2-fn diff CVE-2026-112477)" },
-        { "IOMobileFramebuffer", 0, "container-open (27.2 stop/start diff CVE-2026-112459)" },
-        { "IOGPU", 0, "container-open (AGX/GPU)" },
-        { "AGXAccelerator", 0, "AGX family" },
-        { "IOHIDEventService", 0, "open in 27.0.1 container; TCC-gated in 27.2" },
-        { "AppleSPUHIDDevice", 0, "SPU HID" },
-        { "H11ANEIn", 0, "ANE user client (AppleH16ANEInterface diff)" },
-        { "AppleH16ANEInterface", 0, "ANE interface" },
-        { "AppleAVE2Driver", 0, "AVE2 direct IOKit" },
-        { "AppleM2ScalerCSCDriver", 0, "M2 scaler" },
-        { "AppleJPEGDriver", 0, "JPEG driver" },
+    struct { const char *svc; uint32_t maxType; const char *note; } ioTargets[] = {
+        { "IOSurfaceRoot", 4, "container-open (27.2 2-fn diff CVE-2026-112477)" },
+        { "IOMobileFramebuffer", 4, "container-open (27.2 stop/start diff CVE-2026-112459)" },
+        { "IOGPU", 16, "AGX/GPU ucType sweep" },
+        { "AGXAccelerator", 16, "AGX family ucType sweep" },
+        { "IOHIDEventService", 16, "HID ucType sweep (TCC-gated in 27.2)" },
+        { "AppleSPUHIDDevice", 4, "SPU HID" },
+        { "H11ANEIn", 16, "ANE user client ucType sweep" },
+        { "AppleH16ANEInterface", 0, "ANE interface class name" },
+        { "AppleAVE2Driver", 8, "AVE2 direct IOKit ucType sweep" },
+        { "AppleM2ScalerCSCDriver", 4, "M2 scaler" },
+        { "AppleJPEGDriver", 4, "JPEG driver" },
         { "AppleMobileFileIntegrity", 0, "entitlement-gated control" },
         { "IOPMrootDomain", 0, "signed-app gated in 27.x" }
     };
@@ -120,14 +121,39 @@ static NSString *KPSBVerdict(int rc) {
             [report appendFormat:@"  %-26s NOT_FOUND (%s)\n", ioTargets[i].svc, ioTargets[i].note];
             continue;
         }
-        kp_io_connect_t conn = 0;
-        kern_return_t kr = io->serviceOpen(svc, mach_task_self(), ioTargets[i].ucType, &conn);
-        if (kr == KERN_SUCCESS && conn != 0) {
-            openCount++;
-            [report appendFormat:@"  %-26s OPEN_OK conn=0x%x (%s)\n", ioTargets[i].svc, conn, ioTargets[i].note];
-            io->serviceClose(conn);
+        NSString *ucClass = nil;
+        if (io->createCFProperty) {
+            CFTypeRef prop = io->createCFProperty(svc, CFSTR("IOUserClientClass"), kCFAllocatorDefault, 0);
+            if (prop) {
+                if (CFGetTypeID(prop) == CFStringGetTypeID()) {
+                    ucClass = [(__bridge NSString *)prop copy];
+                }
+                CFRelease(prop);
+            }
+        }
+        kern_return_t baseKr = KERN_FAILURE;
+        NSMutableArray<NSString *> *openTypes = [NSMutableArray array];
+        NSMutableArray<NSString *> *altErrors = [NSMutableArray array];
+        for (uint32_t t = 0; t <= ioTargets[i].maxType; t++) {
+            kp_io_connect_t conn = 0;
+            kern_return_t kr = io->serviceOpen(svc, mach_task_self(), t, &conn);
+            if (t == 0) baseKr = kr;
+            if (kr == KERN_SUCCESS && conn != 0) {
+                openCount++;
+                [openTypes addObject:[NSString stringWithFormat:@"t=%u(0x%x)", t, conn]];
+                io->serviceClose(conn);
+            } else if (t > 0 && kr != baseKr) {
+                [altErrors addObject:[NSString stringWithFormat:@"t=%u:0x%x", t, kr]];
+            }
+        }
+        NSString *ucSuffix = ucClass ? [NSString stringWithFormat:@" uc=%@", ucClass] : @"";
+        if (openTypes.count > 0) {
+            [report appendFormat:@"  %-26s OPEN_OK [%@]%@ (%s)\n",
+             ioTargets[i].svc, [openTypes componentsJoinedByString:@","], ucSuffix, ioTargets[i].note];
         } else {
-            [report appendFormat:@"  %-26s MATCH_ONLY open_kr=0x%x (%s)\n", ioTargets[i].svc, kr, ioTargets[i].note];
+            NSString *alt = altErrors.count ? [NSString stringWithFormat:@" alt=[%@]", [altErrors componentsJoinedByString:@","]] : @"";
+            [report appendFormat:@"  %-26s MATCH_ONLY base_kr=0x%x%@%@ (%s)\n",
+             ioTargets[i].svc, baseKr, alt, ucSuffix, ioTargets[i].note];
         }
         io->objectRelease(svc);
     }

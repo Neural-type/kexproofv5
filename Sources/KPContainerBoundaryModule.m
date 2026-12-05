@@ -73,15 +73,22 @@
         @"/var/mobile/Containers/Shared/AppGroup",
         @"/var/mobile/Containers/Data/PluginKitPlugin"
     ];
-    int readableCount = 0;
-    for (NSString *path in paths) {
+    int systemReadableCount = 0;
+    int containerReadableCount = 0;
+    for (NSUInteger idx = 0; idx < paths.count; idx++) {
+        NSString *path = paths[idx];
+        BOOL isContainerPath = (idx >= 2);
         struct stat st = {0};
         int sr = stat(path.fileSystemRepresentation, &st);
         int srErr = (sr == 0) ? 0 : errno;
         int fd = open(path.fileSystemRepresentation, O_RDONLY);
         int fdErr = (fd >= 0) ? 0 : errno;
         if (fd >= 0) {
-            readableCount++;
+            if (isContainerPath) {
+                containerReadableCount++;
+            } else {
+                systemReadableCount++;
+            }
             close(fd);
         }
         DIR *d = opendir(path.fileSystemRepresentation);
@@ -90,6 +97,9 @@
             dirEntries = 0;
             while (readdir(d) != NULL && dirEntries < 64) dirEntries++;
             closedir(d);
+            if (isContainerPath && dirEntries > 0) {
+                containerReadableCount++;
+            }
         }
         [report appendFormat:@"  %@ -> stat=%s(%d) open=%s(%d) readdir=%d\n",
          path,
@@ -98,8 +108,10 @@
          dirEntries];
     }
 
-    [report appendFormat:@"\nVERDICT: %@\n",
-     (readableCount > 1) ? @"CROSS_CONTAINER_VISIBLE" : @"CONTAINER_ISOLATED_BASELINE"];
+    [report appendFormat:@"\nSummary: system_baseline_readable=%d container_paths_readable=%d\n",
+     systemReadableCount, containerReadableCount];
+    [report appendFormat:@"VERDICT: %@\n",
+     (containerReadableCount > 0) ? @"CROSS_CONTAINER_VISIBLE" : @"CONTAINER_ISOLATED_BASELINE"];
     return report;
 }
 
