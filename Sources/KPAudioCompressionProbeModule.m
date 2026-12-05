@@ -1,0 +1,81 @@
+#import "KPAudioCompressionProbeModule.h"
+#import "KPSoftSymbols.h"
+#import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <dlfcn.h>
+#import <string.h>
+
+typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *src, size_t srcSize, void *scratch, int algo);
+
+@interface KPAudioCompressionProbeModule ()
+@property (nonatomic, copy) NSString *identifier;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *subtitle;
+@property (nonatomic, copy) NSString *icon;
+@property (nonatomic, assign) KPTestSection section;
+@end
+
+@implementation KPAudioCompressionProbeModule
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _identifier = @"v5.audio.compress";
+        _title = @"Compression, HID & Audio Surface";
+        _subtitle = @"27.2 diffs: libcompression, IOHID fast-path (no-TCC in 27.0.1), AVAudioSession";
+        _icon = @"waveform.path.ecg";
+        _section = KPTestSectionKernelProbes;
+    }
+    return self;
+}
+
+- (NSString *)runReport {
+    NSMutableString *report = [NSMutableString string];
+    [report appendString:@"=== KexProofV5 · Compression, HID & Audio Surface ===\n"];
+    [report appendFormat:@"iOS %@ uid=%d\n", UIDevice.currentDevice.systemVersion, getuid()];
+
+    [report appendString:@"\n--- Phase 1: libcompression Round-Trip Check ---\n"];
+    void *compH = dlopen("/usr/lib/libcompression.dylib", RTLD_LAZY);
+    KPCompressionFn enc = compH ? (KPCompressionFn)dlsym(compH, "compression_encode_buffer") : NULL;
+    KPCompressionFn dec = compH ? (KPCompressionFn)dlsym(compH, "compression_decode_buffer") : NULL;
+    if (enc && dec) {
+        uint8_t src[512];
+        memset(src, 'K', sizeof(src));
+        uint8_t dst[1024];
+        uint8_t out[512];
+        size_t csz = enc(dst, sizeof(dst), src, sizeof(src), NULL, 0x100); // COMPRESSION_LZ4
+        size_t dsz = csz ? dec(out, sizeof(out), dst, csz, NULL, 0x100) : 0;
+        BOOL match = (dsz == sizeof(src) && memcmp(src, out, sizeof(src)) == 0);
+        [report appendFormat:@"  LZ4 round-trip: enc=%zu dec=%zu match=%@\n", csz, dsz, match ? @"YES" : @"NO"];
+    } else {
+        [report appendString:@"  libcompression symbols unavailable\n"];
+    }
+
+    [report appendString:@"\n--- Phase 2: IOHIDEventService Fast-Path Check (container.md diff) ---\n"];
+    [report appendFormat:@"  sandbox_check IOHIDEventServiceFastPathUserClient -> %d\n",
+     KPSandboxCheckSoft("iokit-open-user-client", 4, "IOHIDEventServiceFastPathUserClient")];
+    const KPIOKitAPI *io = KPGetIOKitAPI();
+    if (io->ready) {
+        CFMutableDictionaryRef match = io->matching("IOHIDEventService");
+        kp_io_service_t svc = match ? io->getMatchingService(0, match) : 0;
+        if (svc) {
+            kp_io_connect_t conn = 0;
+            kern_return_t kr = io->serviceOpen(svc, mach_task_self(), 0, &conn);
+            [report appendFormat:@"  IOHIDEventService type=0 open_kr=0x%x conn=0x%x\n", kr, conn];
+            if (kr == KERN_SUCCESS && conn != 0) io->serviceClose(conn);
+            io->objectRelease(svc);
+        } else {
+            [report appendString:@"  IOHIDEventService NOT_FOUND\n"];
+        }
+    }
+
+    [report appendString:@"\n--- Phase 3: Audio Session Surface ---\n"];
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    [report appendFormat:@"  sampleRate=%.0f ioBufferDuration=%.4f inputAvailable=%d\n",
+     session.sampleRate, session.IOBufferDuration, session.isInputAvailable];
+
+    [report appendString:@"\nVERDICT: AUDIO_COMPRESS_AUDITED\n"];
+    return report;
+}
+
+@end

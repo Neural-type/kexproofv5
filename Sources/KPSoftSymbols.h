@@ -1,0 +1,89 @@
+#import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <dlfcn.h>
+#import <mach/mach.h>
+#import <unistd.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+typedef mach_port_t kp_io_object_t;
+typedef kp_io_object_t kp_io_service_t;
+typedef kp_io_object_t kp_io_connect_t;
+
+typedef CFMutableDictionaryRef (*KPIOServiceMatchingFn)(const char *name);
+typedef kp_io_service_t (*KPIOServiceGetMatchingServiceFn)(mach_port_t mainPort, CFDictionaryRef matching);
+typedef kern_return_t (*KPIOServiceOpenFn)(kp_io_service_t service, task_port_t owningTask, uint32_t type, kp_io_connect_t *connect);
+typedef kern_return_t (*KPIOServiceCloseFn)(kp_io_connect_t connect);
+typedef kern_return_t (*KPIOObjectReleaseFn)(kp_io_object_t object);
+typedef CFTypeRef (*KPIORegistryEntryCreateCFPropertyFn)(kp_io_object_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
+typedef kern_return_t (*KPIOConnectCallMethodFn)(kp_io_connect_t connection, uint32_t selector, const uint64_t *input, uint32_t inputCnt, const void *inputStruct, size_t inputStructCnt, uint64_t *output, uint32_t *outputCnt, void *outputStruct, size_t *outputStructCnt);
+
+typedef struct {
+    BOOL ready;
+    KPIOServiceMatchingFn matching;
+    KPIOServiceGetMatchingServiceFn getMatchingService;
+    KPIOServiceOpenFn serviceOpen;
+    KPIOServiceCloseFn serviceClose;
+    KPIOObjectReleaseFn objectRelease;
+    KPIORegistryEntryCreateCFPropertyFn createCFProperty;
+    KPIOConnectCallMethodFn callMethod;
+} KPIOKitAPI;
+
+static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
+    static KPIOKitAPI api;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+        if (!h) return;
+        api.matching = (KPIOServiceMatchingFn)dlsym(h, "IOServiceMatching");
+        api.getMatchingService = (KPIOServiceGetMatchingServiceFn)dlsym(h, "IOServiceGetMatchingService");
+        api.serviceOpen = (KPIOServiceOpenFn)dlsym(h, "IOServiceOpen");
+        api.serviceClose = (KPIOServiceCloseFn)dlsym(h, "IOServiceClose");
+        api.objectRelease = (KPIOObjectReleaseFn)dlsym(h, "IOObjectRelease");
+        api.createCFProperty = (KPIORegistryEntryCreateCFPropertyFn)dlsym(h, "IORegistryEntryCreateCFProperty");
+        api.callMethod = (KPIOConnectCallMethodFn)dlsym(h, "IOConnectCallMethod");
+        api.ready = (api.matching && api.getMatchingService && api.serviceOpen && api.serviceClose && api.objectRelease);
+    });
+    return &api;
+}
+
+typedef int (*KPSandboxCheckFn)(pid_t pid, const char *operation, int type, ...);
+
+static inline int KPSandboxCheckSoft(const char *operation, int filterType, const char *arg) {
+    static KPSandboxCheckFn fn;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *h = dlopen("/usr/lib/system/libsystem_sandbox.dylib", RTLD_LAZY);
+        if (!h) h = dlopen("/usr/lib/system/libsystem_kernel.dylib", RTLD_LAZY);
+        if (h) fn = (KPSandboxCheckFn)dlsym(h, "sandbox_check");
+    });
+    if (!fn) return -2;
+    return fn(getpid(), operation, filterType, arg);
+}
+
+typedef CFTypeRef (*KPSecTaskCreateFromSelfFn)(CFAllocatorRef allocator);
+typedef CFTypeRef (*KPSecTaskCopyValueForEntitlementFn)(CFTypeRef task, CFStringRef entitlement, CFErrorRef *error);
+
+static inline id _Nullable KPCopySelfEntitlementValue(NSString *key) {
+    static KPSecTaskCreateFromSelfFn createFn;
+    static KPSecTaskCopyValueForEntitlementFn copyFn;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *h = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+        if (h) {
+            createFn = (KPSecTaskCreateFromSelfFn)dlsym(h, "SecTaskCreateFromSelf");
+            copyFn = (KPSecTaskCopyValueForEntitlementFn)dlsym(h, "SecTaskCopyValueForEntitlement");
+        }
+    });
+    if (!createFn || !copyFn) return nil;
+    CFTypeRef task = createFn(kCFAllocatorDefault);
+    if (!task) return nil;
+    CFErrorRef err = NULL;
+    CFTypeRef val = copyFn(task, (__bridge CFStringRef)key, &err);
+    CFRelease(task);
+    if (err) CFRelease(err);
+    if (!val) return nil;
+    return CFBridgingRelease(val);
+}
+
+NS_ASSUME_NONNULL_END
