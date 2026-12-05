@@ -78,8 +78,8 @@ typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t use
         if (objName != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), objName);
         [report appendFormat:@"  vm_allocate=OK prot_ro=0x%x cow_remap=0x%x cur=0x%x max=0x%x\n",
          pkr, rkr, curProt, maxProt];
-        [report appendFormat:@"  shared_remap=0x%x cur=0x%x max=0x%x region64=0x%x(share=%u prot=0x%x/0x%x)\n",
-         skr, sCur, sMax, qkr, rInfo.share_mode, rInfo.protection, rInfo.max_protection];
+        [report appendFormat:@"  shared_remap=0x%x cur=0x%x max=0x%x region64=0x%x(shared=%d prot=0x%x/0x%x)\n",
+         skr, sCur, sMax, qkr, (int)rInfo.shared, rInfo.protection, rInfo.max_protection];
         if (sharedAlias) vm_deallocate(mach_task_self(), sharedAlias, 16384);
         if (alias) vm_deallocate(mach_task_self(), alias, 16384);
         vm_deallocate(mach_task_self(), addr, 16384);
