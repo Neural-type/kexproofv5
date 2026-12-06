@@ -2317,8 +2317,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
              m2SweepHits.count ? [m2SweepHits componentsJoinedByString:@","] : @"none",
              [m2s79Combos componentsJoinedByString:@","]];
 
-            // IOSA 27.0.1 Mach-O cstring key discovery + GetDiag/SetProperties/GetHistogram + large M2 struct sweep (>664B)
-            [KPLog.shared append:@"[iokit.selectors] IOSA cstring/diag/sweep start"];
+            // IOSA 27.0.1 Mach-O cstring key discovery + symbol presence + large M2 struct sweep (>664B)
+            [KPLog.shared append:@"[iokit.selectors] IOSA cstring/m2big start"];
             NSMutableArray<NSString *> *isaCStrings = [NSMutableArray array];
             Dl_info isaDl = {0};
             if (dladdr((const void *)fTransfer, &isaDl) && isaDl.dli_fbase) {
@@ -2327,7 +2327,14 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 uint8_t chk0 = 0;
                 if (secPtr && secSz > 0 && secSz < (1024 * 1024) && KPSafeReadU8((vm_address_t)secPtr, 0, &chk0)) {
                     size_t pos = 0;
+                    vm_size_t lastCheckedPage = (vm_size_t)-1;
                     while (pos < secSz && isaCStrings.count < 40) {
+                        vm_size_t curPage = ((vm_address_t)secPtr + pos) >> 14;
+                        if (curPage != lastCheckedPage) {
+                            uint8_t pChk = 0;
+                            if (!KPSafeReadU8((vm_address_t)secPtr, pos, &pChk)) break;
+                            lastCheckedPage = curPage;
+                        }
                         const char *s = (const char *)(secPtr + pos);
                         size_t slen = strnlen(s, secSz - pos);
                         if (slen > 3 && slen < 96 &&
@@ -2343,32 +2350,12 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
             }
 
-            typedef kern_return_t (*KPISAGetDiagFn)(CFTypeRef, void *, size_t *);
-            typedef kern_return_t (*KPISASetPropsFn)(CFTypeRef, CFDictionaryRef);
-            typedef kern_return_t (*KPISAGetHistFn)(CFTypeRef, IOSurfaceRef, CFDictionaryRef, void *, size_t *);
-            KPISAGetDiagFn fGetDiag = (KPISAGetDiagFn)dlsym(isaFw, "IOSurfaceAcceleratorGetDiag");
-            KPISASetPropsFn fSetProps = (KPISASetPropsFn)dlsym(isaFw, "IOSurfaceAcceleratorSetProperties");
-            KPISAGetHistFn fGetHist = (KPISAGetHistFn)dlsym(isaFw, "IOSurfaceAcceleratorGetHistogram");
-            kern_return_t diagKr = (kern_return_t)0xe00002c7, setPropsKr = (kern_return_t)0xe00002c7, getHistKr = (kern_return_t)0xe00002c7;
-            uint8_t diagBuf[512] = {0}; size_t diagSz = sizeof(diagBuf);
-            if (fGetDiag) {
-                @try { diagKr = fGetDiag(accel, diagBuf, &diagSz); } @catch (NSException *ex) { (void)ex; diagKr = (kern_return_t)0xe00002bc; }
-            }
-            if (fSetProps) {
-                @try { setPropsKr = fSetProps(accel, (__bridge CFDictionaryRef)@{ @"kp_prop_probe": @1 }); } @catch (NSException *ex) { (void)ex; setPropsKr = (kern_return_t)0xe00002bc; }
-            }
-            uint8_t histBuf[1024] = {0}; size_t histSz = sizeof(histBuf);
-            if (fGetHist && liveSurf) {
-                NSMutableDictionary *ghOpts = [NSMutableDictionary dictionary];
-                if (isaKeyMap[@"HistogramBinMode"]) ghOpts[isaKeyMap[@"HistogramBinMode"]] = @1;
-                if (isaKeyMap[@"HistogramOffsetX"]) ghOpts[isaKeyMap[@"HistogramOffsetX"]] = @0;
-                if (isaKeyMap[@"HistogramOffsetY"]) ghOpts[isaKeyMap[@"HistogramOffsetY"]] = @0;
-                if (isaKeyMap[@"HistogramWidth"]) ghOpts[isaKeyMap[@"HistogramWidth"]] = @32;
-                if (isaKeyMap[@"HistogramHeight"]) ghOpts[isaKeyMap[@"HistogramHeight"]] = @32;
-                @try { getHistKr = fGetHist(accel, liveSurf, (__bridge CFDictionaryRef)ghOpts, histBuf, &histSz); } @catch (NSException *ex) { (void)ex; getHistKr = (kern_return_t)0xe00002bc; }
-            }
+            // Presence-only check: direct calls with guessed prototypes previously corrupted heap free blocks
+            BOOL hasGetDiag = (dlsym(isaFw, "IOSurfaceAcceleratorGetDiag") != NULL);
+            BOOL hasSetProps = (dlsym(isaFw, "IOSurfaceAcceleratorSetProperties") != NULL);
+            BOOL hasGetHist = (dlsym(isaFw, "IOSurfaceAcceleratorGetHistogram") != NULL);
 
-            // Larger M2Scaler t=0 struct sweep (704..4096B) + 1 scalar candidate
+            // Larger M2Scaler t=0 struct sweep (704..4096B) + 1 scalar candidate + t=1/t=2 sel[11] check
             NSMutableArray<NSString *> *m2BigHits = [NSMutableArray array];
             CFMutableDictionaryRef m2M4 = io->matching("AppleM2ScalerCSCDriver");
             kp_io_service_t m2S4 = m2M4 ? io->getMatchingService(0, m2M4) : 0;
@@ -2405,7 +2392,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             }
             if (m2S4) io->objectRelease(m2S4);
 
-            // Comm candidate dict keys + 420v tight plane offset + TransformSurface completion struct test
+            // Comm candidate dict keys + 420v tight plane offset + TransformSurface test
+            [KPLog.shared append:@"[iokit.selectors] IOSA commDeep start"];
             NSMutableArray<NSString *> *commDeep = [NSMutableArray array];
             IOSurfaceRef dstDeep = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
             if (dstDeep && extraKeyMap[@"Comm"]) {
@@ -2424,6 +2412,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     }
                 }
             }
+            [KPLog.shared append:@"[iokit.selectors] IOSA nvTight start"];
             NSDictionary *nvTightProps = @{
                 (__bridge NSString *)kIOSurfaceWidth: @64,
                 (__bridge NSString *)kIOSurfaceHeight: @64,
@@ -2439,8 +2428,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             if (nvTight) CFRelease(nvTight);
             if (dstDeep) CFRelease(dstDeep);
 
-            [report appendFormat:@"  IOSA deep: diag=0x%x(sz=%zu) setProps=0x%x getHist=0x%x(sz=%zu) m2Big=[%@] commDeep=[%@] nvTight=0x%x cstrs=[%@]\n",
-             (unsigned)diagKr, diagSz, (unsigned)setPropsKr, (unsigned)getHistKr, histSz,
+            [report appendFormat:@"  IOSA deep: syms=(diag=%d,setP=%d,hist=%d) m2Big=[%@] commDeep=[%@] nvTight=0x%x cstrs=[%@]\n",
+             (int)hasGetDiag, (int)hasSetProps, (int)hasGetHist,
              m2BigHits.count ? [m2BigHits componentsJoinedByString:@","] : @"none",
              [commDeep componentsJoinedByString:@","], (unsigned)nvTightKr,
              [isaCStrings componentsJoinedByString:@"|"]];

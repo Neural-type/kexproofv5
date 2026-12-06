@@ -1387,6 +1387,40 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     unlink(snapPath8.fileSystemRepresentation);
                 }
 
+                // Phase 2C.7: Shared memory entry + vm_remap protection boundary (27.0->27.2 vm_protect_privileged / VM entry lock)
+                vm_address_t slBase = 0;
+                if (vm_allocate(mach_task_self(), &slBase, ps * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+                    memset((void *)slBase, 0x3A, ps);
+                    memset((void *)(slBase + ps), 0x4B, ps);
+                    mach_port_t slEnt = MACH_PORT_NULL;
+                    memory_object_size_t slSz = ps * 2;
+                    kern_return_t slMk = makeEntryFn ? makeEntryFn(mach_task_self(), &slSz, (memory_object_offset_t)slBase,
+                                                                   VM_PROT_READ | VM_PROT_WRITE | 0x400000, &slEnt, MACH_PORT_NULL) : KERN_INVALID_ARGUMENT;
+                    vm_address_t slMap = 0;
+                    kern_return_t slMapKr = (vmMapFn && slEnt != MACH_PORT_NULL) ?
+                        vmMapFn(mach_task_self(), &slMap, ps * 2, 0, VM_FLAGS_ANYWHERE, slEnt, 0, FALSE,
+                                VM_PROT_READ, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_SHARE) : KERN_INVALID_ARGUMENT;
+                    kern_return_t slProtWr = (slMapKr == KERN_SUCCESS && slMap) ?
+                        vm_protect(mach_task_self(), slMap, ps * 2, FALSE, VM_PROT_READ | VM_PROT_WRITE) : KERN_INVALID_ARGUMENT;
+                    vm_address_t slRem = 0; vm_prot_t slRC = 0, slRM = 0;
+                    kern_return_t slRemKr = (slMapKr == KERN_SUCCESS && slMap) ?
+                        vm_remap(mach_task_self(), &slRem, ps * 2, 0, VM_FLAGS_ANYWHERE,
+                                 mach_task_self(), slMap, FALSE, &slRC, &slRM, VM_INHERIT_SHARE) : KERN_INVALID_ARGUMENT;
+                    kern_return_t slProtCp = (slRemKr == KERN_SUCCESS && slRem) ?
+                        vm_protect(mach_task_self(), slRem, ps, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) : KERN_INVALID_ARGUMENT;
+                    uint8_t slW = 0x7E, slB0 = 0;
+                    kern_return_t slWrKr = (slProtCp == KERN_SUCCESS && slRem) ?
+                        vm_write(mach_task_self(), slRem, (vm_offset_t)&slW, 1) : KERN_INVALID_ARGUMENT;
+                    vm_size_t slGot = 0;
+                    kern_return_t slRd0 = vm_read_overwrite(mach_task_self(), slBase, 1, (vm_address_t)&slB0, &slGot);
+                    [report appendFormat:@"  vmSharedEntryLock: mk=0x%x map=0x%x protRW=0x%x rem=0x%x(c=0x%x/m=0x%x) protCp=0x%x wr=0x%x base=(0x%x:0x%02x)\n",
+                     slMk, slMapKr, slProtWr, slRemKr, slRC, slRM, slProtCp, slWrKr, slRd0, slB0];
+                    if (slRem) vm_deallocate(mach_task_self(), slRem, ps * 2);
+                    if (slMap) vm_deallocate(mach_task_self(), slMap, ps * 2);
+                    if (slEnt != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), slEnt);
+                    vm_deallocate(mach_task_self(), slBase, ps * 2);
+                }
+
                 if (seAddr) vm_deallocate(mach_task_self(), seAddr, ps * 2);
                 if (snapEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), snapEntry);
                 if (remapCopy) vm_deallocate(mach_task_self(), remapCopy, ps * 2);
