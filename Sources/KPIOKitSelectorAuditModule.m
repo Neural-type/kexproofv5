@@ -1633,20 +1633,21 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                             const uint64_t *nqp = (const uint64_t *)(uintptr_t)nqOut[0];
                             nqM0 = nqp[0]; nqM1 = nqp[1]; nqM2 = nqp[2];
                         }
-                        // 2) AGX cmd_id=0x10000 across cmd_types {0, 1, 2, 3, 6, 7} with per-type required payload sizes
+                        // 2) AGX cmd_id=0x10000 across cmd_types {0, 1, 2, 3, 6, 7} (desc+0x9c=8B slice before payload)
                         if (subHitSz > 0) {
                             const uint32_t agxTypes[6] = { 0U, 1U, 2U, 3U, 6U, 7U };
-                            const uint32_t agxDataBytes[6] = { 0x40U, 0x9a8U, 0x488U, 0x40U, 0x40U, 0x40U };
+                            const uint32_t agxDataBytes[6] = { 0x40U, 0x9a8U, 0x488U, 0x268U, 0x40U, 0x40U };
                             for (int ai = 0; ai < 6; ai++) {
                                 memset((void *)(uintptr_t)cmdShm[0], 0, 0x1000);
+                                uint32_t sliceBytes = 8U;
                                 uint32_t dataBytes = agxDataBytes[ai];
                                 uint32_t ctype = agxTypes[ai];
-                                uint32_t totalBytes = 8U + 0xc0U + dataBytes;
+                                uint32_t totalBytes = 8U + 0xc0U + sliceBytes + dataBytes;
                                 uint32_t *ac = (uint32_t *)(uintptr_t)cmdShm[0];
                                 ac[0] = 0x10000U;
                                 ac[1] = 0U;
                                 uint8_t *desc = (uint8_t *)(uintptr_t)(cmdShm[0] + 8);
-                                memcpy(desc + 0x9c, &dataBytes, 4);
+                                memcpy(desc + 0x9c, &sliceBytes, 4);
                                 memcpy(desc + 0xa0, &ctype, 4);
                                 kEnd = totalBytes;
                                 kSeg[2] = 1;
@@ -1661,34 +1662,61 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 usleep(3000);
                             }
                         }
-                        // 3) AGX cmd_type=2 parameter validation sweeps (cmdData+0x208 -> +0x23c counts[1..15], +0x230/+0x234/+0x238)
+                        // 3) AGX cmd_type=2 (0x488B, w3=0) and cmd_type=3 (0x268B, w3=1) fn#425 probes with IODataQueue status decode
                         if (subHitSz > 0) {
-                            const char *c2Names[4] = { "cnt1", "max1", "oob10e", "adj1" };
-                            for (int ci = 0; ci < 4; ci++) {
+                            const char *c2Names[8] = {
+                                "c2_cnt1", "c2_max1", "c2_oob10e", "c2_hi15",
+                                "c3_cnt1", "c3_oob10e", "c3_wrap2c", "c3_wrap30"
+                            };
+                            for (int ci = 0; ci < 8; ci++) {
                                 memset((void *)(uintptr_t)cmdShm[0], 0, 0x1000);
-                                uint32_t dataBytes = 0x488U;
-                                uint32_t ctype = 2U;
-                                uint32_t totalBytes = 8U + 0xc0U + dataBytes;
+                                uint32_t prevTail = 0;
+                                if (nqKr == KERN_SUCCESS && nqOut[0]) {
+                                    prevTail = ((const uint32_t *)(uintptr_t)nqOut[0])[2];
+                                }
+                                uint32_t sliceBytes = 8U;
+                                int isType3 = (ci >= 4);
+                                uint32_t dataBytes = isType3 ? 0x268U : 0x488U;
+                                uint32_t ctype = isType3 ? 3U : 2U;
+                                uint32_t totalBytes = 8U + 0xc0U + sliceBytes + dataBytes;
                                 uint32_t *ac = (uint32_t *)(uintptr_t)cmdShm[0];
                                 ac[0] = 0x10000U;
                                 ac[1] = 0U;
                                 uint8_t *desc = (uint8_t *)(uintptr_t)(cmdShm[0] + 8);
-                                memcpy(desc + 0x9c, &dataBytes, 4);
+                                memcpy(desc + 0x9c, &sliceBytes, 4);
                                 memcpy(desc + 0xa0, &ctype, 4);
-                                uint8_t *cmdData = desc + 0xc0;
-                                uint32_t *counts = (uint32_t *)(cmdData + 0x23c);
-                                if (ci == 0) {
-                                    counts[1] = 1U;
-                                } else if (ci == 1) {
-                                    counts[1] = 0x10dU;
-                                } else if (ci == 2) {
-                                    counts[1] = 0x10eU;
+                                uint8_t *cmdData = desc + 0xc0 + sliceBytes;
+                                if (!isType3) {
+                                    uint32_t *counts = (uint32_t *)(cmdData + 0x23c);
+                                    if (ci == 0) {
+                                        counts[1] = 1U;
+                                    } else if (ci == 1) {
+                                        counts[1] = 0x10dU;
+                                    } else if (ci == 2) {
+                                        counts[1] = 0x10eU;
+                                    } else {
+                                        for (int bi = 1; bi < 16; bi++) counts[bi] = 0x10dU;
+                                    }
                                 } else {
-                                    counts[1] = 1U;
-                                    uint32_t v28 = 1U, v2c = 1U, v30 = 1U;
-                                    memcpy(cmdData + 0x230, &v28, 4);
-                                    memcpy(cmdData + 0x234, &v2c, 4);
-                                    memcpy(cmdData + 0x238, &v30, 4);
+                                    // AGX_cmd3_parser (0xfffffff00834cc1c) + fn#531 (0xfffffff008344428):
+                                    // +0x104=field_2c, +0x108=field_30, +0x10c=counts[0..15], +0x14d|=1, +0x1f5|=1 -> w3=1
+                                    cmdData[0x14d] |= 0x01U;
+                                    cmdData[0x1f5] |= 0x01U;
+                                    uint32_t *counts = (uint32_t *)(cmdData + 0x10c);
+                                    if (ci == 4) {
+                                        counts[1] = 1U;
+                                    } else if (ci == 5) {
+                                        counts[1] = 0x10eU;
+                                    } else if (ci == 6) {
+                                        counts[1] = 1U;
+                                        uint32_t v2c = 0x200000U;
+                                        memcpy(cmdData + 0x104, &v2c, 4);
+                                    } else {
+                                        counts[1] = 1U;
+                                        uint32_t v28 = 1U, v30 = 0x400000U;
+                                        memcpy(cmdData + 0x100, &v28, 4);
+                                        memcpy(cmdData + 0x108, &v30, 4);
+                                    }
                                 }
                                 kEnd = totalBytes;
                                 kSeg[2] = 1;
@@ -1701,11 +1729,26 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 uint64_t out25c = 0;
                                 kern_return_t r2c = io->callMethod(gpuConn, 25, sc25c, 4, cbIn, subHitSz, &out25c, &oc25c, NULL, NULL);
                                 usleep(3000);
+                                uint32_t newTail = 0;
+                                uint32_t nqSt = 0xffffffffU, nqSz = 0;
                                 uint64_t nqPos = 0;
                                 if (nqKr == KERN_SUCCESS && nqOut[0]) {
-                                    nqPos = ((const uint64_t *)(uintptr_t)nqOut[0])[1];
+                                    const uint8_t *nqb = (const uint8_t *)(uintptr_t)nqOut[0];
+                                    const uint32_t *nq32 = (const uint32_t *)nqb;
+                                    nqPos = ((const uint64_t *)nqb)[1];
+                                    newTail = nq32[2];
+                                    // IODataQueueMemory header is 0x18B; each IODataQueueEntry is 4B size + 0x28B data (status at data+0x18)
+                                    if (newTail > prevTail && newTail >= 0x2cU && (0x18U + newTail) <= 0x1000U) {
+                                        uint32_t delta = newTail - prevTail;
+                                        size_t off = (delta >= 0x2cU) ? (0x18U + newTail - 0x2cU) : (0x18U + prevTail);
+                                        if (off + 0x2cU <= 0x1000U) {
+                                            memcpy(&nqSz, nqb + off, 4);
+                                            memcpy(&nqSt, nqb + off + 4 + 0x18, 4);
+                                        }
+                                    }
                                 }
-                                [c2Res addObject:[NSString stringWithFormat:@"%s=0x%x(nq=0x%llx)", c2Names[ci], r2c, nqPos]];
+                                [c2Res addObject:[NSString stringWithFormat:@"%s=0x%x(st=0x%x,sz=0x%x,nq=0x%llx)",
+                                                  c2Names[ci], r2c, nqSt, nqSz, nqPos]];
                             }
                         }
                         free(cbIn);
