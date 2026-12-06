@@ -1684,11 +1684,104 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         kern_return_t rk9_nz16 = io->callMethod(m2Conn, 9, NULL, 0, s9NonZero, 16, NULL, NULL, NULL, NULL);
         uint32_t s9Pair[4] = { liveSid, liveSid, 64, 64 };
         kern_return_t rk9_pair16 = io->callMethod(m2Conn, 9, NULL, 0, s9Pair, 16, NULL, NULL, NULL, NULL);
-        [report appendFormat:@"  M2Scaler detail: sel11=0x%x(sz=%zu,q=[0x%llx,0x%llx,0x%llx,0x%llx]) sel9=[%@] nz16=0x%x pair16=0x%x\n",
-         m2k11, m2CapsSz, m2q[0], m2q[1], m2q[2], m2q[3], [s9Res componentsJoinedByString:@","], rk9_nz16, rk9_pair16];
+        uint8_t s9Out[664] = {0}; size_t s9OutSz = 664;
+        kern_return_t rk9_withOut = io->callMethod(m2Conn, 9, NULL, 0, s9Pair, 16, NULL, NULL, s9Out, &s9OutSz);
+        uint64_t s9OutSc[2] = {0}; uint32_t s9OutScCnt = 2;
+        kern_return_t rk9_withSc = io->callMethod(m2Conn, 9, NULL, 0, s9Pair, 16, s9OutSc, &s9OutScCnt, NULL, NULL);
+        uint64_t s7In = 0; uint8_t s7Out[64] = {0}; size_t s7OutSz = 64;
+        kern_return_t rk7_out = io->callMethod(m2Conn, 7, NULL, 0, &s7In, 8, NULL, NULL, s7Out, &s7OutSz);
+        uint64_t s7_1 = 1; uint8_t s7Out1[64] = {0}; size_t s7Out1Sz = 64;
+        kern_return_t rk7_one = io->callMethod(m2Conn, 7, NULL, 0, &s7_1, 8, NULL, NULL, s7Out1, &s7Out1Sz);
+        [report appendFormat:@"  M2Scaler detail: sel11=0x%x(sz=%zu,q=[0x%llx,0x%llx,0x%llx,0x%llx]) sel9=[%@] nz16=0x%x pair16=0x%x out=0x%x(osz=%zu) sc=0x%x(oc=%u,v=0x%llx) sel7=(z=0x%x/osz=%zu,o=0x%x/osz=%zu)\n",
+         m2k11, m2CapsSz, m2q[0], m2q[1], m2q[2], m2q[3], [s9Res componentsJoinedByString:@","], rk9_nz16, rk9_pair16,
+         rk9_withOut, s9OutSz, rk9_withSc, s9OutScCnt, s9OutSc[0], rk7_out, s7OutSz, rk7_one, s7Out1Sz];
         io->serviceClose(m2Conn);
     }
     if (m2Svc) io->objectRelease(m2Svc);
+
+    // 3B) IOSurfaceAccelerator.framework (AppleM2ScalerCSCDriver userspace client & 27.2/27.3b1 bounds target)
+    void *isaFw = dlopen("/System/Library/PrivateFrameworks/IOSurfaceAccelerator.framework/IOSurfaceAccelerator", RTLD_LAZY);
+    if (isaFw) {
+        const char *isaSyms[] = {
+            "IOSurfaceAcceleratorGetTypeID",
+            "IOSurfaceAcceleratorCreate",
+            "IOSurfaceAcceleratorGetID",
+            "IOSurfaceAcceleratorGetServiceObject",
+            "IOSurfaceAcceleratorTransferSurface",
+            "IOSurfaceAcceleratorTransferSurfaceWithSwap",
+            "IOSurfaceAcceleratorTransformSurface",
+            "IOSurfaceAcceleratorBlitSurface",
+            "IOSurfaceAcceleratorGetHistogram",
+            "IOSurfaceAcceleratorSetProperties",
+            "IOSurfaceAcceleratorGetDiag"
+        };
+        NSMutableArray<NSString *> *isaPresent = [NSMutableArray array];
+        for (size_t i = 0; i < sizeof(isaSyms) / sizeof(isaSyms[0]); i++) {
+            if (dlsym(isaFw, isaSyms[i]) != NULL) {
+                [isaPresent addObject:[NSString stringWithUTF8String:isaSyms[i] + 20]]; // strip "IOSurfaceAccelerator"
+            }
+        }
+        typedef CFTypeID (*KPISAGetTypeIDFn)(void);
+        typedef kern_return_t (*KPISACreateFn)(CFAllocatorRef, CFDictionaryRef, CFTypeRef *);
+        typedef kern_return_t (*KPISAGetIDFn)(CFTypeRef, uint64_t *);
+        typedef kp_io_service_t (*KPISAGetSvcFn)(CFTypeRef);
+        typedef kern_return_t (*KPISATransferFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *, void *);
+
+        KPISAGetTypeIDFn fTypeId = (KPISAGetTypeIDFn)dlsym(isaFw, "IOSurfaceAcceleratorGetTypeID");
+        KPISACreateFn fCreate = (KPISACreateFn)dlsym(isaFw, "IOSurfaceAcceleratorCreate");
+        KPISAGetIDFn fGetId = (KPISAGetIDFn)dlsym(isaFw, "IOSurfaceAcceleratorGetID");
+        KPISAGetSvcFn fGetSvc = (KPISAGetSvcFn)dlsym(isaFw, "IOSurfaceAcceleratorGetServiceObject");
+        KPISATransferFn fTransfer = (KPISATransferFn)dlsym(isaFw, "IOSurfaceAcceleratorTransferSurface");
+
+        CFTypeID tid = fTypeId ? fTypeId() : 0;
+        CFTypeRef accel = NULL;
+        kern_return_t ckr = fCreate ? fCreate(kCFAllocatorDefault, NULL, &accel) : (kern_return_t)0xe00002c7;
+        uint64_t accId = 0;
+        kern_return_t idKr = (accel && fGetId) ? fGetId(accel, &accId) : (kern_return_t)0xe00002c7;
+        kp_io_service_t accSvc = (accel && fGetSvc) ? fGetSvc(accel) : 0;
+        kern_return_t xferKr = (kern_return_t)0xe00002c7;
+        if (accel && fTransfer && liveSurf) {
+            NSDictionary *dstProps = @{
+                (__bridge NSString *)kIOSurfaceWidth: @64,
+                (__bridge NSString *)kIOSurfaceHeight: @64,
+                (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+            };
+            IOSurfaceRef dstSurf = IOSurfaceCreate((__bridge CFDictionaryRef)dstProps);
+            if (dstSurf) {
+                xferKr = fTransfer(accel, liveSurf, dstSurf, NULL, NULL, NULL, NULL);
+                CFRelease(dstSurf);
+            }
+        }
+        [report appendFormat:@"  IOSurfaceAccelerator: loaded=YES tid=%lu create=0x%x(ref=%p) id=0x%x(0x%llx) svc=0x%x xfer=0x%x syms=[%@]\n",
+         (unsigned long)tid, (unsigned)ckr, (const void *)accel, (unsigned)idKr, accId, accSvc, (unsigned)xferKr,
+         [isaPresent componentsJoinedByString:@","]];
+        if (accel) CFRelease(accel);
+    } else {
+        [report appendString:@"  IOSurfaceAccelerator: UNAVAILABLE\n"];
+    }
+
+    // 3C) AppleJPEG.framework export availability check
+    void *ajFw = dlopen("/System/Library/PrivateFrameworks/AppleJPEG.framework/AppleJPEG", RTLD_LAZY);
+    if (ajFw) {
+        const char *ajSyms[] = {
+            "applejpeg_decode_create",
+            "applejpeg_decode_open_mem",
+            "applejpeg_decode_destroy",
+            "applejpeg_encode_create",
+            "applejpeg_encode_destroy",
+            "applejpeg_resize_plugin_set_preferred_format"
+        };
+        NSMutableArray<NSString *> *ajPresent = [NSMutableArray array];
+        for (size_t i = 0; i < sizeof(ajSyms) / sizeof(ajSyms[0]); i++) {
+            if (dlsym(ajFw, ajSyms[i]) != NULL) {
+                [ajPresent addObject:[NSString stringWithUTF8String:ajSyms[i]]];
+            }
+        }
+        [report appendFormat:@"  AppleJPEG.framework: loaded=YES syms=[%@]\n", [ajPresent componentsJoinedByString:@","]];
+    } else {
+        [report appendString:@"  AppleJPEG.framework: UNAVAILABLE\n"];
+    }
 
     // 4) AppleJPEGDriver t=0..2 mapMemory + structured selector sweep (16..512B)
     CFMutableDictionaryRef jpgMatch = io->matching("AppleJPEGDriver");
