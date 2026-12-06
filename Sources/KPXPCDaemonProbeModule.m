@@ -339,8 +339,12 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         Class fnxCls = NSClassFromString(@"FigNSXPCConnection");
         if (fnxCls && [fnxCls instancesRespondToSelector:@selector(initWithMachServiceName:options:)]) {
             id fnx = [(id)[fnxCls alloc] initWithMachServiceName:@"com.apple.coremedia.mediaplaybackd.bytestream.xpc" options:0];
-            [report appendFormat:@"  FigNSXPCConnection(mediaplaybackd) init=%p cls=%@\n",
-             (__bridge void *)fnx, fnx ? NSStringFromClass([fnx class]) : @"nil"];
+            id fnxRem = [fnx respondsToSelector:@selector(remoteObjectInterface)] ? [fnx remoteObjectInterface] : nil;
+            id fnxExp = [fnx respondsToSelector:@selector(exportedInterface)] ? [fnx exportedInterface] : nil;
+            [report appendFormat:@"  FigNSXPCConnection(mediaplaybackd) init=%p cls=%@ remIf=%@ expIf=%@\n",
+             (__bridge void *)fnx, fnx ? NSStringFromClass([fnx class]) : @"nil",
+             fnxRem ? NSStringFromClass([fnxRem class]) : @"nil",
+             fnxExp ? NSStringFromClass([fnxExp class]) : @"nil"];
             SEL invSel = NSSelectorFromString(@"invalidate");
             if (fnx && [fnx respondsToSelector:invSel]) {
                 ((void (*)(id, SEL))[fnx methodForSelector:invSel])(fnx, invSel);
@@ -2304,7 +2308,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     { "etc_hosts+ownDoc", xpcDocId, "/etc/hosts" },
                                     { "pref+ownDoc", xpcDocId, "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist" },
                                     { "pref+docid_5", 5ULL, "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist" },
-                                    { "pref+docid_10", 10ULL, "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist" }
+                                    { "pref+docid_10", 10ULL, "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist" },
+                                    { "tz+ownDoc", xpcDocId, "/private/var/db/timezone/zoneinfo/UTC" },
+                                    { "tz+docid_5", 5ULL, "/private/var/db/timezone/zoneinfo/UTC" },
+                                    { "sc+ownDoc", xpcDocId, "/private/var/preferences/SystemConfiguration/preferences.plist" }
                                 };
                                 for (size_t ci = 0; ci < sizeof(openCases) / sizeof(openCases[0]); ci++) {
                                     NSFileHandle *cFh = openCases[ci].path ? [NSFileHandle fileHandleForReadingAtPath:[NSString stringWithUTF8String:openCases[ci].path]] : fh;
@@ -2484,6 +2491,52 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             [[NSFileManager defaultManager] removeItemAtPath:checkRoot error:nil];
                                         }
                                     }
+                                }
+                                // Inspect hintDocIDCreationForFileHandle: signature and test multi-namespace listAdditionsOfStorage on opened storage
+                                struct objc_method_description hintMd = protocol_getMethodDescription(gsProto, hintSel, YES, YES);
+                                [report appendFormat:@"  GSProtocol hintDocIDCreation sig: %s\n", hintMd.types ?: "none"];
+                                NSArray<NSString *> *extraNs = @[ @"com.apple.FileProvider", @"com.apple.bird" ];
+                                for (NSString *ns in extraNs) {
+                                    id nxNs = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
+                                    [nxNs setRemoteObjectInterface:openIface];
+                                    __block NSString *nsSt = @"LIVE", *nsRes = @"WAIT";
+                                    __block NSNumber *nsSid = nil;
+                                    dispatch_semaphore_t nsOpenSem = dispatch_semaphore_create(0);
+                                    [nxNs setInterruptionHandler:^{ nsSt = @"INTERRUPTED"; dispatch_semaphore_signal(nsOpenSem); }];
+                                    [nxNs setInvalidationHandler:^{ nsSt = @"INVALIDATED"; dispatch_semaphore_signal(nsOpenSem); }];
+                                    [nxNs resume];
+                                    id nsOpenP = [nxNs remoteObjectProxyWithErrorHandler:^(NSError *err) {
+                                        (void)err;
+                                        dispatch_semaphore_signal(nsOpenSem);
+                                    }];
+                                    uint64_t nsRemId = 2ULL;
+                                    ((void (*)(id, SEL, NSFileHandle *, uint64_t, id, void (^)(NSNumber *, NSData *, NSData *, NSError *)))objc_msgSend)(
+                                        nsOpenP, openStorSel, fh, nsRemId, docIdObj ?: @(xpcDocId), ^(NSNumber *num, NSData *d1, NSData *d2, NSError *e) {
+                                            (void)d1; (void)d2; (void)e;
+                                            nsSid = num;
+                                            dispatch_semaphore_signal(nsOpenSem);
+                                        });
+                                    dispatch_semaphore_wait(nsOpenSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                    if (nsSid && protocol_getMethodDescription(gsProto, listStSel, YES, YES).name != NULL) {
+                                        dispatch_semaphore_t nsSem = dispatch_semaphore_create(0);
+                                        id nsP = [nxNs remoteObjectProxyWithErrorHandler:^(NSError *err) {
+                                            nsRes = [NSString stringWithFormat:@"XPCERR(%ld)", (long)err.code];
+                                            dispatch_semaphore_signal(nsSem);
+                                        }];
+                                        void (^nsBlk)(NSArray *, NSData *, NSData *, id, NSError *) = ^(NSArray *arr, NSData *d1, NSData *d2, id stObj, NSError *e) {
+                                            nsRes = [NSString stringWithFormat:@"cnt=%ld d1=%lu d2=%lu st=%@ err=%@",
+                                                     arr ? (long)arr.count : -1L, (unsigned long)d1.length, (unsigned long)d2.length,
+                                                     stObj ? @"Y" : @"N", e ? e.localizedDescription : @"none"];
+                                            dispatch_semaphore_signal(nsSem);
+                                        };
+                                        ((void (*)(id, SEL, int64_t, NSString *, uint64_t, uint64_t, NSData *, void (^)(NSArray *, NSData *, NSData *, id, NSError *)))objc_msgSend)(
+                                            nsP, listStSel, (int64_t)nsRemId, ns, 0ULL, 0ULL, nil, nsBlk);
+                                        dispatch_semaphore_wait(nsSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                    } else {
+                                        nsRes = @"SKIP_NO_SID";
+                                    }
+                                    [nxNs invalidate];
+                                    [report appendFormat:@"  NSXPC(iso-ns:%@) list: %@ (nx=%@)\n", ns, nsRes, nsSt];
                                 }
                                 SEL rmNsSel2 = NSSelectorFromString(@"removeAllAdditionsForNamespaces:completionHandler:");
                                 if ([xpcStore respondsToSelector:rmNsSel2]) {

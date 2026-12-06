@@ -1186,8 +1186,31 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             uint64_t s32IdxIn[2] = { g28a[0], 0 }, s32IdxOut[2] = {0}; uint32_t s32IdxCnt = 2;
             kern_return_t kr32idx = io->callMethod(gpuConn, 32, s32IdxIn, 2, NULL, 0, s32IdxOut, &s32IdxCnt, NULL, NULL);
             kern_return_t kr33idx = io->callMethod(gpuConn, 33, s32IdxIn, 2, NULL, 0, NULL, NULL, NULL, NULL);
-            [report appendFormat:@"  IOGPU extShapes: [%@] | sel8(z=0x%x,tok=0x%x) sel32idx=0x%x sel33idx=0x%x\n",
-             extGpuHits.count ? [extGpuHits componentsJoinedByString:@","] : @"none", kr8z, kr8t, kr32idx, kr33idx];
+            NSMutableArray<NSString *> *s8Sweep = [NSMutableArray array];
+            for (size_t s8sz = 8; s8sz <= 256; s8sz += 8) {
+                uint8_t s8Buf[256] = {0}, s8OutB[128] = {0}; size_t s8OutSz = sizeof(s8OutB);
+                memcpy(s8Buf, &g28a[1], sizeof(uint64_t));
+                kern_return_t r8 = io->callMethod(gpuConn, 8, NULL, 0, s8Buf, s8sz, NULL, NULL, s8OutB, &s8OutSz);
+                if (r8 != (kern_return_t)0xe00002c2 && r8 != (kern_return_t)0xe00002c7) {
+                    [s8Sweep addObject:[NSString stringWithFormat:@"%zu=0x%x(o%zu)", s8sz, r8, s8OutSz]];
+                }
+            }
+            NSMutableArray<NSString *> *scHits = [NSMutableArray array];
+            uint32_t scTargets[] = { 32, 33, 34, 42, 54 };
+            uint64_t scArgs[6] = { g28a[1], g28a[0], (uint64_t)liveSid, 0, 0, 0 };
+            for (size_t ti = 0; ti < sizeof(scTargets) / sizeof(scTargets[0]); ti++) {
+                for (uint32_t nsc = 0; nsc <= 6; nsc++) {
+                    uint64_t ob2[4] = {0}; uint32_t oc2 = 4;
+                    kern_return_t rsc = io->callMethod(gpuConn, scTargets[ti], nsc ? scArgs : NULL, nsc, NULL, 0, ob2, &oc2, NULL, NULL);
+                    if (rsc != (kern_return_t)0xe00002c2 && rsc != (kern_return_t)0xe00002c7) {
+                        [scHits addObject:[NSString stringWithFormat:@"s%u(%u)=0x%x(oc=%u)", scTargets[ti], nsc, rsc, oc2]];
+                    }
+                }
+            }
+            [report appendFormat:@"  IOGPU extShapes: [%@] | sel8(z=0x%x,tok=0x%x) sel32idx=0x%x sel33idx=0x%x | sel8_sz=[%@] sc_sweep=[%@]\n",
+             extGpuHits.count ? [extGpuHits componentsJoinedByString:@","] : @"none", kr8z, kr8t, kr32idx, kr33idx,
+             s8Sweep.count ? [s8Sweep componentsJoinedByString:@","] : @"none",
+             scHits.count ? [scHits componentsJoinedByString:@","] : @"none"];
         }
 
         NSMutableArray<NSString *> *gpuUcHits = [NSMutableArray array];
@@ -2057,13 +2080,20 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 comm start"];
             NSMutableArray<NSString *> *commRes = [NSMutableArray array];
             if (dstBlit && extraKeyMap[@"Comm"]) {
-                for (int cv = 0; cv <= 3; cv++) {
+                NSArray *commCands = @[
+                    @{ @"label": @"dict", @"val": @{} },
+                    @{ @"label": @"data0", @"val": [NSData data] },
+                    @{ @"label": @"arr0", @"val": @[] },
+                    @{ @"label": @"str0", @"val": @"0" },
+                    @{ @"label": @"data16", @"val": [NSMutableData dataWithLength:16] }
+                ];
+                for (NSDictionary *cand in commCands) {
                     @try {
-                        NSDictionary *cOpts = @{ extraKeyMap[@"Comm"]: @(cv) };
+                        NSDictionary *cOpts = @{ extraKeyMap[@"Comm"]: cand[@"val"] };
                         kern_return_t ckr2 = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)cOpts, NULL, NULL, NULL);
-                        [commRes addObject:[NSString stringWithFormat:@"%d=0x%x", cv, (unsigned)ckr2]];
+                        [commRes addObject:[NSString stringWithFormat:@"%@=0x%x", cand[@"label"], (unsigned)ckr2]];
                     } @catch (NSException *ex) {
-                        [commRes addObject:[NSString stringWithFormat:@"%d=EX(%@)", cv, ex.name]];
+                        [commRes addObject:[NSString stringWithFormat:@"%@=EX(%@)", cand[@"label"], ex.name]];
                     }
                 }
             }
@@ -2089,27 +2119,25 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
             }
 
-            // Histogram bin count boundary (supply valid NSArray for HistogramPixelBins so CFArrayGetCount never receives NULL)
+            // Histogram bin count boundary (256-bin array vs power-of-two sizes + HistogramMaxPixelValue)
             [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 bins start"];
             NSMutableArray<NSString *> *binRes = [NSMutableArray array];
             if (dstBlit && isaKeyMap[@"HistogramBinMode"]) {
                 NSArray<NSNumber *> *defaultBins = @[@0, @64, @128, @192, @255];
+                NSMutableArray<NSNumber *> *bins256 = [NSMutableArray arrayWithCapacity:256];
+                for (int bi = 0; bi < 256; bi++) [bins256 addObject:@(bi)];
                 if (extraKeyMap[@"HistogramPixelBins"]) {
                     NSArray<NSNumber *> *binModes = @[@1, @2, @4, @8];
                     for (NSNumber *bm in binModes) {
                         [KPLog.shared appendFormat:@"[iokit.selectors] IOSA 27.3 bins mode=%d", bm.intValue];
                         @try {
-                            NSMutableArray<NSNumber *> *pxBins = [NSMutableArray arrayWithCapacity:(NSUInteger)bm.intValue];
-                            for (int bi = 0; bi < bm.intValue; bi++) {
-                                [pxBins addObject:@((bi * 255) / bm.intValue)];
-                            }
                             NSMutableDictionary *bmOpts = [histOpts mutableCopy];
                             bmOpts[isaKeyMap[@"HistogramBinMode"]] = bm;
-                            bmOpts[extraKeyMap[@"HistogramPixelBins"]] = pxBins;
+                            bmOpts[extraKeyMap[@"HistogramPixelBins"]] = bins256;
                             kern_return_t bkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)bmOpts, NULL, NULL, NULL);
-                            [binRes addObject:[NSString stringWithFormat:@"%d=0x%x", bm.intValue, (unsigned)bkr]];
+                            [binRes addObject:[NSString stringWithFormat:@"%d(256)=0x%x", bm.intValue, (unsigned)bkr]];
                         } @catch (NSException *ex) {
-                            [binRes addObject:[NSString stringWithFormat:@"%d=EX(%@)", bm.intValue, ex.name]];
+                            [binRes addObject:[NSString stringWithFormat:@"%d(256)=EX(%@)", bm.intValue, ex.name]];
                         }
                     }
                     if (extraKeyMap[@"HistogramMaxPixelValue"]) {
@@ -2131,7 +2159,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             }
             if (dstBlit) CFRelease(dstBlit);
 
-            // Safe bounded 420v plane offset + stride probe inside 64 KiB backing
+            // Safe bounded 420v plane offset + stride + HtpcLargeHeaders/PixelAveraging probe inside 64 KiB backing
             [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 nv12Off start"];
             NSDictionary *nv12OffProps = @{
                 (__bridge NSString *)kIOSurfaceWidth: @64,
@@ -2145,10 +2173,14 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             };
             IOSurfaceRef nv12OffSurf = IOSurfaceCreate((__bridge CFDictionaryRef)nv12OffProps);
             IOSurfaceRef dstNvOff = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
-            kern_return_t nv12OffKr = (kern_return_t)0xe00002c7;
+            kern_return_t nv12OffKr = (kern_return_t)0xe00002c7, nv12HtpcKr = (kern_return_t)0xe00002c7;
             if (nv12OffSurf && dstNvOff) {
                 @try {
                     nv12OffKr = fTransfer(accel, nv12OffSurf, dstNvOff, NULL, NULL, NULL, NULL);
+                    if (extraKeyMap[@"HtpcLargeHeaders"] && extraKeyMap[@"PixelAveraging"]) {
+                        NSDictionary *htOpts = @{ extraKeyMap[@"HtpcLargeHeaders"]: @1, extraKeyMap[@"PixelAveraging"]: @1 };
+                        nv12HtpcKr = fTransfer(accel, nv12OffSurf, dstNvOff, (__bridge CFDictionaryRef)htOpts, NULL, NULL, NULL);
+                    }
                 } @catch (NSException *ex) {
                     (void)ex;
                     nv12OffKr = (kern_return_t)0xe00002bc;
@@ -2157,12 +2189,14 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             if (nv12OffSurf) CFRelease(nv12OffSurf);
             if (dstNvOff) CFRelease(dstNvOff);
 
-            // M2Scaler IOConnectSetCFProperties / IORegistryEntrySetCFProperties / GetProperties + sel[7]/sel[9] 664B config probe
+            // M2Scaler IOConnectSetCFProperties / IORegistryEntrySetCFProperties / GetProperties + sel[7]/sel[9] + full sel[0..15] shape sweep
             [KPLog.shared append:@"[iokit.selectors] M2Scaler 664B props start"];
             kern_return_t m2SetConnKr = (kern_return_t)0xe00002c7, m2SetSvcKr = (kern_return_t)0xe00002c7;
             kern_return_t m2GetPropsKr = (kern_return_t)0xe00002c7;
             NSUInteger m2PropsCnt = 0;
             kern_return_t m2s7_664 = (kern_return_t)0xe00002c7, m2s9_664 = (kern_return_t)0xe00002c7;
+            NSMutableArray<NSString *> *m2SweepHits = [NSMutableArray array];
+            NSMutableArray<NSString *> *m2s79Combos = [NSMutableArray array];
             CFMutableDictionaryRef m2M3 = io->matching("AppleM2ScalerCSCDriver");
             kp_io_service_t m2S3 = m2M3 ? io->getMatchingService(0, m2M3) : 0;
             if (m2S3) {
@@ -2186,17 +2220,47 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                         m2s7_664 = io->callMethod(m2C3, 7, NULL, 0, m2Cfg, m2CfgSz, NULL, NULL, NULL, NULL);
                         m2s9_664 = io->callMethod(m2C3, 9, NULL, 0, m2Cfg, m2CfgSz, NULL, NULL, NULL, NULL);
                     }
+                    // Full sel[0..15] struct-size + scalar sweep on AppleM2ScalerCSCDriver t=0
+                    size_t m2Szs[] = { 8, 16, 24, 32, 48, 64, 96, 128, 256, 512, 664 };
+                    uint8_t m2In[664] = {0};
+                    if (accId) memcpy(m2In, &accId, sizeof(accId));
+                    if (liveSid) memcpy(m2In + 8, &liveSid, sizeof(liveSid));
+                    for (uint32_t msel = 0; msel <= 15; msel++) {
+                        for (size_t si = 0; si < sizeof(m2Szs) / sizeof(m2Szs[0]); si++) {
+                            uint8_t m2Out[664] = {0}; size_t m2OutSz = sizeof(m2Out);
+                            kern_return_t mr = io->callMethod(m2C3, msel, NULL, 0, m2In, m2Szs[si], NULL, NULL, m2Out, &m2OutSz);
+                            if (mr != (kern_return_t)0xe00002c2 && mr != (kern_return_t)0xe00002c7) {
+                                [m2SweepHits addObject:[NSString stringWithFormat:@"s%u(st%zu)=0x%x(o%zu)", msel, m2Szs[si], mr, m2OutSz]];
+                            }
+                        }
+                    }
+                    uint64_t p9[][2] = {
+                        { accId, (uint64_t)liveSid },
+                        { (uint64_t)liveSid, accId },
+                        { accId, 0 },
+                        { 0, (uint64_t)liveSid },
+                        { 1, (uint64_t)liveSid },
+                        { (uint64_t)liveSid, 0 }
+                    };
+                    for (size_t pi = 0; pi < sizeof(p9) / sizeof(p9[0]); pi++) {
+                        uint8_t o9[64] = {0}; size_t o9Sz = sizeof(o9);
+                        kern_return_t r7p = io->callMethod(m2C3, 7, NULL, 0, &p9[pi][0], 8, NULL, NULL, NULL, NULL);
+                        kern_return_t r9p = io->callMethod(m2C3, 9, NULL, 0, p9[pi], 16, NULL, NULL, o9, &o9Sz);
+                        [m2s79Combos addObject:[NSString stringWithFormat:@"#%zu(7=0x%x,9=0x%x)", pi, r7p, r9p]];
+                    }
                     io->serviceClose(m2C3);
                 }
                 io->objectRelease(m2S3);
             }
 
-            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=[%@] bins=[%@] nv12Off=0x%x | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x\n",
+            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=[%@] bins=[%@] nv12Off=0x%x(htpc=0x%x) | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x sweep=[%@] s79=[%@]\n",
              (unsigned long)extraKeyMap.count, [commRes componentsJoinedByString:@","],
              [hwFlagRes componentsJoinedByString:@","],
-             [binRes componentsJoinedByString:@","], (unsigned)nv12OffKr,
+             [binRes componentsJoinedByString:@","], (unsigned)nv12OffKr, (unsigned)nv12HtpcKr,
              (unsigned)m2GetPropsKr, (unsigned long)m2PropsCnt, (unsigned)m2SetConnKr, (unsigned)m2SetSvcKr,
-             (unsigned)m2s7_664, (unsigned)m2s9_664];
+             (unsigned)m2s7_664, (unsigned)m2s9_664,
+             m2SweepHits.count ? [m2SweepHits componentsJoinedByString:@","] : @"none",
+             [m2s79Combos componentsJoinedByString:@","]];
         }
         if (accel) CFRelease(accel);
     } else {
