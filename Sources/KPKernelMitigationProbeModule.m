@@ -496,8 +496,8 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          p2Me0, p2Me1, p2Map1, p2Page1Surf, srProtRoKr, srProtRwKr];
         [report appendFormat:@"  vmCopy(surf->anon): kr=0x%x byte1=0x%02x\n  aliasMeta: %@\n",
          vcKr, vcByte1, [regDetails componentsJoinedByString:@" "]];
-        [report appendFormat:@"  mlock(surf=%d/%d uwc=%u, sr=%d/%d) reuse=(0x%x,0x%x) msync=(%d/%d)\n",
-         mlockSurfRc, mlockSurfErr, (unsigned)mlInfo.user_wired_count,
+        [report appendFormat:@"  mlock(surf=%d/%d res=%u ref=%u, sr=%d/%d) reuse=(0x%x,0x%x) msync=(%d/%d)\n",
+         mlockSurfRc, mlockSurfErr, (unsigned)mlInfo.pages_resident, (unsigned)mlInfo.ref_count,
          mlockSrRc, mlockSrErr, reuseKr, canReuseKr, msyncRc, msyncErr];
         [report appendFormat:@"  oolVirtualCopy(surf): %@\n", oolSummary];
         [report appendFormat:@"  extRemap(copy=1): kr=0x%x(cur=0x%x max=0x%x) regionExt=0x%x(sm=%u ref=%u res=%u prot=0x%x)\n",
