@@ -770,14 +770,14 @@
             }
         }
         NSMutableArray<NSString *> *fbRich = [NSMutableArray array];
+        // Guarded out in 5.0.14: sweeping IOFB t=0 (0..105) with zeroed/sid structs triggers
+        // IOMFB MemDescRelay::withAddressRangeAligned panic (@MemDescRelay.cpp:324, 2026-12-06 05:12:25).
+        // Keep scalar-only sweep (scCnt=2..4) and skip the unvalidated struct sweep.
         uint64_t fbSc[4] = { (uint64_t)liveSid, 0, 0, 0 };
-        uint8_t fbDyn[256] = {0};
-        if (liveSid) memcpy(fbDyn, &liveSid, sizeof(liveSid));
-        size_t fbSzs[] = { 16, 32, 64, 128, 256 };
         struct { uint32_t sc; size_t st; } fbOut[] = { {0,0}, {1,0}, {2,0}, {0,64} };
         for (uint32_t sel = 0; sel <= 105; sel++) {
-            BOOL hit = NO;
-            for (uint32_t scCnt = 2; scCnt <= 4 && !hit; scCnt++) {
+            for (uint32_t scCnt = 2; scCnt <= 4; scCnt++) {
+                BOOL hit = NO;
                 for (size_t oi = 0; oi < sizeof(fbOut) / sizeof(fbOut[0]); oi++) {
                     uint64_t ob[4] = {0}; uint8_t sb[64] = {0};
                     uint32_t oc = fbOut[oi].sc; size_t stc = fbOut[oi].st;
@@ -789,19 +789,7 @@
                         hit = YES; break;
                     }
                 }
-            }
-            for (size_t si = 0; si < sizeof(fbSzs) / sizeof(fbSzs[0]) && !hit; si++) {
-                for (size_t oi = 0; oi < sizeof(fbOut) / sizeof(fbOut[0]); oi++) {
-                    uint64_t ob[4] = {0}; uint8_t sb[64] = {0};
-                    uint32_t oc = fbOut[oi].sc; size_t stc = fbOut[oi].st;
-                    kern_return_t r = io->callMethod(fbConn, sel, NULL, 0, fbDyn, fbSzs[si],
-                                                     oc ? ob : NULL, oc ? &oc : NULL,
-                                                     stc ? sb : NULL, stc ? &stc : NULL);
-                    if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
-                        [fbRich addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(sc=%u,st=%zu)", sel, fbSzs[si], r, oc, stc]];
-                        hit = YES; break;
-                    }
-                }
+                if (hit) break;
             }
         }
         [report appendFormat:@"  IOFB t=0 map=[%@] rich=[%@]\n",
