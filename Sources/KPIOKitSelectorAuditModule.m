@@ -2487,19 +2487,18 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 uint8_t *diagBuf = (uint8_t *)calloc(1, 65536);
                 kern_return_t s8Kr = (kern_return_t)0xe00002bd;
                 NSUInteger diagNz = 0;
-                uint32_t diagW0 = 0, diagW1 = 0;
+                uint32_t diagW[8] = {0};
                 if (diagBuf) {
                     uint64_t diagPtr = (uint64_t)(uintptr_t)diagBuf;
                     s8Kr = io->callMethod(m2C5, 8, NULL, 0, &diagPtr, sizeof(diagPtr), NULL, NULL, NULL, NULL);
                     for (size_t di = 0; di < 65536; di++) {
                         if (diagBuf[di] != 0) diagNz++;
                     }
-                    memcpy(&diagW0, diagBuf, 4);
-                    memcpy(&diagW1, diagBuf + 4, 4);
+                    memcpy(diagW, diagBuf, sizeof(diagW));
                     free(diagBuf);
                 }
 
-                // sel=7 (8B): { uint64 ptrHistBuf } -> GetHistogram
+                // sel=7 (8B): { uint64 ptrHistBuf } -> GetHistogram (before/after histogram-enabled transfer)
                 uint8_t *histBuf = (uint8_t *)calloc(1, 16384);
                 kern_return_t s7Kr = (kern_return_t)0xe00002bd;
                 NSUInteger histNz = 0;
@@ -2513,16 +2512,39 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
 
                 // sel=4 (32B): SetCustomFilter { f0, hTaps, hPhases, mode, vTaps, vPhases, coeffPtr }
+                // Probe tap/phase combinations for H16P hardware capabilities + caps[0..48]
                 typedef struct {
                     uint32_t f0; uint32_t hTaps; uint32_t hPhases;
                     uint32_t mode; uint32_t vTaps; uint32_t vPhases;
                     uint64_t coeffPtr;
                 } KPM2Filter32;
-                int16_t *coeffBuf = (int16_t *)calloc(1024, sizeof(int16_t));
+                int16_t *coeffBuf = (int16_t *)calloc(4096, sizeof(int16_t));
+                NSMutableArray<NSString *> *s4Res = [NSMutableArray array];
                 kern_return_t s4Kr = (kern_return_t)0xe00002bd;
                 if (coeffBuf) {
-                    KPM2Filter32 f32 = { 1, 9, 32, 1, 9, 32, (uint64_t)(uintptr_t)coeffBuf };
-                    s4Kr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
+                    for (size_t ci = 0; ci < 4096; ci++) coeffBuf[ci] = 0x100;
+                    const uint32_t tapPairs[][4] = {
+                        { 9, 32, 9, 32 },
+                        { 6, 32, 6, 32 },
+                        { 6, 16, 6, 16 },
+                        { 8, 32, 8, 32 },
+                        { 8, 16, 8, 16 },
+                        { 9, 16, 9, 16 },
+                        { 5, 16, 5, 16 },
+                        { 4, 16, 4, 16 }
+                    };
+                    for (size_t ti = 0; ti < sizeof(tapPairs) / sizeof(tapPairs[0]); ti++) {
+                        KPM2Filter32 f32 = {
+                            1, tapPairs[ti][0], tapPairs[ti][1],
+                            1, tapPairs[ti][2], tapPairs[ti][3],
+                            (uint64_t)(uintptr_t)coeffBuf
+                        };
+                        kern_return_t tr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
+                        if (ti == 0) s4Kr = tr;
+                        if (tr != (kern_return_t)0xe00002c2) {
+                            [s4Res addObject:[NSString stringWithFormat:@"%u,%u=0x%x", tapPairs[ti][0], tapPairs[ti][1], tr]];
+                        }
+                    }
                     free(coeffBuf);
                 }
 
@@ -2550,13 +2572,13 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
                 if (dstComm) CFRelease(dstComm);
 
-                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x]) s7=(0x%x,nz=%lu) s4=0x%x commEx=[%@]\n",
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(0x%x,nz=%lu) s4=(def=0x%x,hits=[%@]) commEx=[%@]\n",
                  [capsNz componentsJoinedByString:@","],
                  (unsigned)s10Kr, (unsigned)s10OobKr,
                  (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
-                 (unsigned)s8Kr, (unsigned long)diagNz, diagW0, diagW1,
+                 (unsigned)s8Kr, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],
                  (unsigned)s7Kr, (unsigned long)histNz,
-                 (unsigned)s4Kr,
+                 (unsigned)s4Kr, s4Res.count ? [s4Res componentsJoinedByString:@","] : @"none",
                  [commApiExtra componentsJoinedByString:@","]];
                 io->serviceClose(m2C5);
             }

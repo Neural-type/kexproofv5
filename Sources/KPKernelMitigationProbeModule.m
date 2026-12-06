@@ -1538,6 +1538,16 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                             [report appendFormat:@"  fileSnapTruncRegrow(tr0=%d,tr2=%d,pw=%ld,fs=%d,ms=%d,mc=%02x,%02x->%02x,%02x): p0=(0x%x:0x%02x) p1=(0x%x:0x%02x) rem=(0x%x,0x%x:0x%02x)\n",
                              rgTr0, rgTr2, (long)rgPw, rgFs, rgMs, rgMcPre[0], rgMcPre[1], rgMcPost[0], rgMcPost[1],
                              rgRd0, rgB0, rgRd1, rgB1, rgRemKr, rgRdRem, rgRemB1];
+                            // Compare disk pread(rtfd) vs fresh mmap after trunc->regrow->pwrite(0xDD)
+                            uint8_t rgDisk0 = 0, rgDisk1 = 0, rgFresh0 = 0, rgFresh1 = 0;
+                            ssize_t rgP0 = pread(rtfd, &rgDisk0, 1, 0);
+                            ssize_t rgP1 = pread(rtfd, &rgDisk1, 1, (off_t)ps);
+                            void *rgVa2 = mmap(NULL, ps * 2, PROT_READ, MAP_PRIVATE, rrfd, 0);
+                            kern_return_t rgF0 = (rgVa2 != MAP_FAILED) ? vm_read_overwrite(mach_task_self(), (vm_address_t)rgVa2, 1, (vm_address_t)&rgFresh0, &rgGot) : KERN_INVALID_ARGUMENT;
+                            kern_return_t rgF1 = (rgVa2 != MAP_FAILED) ? vm_read_overwrite(mach_task_self(), (vm_address_t)rgVa2 + ps, 1, (vm_address_t)&rgFresh1, &rgGot) : KERN_INVALID_ARGUMENT;
+                            if (rgVa2 != MAP_FAILED) munmap(rgVa2, ps * 2);
+                            [report appendFormat:@"  fileSnapDiskVsMap: disk=(%ld:0x%02x,%ld:0x%02x) freshMap=(0x%x:0x%02x,0x%x:0x%02x)\n",
+                             (long)rgP0, rgDisk0, (long)rgP1, rgDisk1, rgF0, rgFresh0, rgF1, rgFresh1];
                             if (rgRem) vm_deallocate(mach_task_self(), rgRem, ps * 2);
                             if (rgVa != MAP_FAILED) munmap(rgVa, ps * 2);
                         }

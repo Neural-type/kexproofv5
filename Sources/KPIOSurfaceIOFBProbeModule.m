@@ -321,6 +321,12 @@
 
                 // Phase 1C: IOSurfaceRoot Async Notification Lifecycle (27.0.1 vs 27.2 func 799/800/801/883/945 +0xf1)
                 if (io->callAsyncMethod || io->callAsyncStructMethod) {
+                    // Bind probeSurf (realSid) onto srConn via sel=4 (lookup_surface, out=0xc68) so func 801 matches uc handle table
+                    uint64_t luIn = (uint64_t)realSid;
+                    uint8_t *luOut = (uint8_t *)calloc(1, 0xc68);
+                    size_t luOutSz = 0xc68;
+                    kern_return_t luKr = luOut ? io->callMethod(srConn, 4, &luIn, 1, NULL, 0, NULL, NULL, luOut, &luOutSz) : (kern_return_t)0xe00002bd;
+
                     mach_port_t wakePort = MACH_PORT_NULL;
                     kern_return_t wpAlloc = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &wakePort);
                     kern_return_t wpRight = (wpAlloc == KERN_SUCCESS) ?
@@ -339,6 +345,9 @@
                         // Drive surface useCount 1->0 and purgeable transition to trigger func 801 -> notify_send
                         IOSurfaceIncrementUseCount(probeSurf);
                         IOSurfaceDecrementUseCount(probeSurf);
+                        uint64_t ucSc[2] = { (uint64_t)realSid, 0 };
+                        io->callMethod(srConn, 14, ucSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                        io->callMethod(srConn, 15, ucSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
                         uint32_t oldP = 0;
                         IOSurfaceSetPurgeable(probeSurf, kIOSurfacePurgeableVolatile, &oldP);
                         IOSurfaceSetPurgeable(probeSurf, kIOSurfacePurgeableNonVolatile, &oldP);
@@ -367,30 +376,32 @@
                         kern_return_t remKr = io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
                         kern_return_t rem2Kr = io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
 
-                        // Safe post-close lifecycle check on an isolated second connection
+                        // Safe post-close lifecycle check on isolated srConnB (bind realSid -> register -> close -> probe)
                         kp_io_connect_t srConnB = 0;
-                        kern_return_t bAddKr = KERN_FAILURE, bCloseKr = KERN_FAILURE, cAddKr = KERN_FAILURE;
+                        kern_return_t bLuKr = KERN_FAILURE, bAddKr = KERN_FAILURE, bCloseKr = KERN_FAILURE, cAddKr = KERN_FAILURE;
                         if (io->serviceOpen(srSvc, mach_task_self(), 0, &srConnB) == KERN_SUCCESS && srConnB) {
+                            if (luOut) {
+                                luOutSz = 0xc68;
+                                bLuKr = io->callMethod(srConnB, 4, &luIn, 1, NULL, 0, NULL, NULL, luOut, &luOutSz);
+                            }
                             uint64_t bIn[3] = { 0x2233445566778899ULL, (uint64_t)realSid, 0x1ULL };
                             bAddKr = io->callAsyncStructMethod ?
                                 io->callAsyncStructMethod(srConnB, 17, wakePort, nRef, 2, bIn, sizeof(bIn), NULL, NULL) :
                                 io->callAsyncMethod(srConnB, 17, wakePort, nRef, 2, NULL, 0, bIn, sizeof(bIn), NULL, NULL, NULL, NULL);
                             bCloseKr = io->serviceClose(srConnB);
                             cAddKr = io->callAsyncStructMethod ?
-                                io->callAsyncStructMethod(srConn, 17, wakePort, nRef, 2, nIn, sizeof(nIn), NULL, NULL) :
-                                io->callAsyncMethod(srConn, 17, wakePort, nRef, 2, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
-                            if (cAddKr == KERN_SUCCESS) {
-                                io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
-                            }
+                                io->callAsyncStructMethod(srConnB, 17, wakePort, nRef, 2, bIn, sizeof(bIn), NULL, NULL) :
+                                io->callAsyncMethod(srConnB, 17, wakePort, nRef, 2, NULL, 0, bIn, sizeof(bIn), NULL, NULL, NULL, NULL);
                         }
 
-                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x) rem=0x%x rem2=0x%x closeB=(add=0x%x,cls=0x%x,reAdd=0x%x)\n",
-                         nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, remKr, rem2Kr, bAddKr, bCloseKr, cAddKr];
+                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x) rem=0x%x rem2=0x%x closeB=(lu=0x%x,add=0x%x,cls=0x%x,post=0x%x)\n",
+                         luKr, nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, remKr, rem2Kr, bLuKr, bAddKr, bCloseKr, cAddKr];
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_SEND, -1);
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_RECEIVE, -1);
                     } else if (wakePort != MACH_PORT_NULL) {
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_RECEIVE, -1);
                     }
+                    if (luOut) free(luOut);
                 }
                 io->serviceClose(srConn);
             }
@@ -488,6 +499,61 @@
                 }
             }
             [report appendFormat:@"  IOMobileFramebuffer type=%u cycle50: ok=%d/50 lastErr=0x%x\n", t, okCnt, lastErr];
+        }
+
+        // Phase 2C: IOMobileFramebufferUserClient sMethods (sel=68, 79, 85, 99, 27, 54, 75)
+        if (io->callMethod) {
+            kp_io_connect_t fbC = 0;
+            if (io->serviceOpen(iofbSvc, mach_task_self(), 0, &fbC) == KERN_SUCCESS && fbC) {
+                uint64_t pbtInc = 1;
+                uint64_t sc68 = 0xb;
+                kern_return_t s68bInc = io->callMethod(fbC, 68, &sc68, 1, &pbtInc, sizeof(pbtInc), NULL, NULL, NULL, NULL);
+                uint64_t pbtDec = 0;
+                kern_return_t s68bDec = io->callMethod(fbC, 68, &sc68, 1, &pbtDec, sizeof(pbtDec), NULL, NULL, NULL, NULL);
+                NSMutableArray<NSString *> *s68Hits = [NSMutableArray array];
+                for (uint64_t pbt = 0; pbt <= 20; pbt++) {
+                    if (pbt == 0xb || pbt == 0x11) continue;
+                    uint64_t v68[2] = { 0, 0 };
+                    kern_return_t r68 = io->callMethod(fbC, 68, &pbt, 1, v68, sizeof(v68), NULL, NULL, NULL, NULL);
+                    if (r68 != (kern_return_t)0xe00002c2 && r68 != (kern_return_t)0xe00002c7) {
+                        [s68Hits addObject:[NSString stringWithFormat:@"%llu=0x%x", pbt, r68]];
+                    }
+                }
+                NSMutableArray<NSString *> *s79Hits = [NSMutableArray array];
+                for (uint64_t pbt = 0; pbt <= 15; pbt++) {
+                    uint64_t sc79[2] = { pbt, 0 };
+                    uint8_t out79[64] = {0};
+                    size_t out79Sz = sizeof(out79);
+                    kern_return_t r79 = io->callMethod(fbC, 79, sc79, 2, NULL, 0, NULL, NULL, out79, &out79Sz);
+                    if (r79 != (kern_return_t)0xe00002c2 && r79 != (kern_return_t)0xe00002c7) {
+                        [s79Hits addObject:[NSString stringWithFormat:@"%llu=0x%x(sz=%zu)", pbt, r79, out79Sz]];
+                    }
+                }
+                NSMutableArray<NSString *> *s85Hits = [NSMutableArray array];
+                for (uint64_t pbt = 0; pbt <= 8; pbt++) {
+                    uint64_t sc85[2] = { pbt, 0 };
+                    uint64_t in85 = 0;
+                    kern_return_t r85 = io->callMethod(fbC, 85, sc85, 2, &in85, sizeof(in85), NULL, NULL, NULL, NULL);
+                    if (r85 != (kern_return_t)0xe00002c2 && r85 != (kern_return_t)0xe00002c7) {
+                        [s85Hits addObject:[NSString stringWithFormat:@"%llu=0x%x", pbt, r85]];
+                    }
+                }
+                uint64_t in99[2] = { 0, 0 }; uint64_t out99 = 0; uint32_t out99c = 1;
+                kern_return_t s99Kr = io->callMethod(fbC, 99, NULL, 0, in99, sizeof(in99), &out99, &out99c, NULL, NULL);
+                uint8_t *out27 = (uint8_t *)calloc(1, 0xc0c);
+                size_t out27Sz = 0xc0c;
+                kern_return_t s27Kr = out27 ? io->callMethod(fbC, 27, NULL, 0, NULL, 0, NULL, NULL, out27, &out27Sz) : (kern_return_t)0xe00002bd;
+                if (out27) free(out27);
+                uint64_t sc54 = 0; uint8_t out54[0x48] = {0}; size_t out54Sz = sizeof(out54);
+                kern_return_t s54Kr = io->callMethod(fbC, 54, &sc54, 1, NULL, 0, NULL, NULL, out54, &out54Sz);
+                [report appendFormat:@"  IOFB t=0 sMethods: s68(0xb)=(0x%x,0x%x) s68=[%@] s79=[%@] s85=[%@] s99=0x%x(0x%llx) s27=0x%x(sz=%zu) s54=0x%x\n",
+                 s68bInc, s68bDec,
+                 s68Hits.count ? [s68Hits componentsJoinedByString:@","] : @"none",
+                 s79Hits.count ? [s79Hits componentsJoinedByString:@","] : @"none",
+                 s85Hits.count ? [s85Hits componentsJoinedByString:@","] : @"none",
+                 s99Kr, out99, s27Kr, out27Sz, s54Kr];
+                io->serviceClose(fbC);
+            }
         }
         io->objectRelease(iofbSvc);
     }
