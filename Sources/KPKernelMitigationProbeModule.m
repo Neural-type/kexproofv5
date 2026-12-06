@@ -1058,6 +1058,50 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     unlink(snapPath2.fileSystemRepresentation);
                 }
 
+                // Phase 2C.4: Pure lazy fault beyond EOF (ftruncate(0) before any vm_remap or touch)
+                NSString *snapPath3 = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_snap_lazy_%d.bin", getpid()]];
+                int wfd3 = open(snapPath3.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                if (wfd3 >= 0) {
+                    fcntl(wfd3, F_NOCACHE, 1);
+                    ssize_t lw0 = write(wfd3, buf0, ps);
+                    ssize_t lw1 = write(wfd3, buf1, ps);
+                    fsync(wfd3);
+                    close(wfd3);
+                    int rfd3 = open(snapPath3.fileSystemRepresentation, O_RDONLY);
+                    int tfd3 = open(snapPath3.fileSystemRepresentation, O_RDWR);
+                    if (rfd3 >= 0 && tfd3 >= 0 && lw0 == (ssize_t)ps && lw1 == (ssize_t)ps) {
+                        fcntl(rfd3, F_NOCACHE, 1);
+                        void *lzPriv = mmap(NULL, ps * 2, PROT_READ, MAP_PRIVATE, rfd3, 0);
+                        void *lzSh = mmap(NULL, ps * 2, PROT_READ, MAP_SHARED, rfd3, 0);
+                        uint8_t lzMc0[2] = {0xff, 0xff}, lzMc1[2] = {0xff, 0xff}, lzMc2[2] = {0xff, 0xff};
+                        if (mcFn3 && lzPriv != MAP_FAILED) mcFn3(lzPriv, ps * 2, (char *)lzMc0);
+                        int lzTruncRc = ftruncate(tfd3, 0);
+                        if (mcFn3 && lzPriv != MAP_FAILED) mcFn3(lzPriv, ps * 2, (char *)lzMc1);
+                        uint8_t bLzPriv = 0, bLzSh = 0, bLzRem = 0;
+                        kern_return_t rdLzPriv = (lzPriv != MAP_FAILED) ?
+                            vm_read_overwrite(mach_task_self(), (vm_address_t)lzPriv + ps, 1, (vm_address_t)&bLzPriv, &gotSz) : KERN_INVALID_ARGUMENT;
+                        kern_return_t rdLzSh = (lzSh != MAP_FAILED) ?
+                            vm_read_overwrite(mach_task_self(), (vm_address_t)lzSh + ps, 1, (vm_address_t)&bLzSh, &gotSz) : KERN_INVALID_ARGUMENT;
+                        if (mcFn3 && lzPriv != MAP_FAILED) mcFn3(lzPriv, ps * 2, (char *)lzMc2);
+                        vm_address_t lzRem = 0;
+                        vm_prot_t lzCur = 0, lzMax = 0;
+                        kern_return_t lzRemKr = (lzPriv != MAP_FAILED) ?
+                            vm_remap(mach_task_self(), &lzRem, ps * 2, 0, VM_FLAGS_ANYWHERE,
+                                     mach_task_self(), (vm_address_t)lzPriv, TRUE, &lzCur, &lzMax, VM_INHERIT_COPY) : KERN_INVALID_ARGUMENT;
+                        kern_return_t rdLzRem = (lzRemKr == KERN_SUCCESS && lzRem) ?
+                            vm_read_overwrite(mach_task_self(), lzRem + ps, 1, (vm_address_t)&bLzRem, &gotSz) : KERN_INVALID_ARGUMENT;
+                        [report appendFormat:@"  fileSnapPureLazy(trunc0=%d,mc=%02x,%02x->%02x,%02x->%02x,%02x): priv=(0x%x:0x%02x) sh=(0x%x:0x%02x) postRem=(0x%x,rd=0x%x:0x%02x)\n",
+                         lzTruncRc, lzMc0[0], lzMc0[1], lzMc1[0], lzMc1[1], lzMc2[0], lzMc2[1],
+                         rdLzPriv, bLzPriv, rdLzSh, bLzSh, lzRemKr, rdLzRem, bLzRem];
+                        if (lzRem) vm_deallocate(mach_task_self(), lzRem, ps * 2);
+                        if (lzSh != MAP_FAILED) munmap(lzSh, ps * 2);
+                        if (lzPriv != MAP_FAILED) munmap(lzPriv, ps * 2);
+                    }
+                    if (rfd3 >= 0) close(rfd3);
+                    if (tfd3 >= 0) close(tfd3);
+                    unlink(snapPath3.fileSystemRepresentation);
+                }
+
                 if (seAddr) vm_deallocate(mach_task_self(), seAddr, ps * 2);
                 if (snapEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), snapEntry);
                 if (remapCopy) vm_deallocate(mach_task_self(), remapCopy, ps * 2);

@@ -1296,8 +1296,14 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         kern_return_t gpuSetSvcKr = io->regSetCFProperties ? io->regSetCFProperties(gpuSvc, (__bridge CFDictionaryRef)gpuPropTest) : (kern_return_t)0xe00002c7;
         CFMutableDictionaryRef gpuPropsRef = NULL;
         kern_return_t gpuGetPropsKr = io->createCFProperties ? io->createCFProperties(gpuSvc, &gpuPropsRef, kCFAllocatorDefault, 0) : (kern_return_t)0xe00002c7;
-        NSUInteger gpuPropsCnt = gpuPropsRef ? [(__bridge NSDictionary *)gpuPropsRef count] : 0;
-        if (gpuPropsRef) CFRelease(gpuPropsRef);
+        NSUInteger gpuPropsCnt = 0;
+        if (gpuPropsRef) {
+            id gpuObj = (__bridge id)gpuPropsRef;
+            if ([gpuObj isKindOfClass:NSDictionary.class] || [gpuObj isKindOfClass:NSArray.class]) {
+                gpuPropsCnt = [gpuObj count];
+            }
+            CFRelease(gpuPropsRef);
+        }
         [report appendFormat:@"  IOGPU props: get=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x\n",
          gpuGetPropsKr, (unsigned long)gpuPropsCnt, gpuSetConnKr, gpuSetSvcKr];
         mtlBuf = nil;
@@ -2004,9 +2010,13 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             NSMutableArray<NSString *> *commRes = [NSMutableArray array];
             if (dstBlit && extraKeyMap[@"Comm"]) {
                 for (int cv = 0; cv <= 3; cv++) {
-                    NSDictionary *cOpts = @{ extraKeyMap[@"Comm"]: @(cv) };
-                    kern_return_t ckr2 = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)cOpts, NULL, NULL, NULL);
-                    [commRes addObject:[NSString stringWithFormat:@"%d=0x%x", cv, (unsigned)ckr2]];
+                    @try {
+                        NSDictionary *cOpts = @{ extraKeyMap[@"Comm"]: @(cv) };
+                        kern_return_t ckr2 = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)cOpts, NULL, NULL, NULL);
+                        [commRes addObject:[NSString stringWithFormat:@"%d=0x%x", cv, (unsigned)ckr2]];
+                    } @catch (NSException *ex) {
+                        [commRes addObject:[NSString stringWithFormat:@"%d=EX(%@)", cv, ex.name]];
+                    }
                 }
             }
 
@@ -2019,18 +2029,30 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             if (extraKeyMap[@"LockInScaler"]) hwFlagOpts[extraKeyMap[@"LockInScaler"]] = @1;
             if (extraKeyMap[@"PixelAveraging"]) hwFlagOpts[extraKeyMap[@"PixelAveraging"]] = @1;
             if (extraKeyMap[@"NoPowerEarlyBail"]) hwFlagOpts[extraKeyMap[@"NoPowerEarlyBail"]] = @1;
-            kern_return_t hwFlagsKr = (dstBlit && hwFlagOpts.count) ? fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)hwFlagOpts, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            kern_return_t hwFlagsKr = (kern_return_t)0xe00002c7;
+            NSString *hwFlagsEx = nil;
+            if (dstBlit && hwFlagOpts.count) {
+                @try {
+                    hwFlagsKr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)hwFlagOpts, NULL, NULL, NULL);
+                } @catch (NSException *ex) {
+                    hwFlagsEx = ex.name;
+                }
+            }
 
             // Histogram bin count boundary (27.3b1 diff target: bin count exceeds maximum)
             NSMutableArray<NSString *> *binRes = [NSMutableArray array];
             if (dstBlit && isaKeyMap[@"HistogramBinMode"]) {
                 NSArray<NSNumber *> *binModes = @[@0, @2, @4, @256, @512];
                 for (NSNumber *bm in binModes) {
-                    NSMutableDictionary *bmOpts = [histOpts mutableCopy];
-                    bmOpts[isaKeyMap[@"HistogramBinMode"]] = bm;
-                    if (extraKeyMap[@"HistogramMaxPixelValue"]) bmOpts[extraKeyMap[@"HistogramMaxPixelValue"]] = @255;
-                    kern_return_t bkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)bmOpts, NULL, NULL, NULL);
-                    [binRes addObject:[NSString stringWithFormat:@"%d=0x%x", bm.intValue, (unsigned)bkr]];
+                    @try {
+                        NSMutableDictionary *bmOpts = [histOpts mutableCopy];
+                        bmOpts[isaKeyMap[@"HistogramBinMode"]] = bm;
+                        if (extraKeyMap[@"HistogramMaxPixelValue"]) bmOpts[extraKeyMap[@"HistogramMaxPixelValue"]] = @255;
+                        kern_return_t bkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)bmOpts, NULL, NULL, NULL);
+                        [binRes addObject:[NSString stringWithFormat:@"%d=0x%x", bm.intValue, (unsigned)bkr]];
+                    } @catch (NSException *ex) {
+                        [binRes addObject:[NSString stringWithFormat:@"%d=EX(%@)", bm.intValue, ex.name]];
+                    }
                 }
             }
             if (dstBlit) CFRelease(dstBlit);
@@ -2063,7 +2085,10 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 CFMutableDictionaryRef m2P = NULL;
                 m2GetPropsKr = io->createCFProperties ? io->createCFProperties(m2S3, &m2P, kCFAllocatorDefault, 0) : (kern_return_t)0xe00002c7;
                 if (m2P) {
-                    m2PropsCnt = [(__bridge NSDictionary *)m2P count];
+                    id m2Obj = (__bridge id)m2P;
+                    if ([m2Obj isKindOfClass:NSDictionary.class] || [m2Obj isKindOfClass:NSArray.class]) {
+                        m2PropsCnt = [m2Obj count];
+                    }
                     CFRelease(m2P);
                 }
                 NSDictionary *m2PropTest = @{ @"kp_m2_probe": @1 };
@@ -2081,8 +2106,9 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 io->objectRelease(m2S3);
             }
 
-            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=0x%x bins=[%@] nv12Off=0x%x | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x\n",
-             (unsigned long)extraKeyMap.count, [commRes componentsJoinedByString:@","], (unsigned)hwFlagsKr,
+            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=%@ bins=[%@] nv12Off=0x%x | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x\n",
+             (unsigned long)extraKeyMap.count, [commRes componentsJoinedByString:@","],
+             hwFlagsEx ? [NSString stringWithFormat:@"EX(%@)", hwFlagsEx] : [NSString stringWithFormat:@"0x%x", (unsigned)hwFlagsKr],
              [binRes componentsJoinedByString:@","], (unsigned)nv12OffKr,
              (unsigned)m2GetPropsKr, (unsigned long)m2PropsCnt, (unsigned)m2SetConnKr, (unsigned)m2SetSvcKr,
              (unsigned)m2s7_664, (unsigned)m2s9_664];
