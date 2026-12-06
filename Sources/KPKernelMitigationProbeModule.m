@@ -926,7 +926,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
         NSString *snapPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_snap_%d.bin", getpid()]];
         int sfd = open(snapPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
         if (sfd >= 0) {
-            size_t ps = (size_t)pageSize;
+            size_t ps = pagesize ? (size_t)pagesize : 16384;
             void *buf0 = malloc(ps);
             void *buf1 = malloc(ps);
             if (buf0 && buf1) {
