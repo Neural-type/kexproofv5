@@ -1,4 +1,5 @@
 #import "KPIOKitSelectorAuditModule.h"
+#import "KPLog.h"
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
 
@@ -17,7 +18,7 @@
     if (self) {
         _identifier = @"v5.iokit.selectors";
         _title = @"IOKit UserClient & Selector Map";
-        _subtitle = @"IOObjectCopyClass & safe externalMethod selector sweep on open clients";
+        _subtitle = @"Watchdog-guarded externalMethod boundary & getter shape sweep";
         _icon = @"list.bullet.rectangle";
         _section = KPTestSectionKernelProbes;
     }
@@ -62,10 +63,13 @@
             (unsigned long)props.count, [interesting componentsJoinedByString:@", "]];
 }
 
-- (NSString *)sweepSelectorsForService:(const char *)serviceName
-                                ucType:(uint32_t)ucType
-                              maxSel:(uint32_t)maxSel
-                                   api:(const KPIOKitAPI *)io {
+- (NSString *)sweepSelectorsSyncForService:(const char *)serviceName
+                                    ucType:(uint32_t)ucType
+                                    maxSel:(uint32_t)maxSel
+                              probeGetters:(BOOL)probeGetters
+                                       api:(const KPIOKitAPI *)io
+                                   lastSel:(volatile int32_t *)lastSel
+                                 lastShape:(volatile int32_t *)lastShape {
     CFMutableDictionaryRef match = io->matching(serviceName);
     kp_io_service_t svc = match ? io->getMatchingService(0, match) : 0;
     if (!svc) {
@@ -89,12 +93,14 @@
     uint8_t outStructBuf[4095];
 
     for (uint32_t sel = 0; sel <= maxSel; sel++) {
+        *lastSel = (int32_t)sel;
+        *lastShape = -1;
         uint64_t outScalars[15] = {0};
         uint32_t outScalarCnt = 15;
         size_t outStructCnt = sizeof(outStructBuf);
-        // Deliberately use 15 scalar outputs + 4095-byte struct output with 0 inputs:
-        // IOExternalMethodDispatch rejects fixed-count 0-arg mutators with kIOReturnBadArgument
-        // before invoking the method body, while invalid selectors return kIOReturnUnsupported.
+        // Pass 15 scalar outputs + 4095-byte struct output with 0 inputs:
+        // IOExternalMethodDispatch rejects fixed-count 0-arg mutators before method entry,
+        // while invalid selectors return kIOReturnUnsupported (0xe00002c7).
         kern_return_t kr = io->callMethod(conn, sel, NULL, 0, NULL, 0,
                                           outScalars, &outScalarCnt,
                                           outStructBuf, &outStructCnt);
@@ -102,13 +108,14 @@
             unsupportedCount++;
             continue;
         }
-        if (kr == (kern_return_t)0xe00002c2) {
-            // Probe safe zero-input getter shapes to see if selector returns KERN_SUCCESS.
+        if (probeGetters && kr == (kern_return_t)0xe00002c2) {
+            // Exclude {0, 0} to avoid entering 0-in/0-out blocking wait/sync selectors.
             struct { uint32_t sc; size_t st; } shapes[] = {
-                { 0, 0 }, { 1, 0 }, { 2, 0 }, { 4, 0 }, { 0, 64 }, { 0, 4096 }
+                { 1, 0 }, { 2, 0 }, { 4, 0 }, { 0, 64 }, { 0, 4096 }
             };
             uint8_t smallStruct[4096];
             for (size_t si = 0; si < sizeof(shapes) / sizeof(shapes[0]); si++) {
+                *lastShape = (int32_t)si;
                 uint64_t sOut[4] = {0};
                 uint32_t sCnt = shapes[si].sc;
                 size_t stCnt = shapes[si].st;
@@ -158,6 +165,42 @@
     return line;
 }
 
+- (NSString *)sweepWithWatchdogForService:(const char *)serviceName
+                                   ucType:(uint32_t)ucType
+                                   maxSel:(uint32_t)maxSel
+                             probeGetters:(BOOL)probeGetters
+                                timeoutMs:(int64_t)timeoutMs
+                                      api:(const KPIOKitAPI *)io {
+    __block NSString *result = nil;
+    __block volatile int32_t lastSel = -1;
+    __block volatile int32_t lastShape = -1;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_queue_t q = dispatch_queue_create("com.stealth.kexproofv5.iokit.sweep", DISPATCH_QUEUE_SERIAL);
+    dispatch_async(q, ^{
+        result = [self sweepSelectorsSyncForService:serviceName
+                                             ucType:ucType
+                                             maxSel:maxSel
+                                       probeGetters:probeGetters
+                                                api:io
+                                            lastSel:&lastSel
+                                          lastShape:&lastShape];
+        dispatch_semaphore_signal(sem);
+    });
+
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeoutMs * NSEC_PER_MSEC)) != 0) {
+        NSString *timeoutLine = [NSString stringWithFormat:
+            @"  %-24s t=%u TIMEOUT after %lldms at sel=%d shape=%d (kernel call blocked)\n",
+            serviceName, ucType, timeoutMs, (int)lastSel, (int)lastShape];
+        [KPLog.shared appendFormat:@"[iokit.selectors] %@",
+         [timeoutLine stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
+        return timeoutLine;
+    }
+    NSString *firstLine = [[result componentsSeparatedByString:@"\n"] firstObject] ?: @"";
+    [KPLog.shared appendFormat:@"[iokit.selectors] %@",
+     [firstLine stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
+    return result ?: @"";
+}
+
 - (NSString *)runReport {
     NSMutableString *report = [NSMutableString string];
     [report appendString:@"=== KexProofV5 · IOKit UserClient & Selector Map ===\n"];
@@ -169,23 +212,25 @@
         return report;
     }
 
-    struct { const char *svc; uint32_t ucType; uint32_t maxSel; } targets[] = {
-        { "IOSurfaceRoot", 0, 127 },
-        { "IOMobileFramebuffer", 0, 127 },
-        { "IOMobileFramebuffer", 1, 63 },
-        { "IOMobileFramebuffer", 2, 63 },
-        { "IOHIDEventService", 2, 127 },
-        { "IOGPU", 1, 63 },
-        { "AGXAccelerator", 1, 63 },
-        { "AppleM2ScalerCSCDriver", 0, 31 },
-        { "AppleJPEGDriver", 0, 127 }
+    struct { const char *svc; uint32_t ucType; uint32_t maxSel; BOOL getters; } targets[] = {
+        { "IOGPU", 1, 63, NO },
+        { "AGXAccelerator", 1, 63, NO },
+        { "AppleM2ScalerCSCDriver", 0, 31, YES },
+        { "IOSurfaceRoot", 0, 127, YES },
+        { "AppleJPEGDriver", 0, 127, YES },
+        { "IOHIDEventService", 2, 127, YES },
+        { "IOMobileFramebuffer", 0, 127, YES },
+        { "IOMobileFramebuffer", 1, 63, YES },
+        { "IOMobileFramebuffer", 2, 63, YES }
     };
 
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
-        [report appendString:[self sweepSelectorsForService:targets[i].svc
-                                                     ucType:targets[i].ucType
-                                                     maxSel:targets[i].maxSel
-                                                        api:io]];
+        [report appendString:[self sweepWithWatchdogForService:targets[i].svc
+                                                        ucType:targets[i].ucType
+                                                        maxSel:targets[i].maxSel
+                                                  probeGetters:targets[i].getters
+                                                     timeoutMs:1800
+                                                           api:io]];
     }
 
     [report appendString:@"\nVERDICT: IOKIT_SELECTORS_MAPPED\n"];

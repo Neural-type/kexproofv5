@@ -267,6 +267,38 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         [report appendFormat:@"  GS protocols(%lu): [%@]\n",
          (unsigned long)gsProtos.count, [gsProtos componentsJoinedByString:@", "]];
 
+        for (NSString *pName in @[@"GSProtocol", @"GSLibraryProtocol", @"GSAdditionStoring"]) {
+            Protocol *p = NSProtocolFromString(pName);
+            if (!p) continue;
+            NSMutableArray<NSString *> *pm = [NSMutableArray array];
+            for (int req = 1; req >= 0; req--) {
+                unsigned int mdCnt = 0;
+                struct objc_method_description *mds = protocol_copyMethodDescriptionList(p, req == 1, YES, &mdCnt);
+                if (mds) {
+                    for (unsigned int i = 0; i < mdCnt && pm.count < 16; i++) {
+                        if (mds[i].name) [pm addObject:NSStringFromSelector(mds[i].name)];
+                    }
+                    free(mds);
+                }
+            }
+            [report appendFormat:@"  %@ methods(%lu): [%@]\n",
+             pName, (unsigned long)pm.count, [pm componentsJoinedByString:@", "]];
+        }
+
+        Class gsProxyCls = NSClassFromString(@"GSDaemonProxySync");
+        if (gsProxyCls) {
+            unsigned int pxCnt = 0;
+            Method *pxMethods = class_copyMethodList(gsProxyCls, &pxCnt);
+            NSMutableArray<NSString *> *pxNames = [NSMutableArray array];
+            if (pxMethods) {
+                for (unsigned int i = 0; i < pxCnt && i < 16; i++) {
+                    [pxNames addObject:NSStringFromSelector(method_getName(pxMethods[i]))];
+                }
+                free(pxMethods);
+            }
+            [report appendFormat:@"  GSDaemonProxySync methods(%u): [%@]\n", pxCnt, [pxNames componentsJoinedByString:@", "]];
+        }
+
         if (gsMgrCls) {
             unsigned int mCnt = 0;
             Method *methods = class_copyMethodList(gsMgrCls, &mCnt);
@@ -288,13 +320,21 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
             NSURL *probeFile = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"kp5_gs_probe.txt"]];
             [@"gs_probe" writeToURL:probeFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
-            SEL supSel = NSSelectorFromString(@"isGenerationalStorageSupportedAtURL:error:");
+            SEL supSel = NSSelectorFromString(@"isPermanentStorageSupportedAtURL:error:");
             if (mgr && [mgr respondsToSelector:supSel]) {
                 NSError *supErr = nil;
                 BOOL (*sfn)(id, SEL, NSURL *, NSError **) = (BOOL (*)(id, SEL, NSURL *, NSError **))[mgr methodForSelector:supSel];
                 BOOL supported = sfn(mgr, supSel, probeFile, &supErr);
-                [report appendFormat:@"  GS supportedAtTmpURL=%@ err=%@\n",
+                [report appendFormat:@"  GS isPermanentStorageSupported=%@ err=%@\n",
                  supported ? @"YES" : @"NO", supErr ? supErr.localizedDescription : @"none"];
+            }
+            SEL maySel = NSSelectorFromString(@"mayPermanentStorageBeSupportedAtURL:error:");
+            if (mgr && [mgr respondsToSelector:maySel]) {
+                NSError *mayErr = nil;
+                BOOL (*mfn)(id, SEL, NSURL *, NSError **) = (BOOL (*)(id, SEL, NSURL *, NSError **))[mgr methodForSelector:maySel];
+                BOOL maySup = mfn(mgr, maySel, probeFile, &mayErr);
+                [report appendFormat:@"  GS mayPermanentStorageBeSupported=%@ err=%@\n",
+                 maySup ? @"YES" : @"NO", mayErr ? mayErr.localizedDescription : @"none"];
             }
             SEL permSel = NSSelectorFromString(@"permanentStorageForItemAtURL:allocateIfNone:error:");
             if (mgr && [mgr respondsToSelector:permSel]) {
@@ -303,14 +343,55 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                 id store = pfn(mgr, permSel, probeFile, NO, &permErr);
                 [report appendFormat:@"  GS permanentStorage(alloc=NO)=%@ err=%@\n",
                  store ? [store description] : @"nil", permErr ? permErr.localizedDescription : @"none"];
+
+                NSError *allocErr = nil;
+                id allocStore = pfn(mgr, permSel, probeFile, YES, &allocErr);
+                [report appendFormat:@"  GS permanentStorage(alloc=YES)=%@ err=%@\n",
+                 allocStore ? [allocStore description] : @"nil", allocErr ? allocErr.localizedDescription : @"none"];
+            }
+            SEL tmpSel = NSSelectorFromString(@"temporaryStorageForItemAtURL:locatedAtURL:error:");
+            if (mgr && [mgr respondsToSelector:tmpSel]) {
+                NSError *tmpErr = nil;
+                id (*tfn)(id, SEL, NSURL *, NSURL *, NSError **) = (id (*)(id, SEL, NSURL *, NSURL *, NSError **))[mgr methodForSelector:tmpSel];
+                id tStore = tfn(mgr, tmpSel, probeFile, probeFile, &tmpErr);
+                [report appendFormat:@"  GS temporaryStorage=%@ err=%@\n",
+                 tStore ? [tStore description] : @"nil", tmpErr ? tmpErr.localizedDescription : @"none"];
+                if (tStore) {
+                    SEL rmSel = NSSelectorFromString(@"removeTemporaryStorage:error:");
+                    if ([mgr respondsToSelector:rmSel]) {
+                        BOOL (*rfn)(id, SEL, id, NSError **) = (BOOL (*)(id, SEL, id, NSError **))[mgr methodForSelector:rmSel];
+                        rfn(mgr, rmSel, tStore, nil);
+                    }
+                }
             }
             [[NSFileManager defaultManager] removeItemAtURL:probeFile error:nil];
         }
     }
 
     void *cmCreate = dlsym(RTLD_DEFAULT, "container_query_create");
+    void *cmSetCls = dlsym(RTLD_DEFAULT, "container_query_set_class");
     void *cmGetSingle = dlsym(RTLD_DEFAULT, "container_query_get_single_result");
-    [report appendFormat:@"  libsystem_containermanager: create=%p getSingle=%p\n", cmCreate, cmGetSingle];
+    void *cmFree = dlsym(RTLD_DEFAULT, "container_query_free");
+    void *cmGetPath = dlsym(RTLD_DEFAULT, "container_get_path");
+    [report appendFormat:@"  libsystem_containermanager: create=%p setCls=%p getSingle=%p getPath=%p\n",
+     cmCreate, cmSetCls, cmGetSingle, cmGetPath];
+    if (cmCreate && cmGetSingle && cmFree) {
+        typedef void *(*KPCMCreateFn)(uint64_t classId, uint64_t flags, void *persona);
+        typedef void (*KPCMSetClassFn)(void *q, uint64_t classId);
+        typedef void *(*KPCMGetSingleFn)(void *q);
+        typedef void (*KPCMFreeFn)(void *q);
+        typedef const char *(*KPCMGetPathFn)(void *c);
+        void *qObj = ((KPCMCreateFn)cmCreate)(2 /* CONTAINER_CLASS_APPLICATION */, 0, NULL);
+        if (qObj) {
+            if (cmSetCls) ((KPCMSetClassFn)cmSetCls)(qObj, 2);
+            void *res = ((KPCMGetSingleFn)cmGetSingle)(qObj);
+            const char *cpath = (res && cmGetPath) ? ((KPCMGetPathFn)cmGetPath)(res) : NULL;
+            [report appendFormat:@"  container_query(class=2) res=%p path=%s\n", res, cpath ?: "<nil>"];
+            ((KPCMFreeFn)cmFree)(qObj);
+        } else {
+            [report appendString:@"  container_query_create(2) returned NULL\n"];
+        }
+    }
 
     Class mcmAppCls = NSClassFromString(@"MCMAppDataContainer");
     if (mcmAppCls) {
@@ -337,7 +418,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
 
     Class nxCls = NSClassFromString(@"NSXPCConnection");
     Class ifaceCls = NSClassFromString(@"NSXPCInterface");
-    Protocol *gsProto = NSProtocolFromString(@"GSDaemonProtocol") ?: NSProtocolFromString(@"GSDaemonProxySync");
+    Protocol *gsProto = NSProtocolFromString(@"GSProtocol") ?: NSProtocolFromString(@"GSDaemonProtocol");
     if (nxCls && ifaceCls) {
         for (NSNumber *opt in @[@0, @4096 /* NSXPCConnectionPrivileged */]) {
             id nx = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:opt.unsignedIntegerValue];
@@ -357,7 +438,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
             dispatch_semaphore_wait(nxSem, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC));
             [nx invalidate];
             [report appendFormat:@"  NSXPC revisiond (opt=%lu proto=%s): %@\n",
-             (unsigned long)opt.unsignedIntegerValue, gsProto ? "GSDaemonProtocol" : "NSObject", nxStatus];
+             (unsigned long)opt.unsignedIntegerValue, gsProto ? "GSProtocol" : "NSObject", nxStatus];
         }
     } else {
         [report appendString:@"  NSXPCConnection class unavailable in runtime\n"];
