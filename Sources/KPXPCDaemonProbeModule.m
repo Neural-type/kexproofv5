@@ -1412,15 +1412,19 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                         Method m = class_getInstanceMethod([iface class], repSigSel);
                         char retType[16] = {0};
                         if (m) method_getReturnType(m, retType, sizeof(retType));
-                        if (retType[0] == '@') {
-                            id (*fn)(id, SEL, SEL) = (id (*)(id, SEL, SEL))[iface methodForSelector:repSigSel];
-                            id val = fn ? fn(iface, repSigSel, targetSel) : nil;
-                            return val ? [val description] : @"nil";
-                        }
-                        if (retType[0] == '*') {
-                            const char *(*fn)(id, SEL, SEL) = (const char *(*)(id, SEL, SEL))[iface methodForSelector:repSigSel];
-                            const char *cval = fn ? fn(iface, repSigSel, targetSel) : NULL;
-                            return cval ? [NSString stringWithUTF8String:cval] : @"nil";
+                        @try {
+                            if (retType[0] == '@') {
+                                id (*fn)(id, SEL, SEL) = (id (*)(id, SEL, SEL))[iface methodForSelector:repSigSel];
+                                id val = fn ? fn(iface, repSigSel, targetSel) : nil;
+                                return val ? [val description] : @"nil";
+                            }
+                            if (retType[0] == '*') {
+                                const char *(*fn)(id, SEL, SEL) = (const char *(*)(id, SEL, SEL))[iface methodForSelector:repSigSel];
+                                const char *cval = fn ? fn(iface, repSigSel, targetSel) : NULL;
+                                return cval ? [NSString stringWithUTF8String:cval] : @"nil";
+                            }
+                        } @catch (NSException *ex) {
+                            return [NSString stringWithFormat:@"none(%@)", ex.name ?: @"EXC"];
                         }
                         return [NSString stringWithFormat:@"ret=%s", retType[0] ? retType : "?"];
                     };

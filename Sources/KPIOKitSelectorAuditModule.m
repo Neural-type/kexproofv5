@@ -32,6 +32,21 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
     }
 }
 
+static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
+                                kp_io_connect_t conn,
+                                vm_address_t addr,
+                                uint64_t handle,
+                                vm_size_t reqSize,
+                                uint32_t expectedObjID) {
+    if (io && io->callMethod && conn && (handle >> 32) != 0) {
+        uint64_t hi = handle >> 32;
+        io->callMethod(conn, 13, &hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+    }
+    if (addr && reqSize && expectedObjID) {
+        KPDeallocateIfSameObj(addr, reqSize, expectedObjID);
+    }
+}
+
 @interface KPIOKitSelectorAuditModule ()
 @property (nonatomic, copy) NSString *identifier;
 @property (nonatomic, copy) NSString *title;
@@ -546,8 +561,16 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
             uint64_t out16[2] = {0};
             size_t out16Sz = sizeof(out16);
             kern_return_t kr12 = io->callMethod(gpuConn, 12, s12Args[i], 2, NULL, 0, NULL, NULL, out16, &out16Sz);
+            uint32_t s12Obj = 0;
+            vm_size_t s12ObjSz = 0;
+            if (kr12 == KERN_SUCCESS && out16[0]) {
+                KPQueryRegionTopObjID((vm_address_t)out16[0], &s12Obj, &s12ObjSz);
+            }
             [s12Res addObject:[NSString stringWithFormat:@"(%llu,%llu)->0x%x(sz=%zu,[0x%llx,0x%llx])",
                                s12Args[i][0], s12Args[i][1], kr12, out16Sz, out16[0], out16[1]]];
+            if (kr12 == KERN_SUCCESS && out16[0]) {
+                KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)out16[0], out16[1], s12ObjSz ? s12ObjSz : 0x4000, s12Obj);
+            }
         }
         uint64_t s42In[2] = { (uint64_t)liveSid, g28a[1] }, s42Out[2] = {0};
         uint32_t s42Cnt = 2;
@@ -654,6 +677,7 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
                 if (pObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), pObj);
                 post41Desc = [NSString stringWithFormat:@"k41(full=0x%x,lo=0x%x,hi=0x%x,2sc=0x%x) s42g=0x%x s8g=0x%x vmAfter=(kr=0x%x,addr=0x%llx,sz=0x%llx)",
                               k41h, k41lo, k41hi, k41p, kr42Gpu, kr8Gpu, pKr, (unsigned long long)pAddr, (unsigned long long)pSz];
+                KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)s12Out[0], s12Out[1], 0x4000, tInfo.obj_id);
             }
             uint64_t bogusArgs[2] = { 0xdeadbeefULL, 0 };
             uint64_t bogusOut[2] = {0}; size_t bogusSz = sizeof(bogusOut);
@@ -680,10 +704,13 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
                     ma = (vm_address_t)mo[0]; msz = 0; mc = VM_REGION_EXTENDED_INFO_COUNT; mObj = MACH_PORT_NULL;
                     vm_region_64(mach_task_self(), &ma, &msz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&miPost, &mc, &mObj);
                     if (mObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mObj);
+                    uint32_t matObj = 0;
+                    KPQueryRegionTopObjID((vm_address_t)mo[0], &matObj, NULL);
                     [s12Mat addObject:[NSString stringWithFormat:@"(0x%llx,%llu)->sz=0x%llx,res=%u->%u,h=0x%llx",
                                        matArgs[mi][0], matArgs[mi][1], (unsigned long long)msz,
                                        (unsigned)miPre.pages_resident, (unsigned)miPost.pages_resident, mo[1]]];
-                    if (msz && ma == (vm_address_t)mo[0]) vm_deallocate(mach_task_self(), ma, msz);
+                    vm_size_t matReqSz = (matArgs[mi][0] >= 0x4000) ? (vm_size_t)matArgs[mi][0] : 0x4000;
+                    KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)mo[0], mo[1], matReqSz, matObj);
                 } else {
                     [s12Mat addObject:[NSString stringWithFormat:@"(0x%llx,%llu)->0x%x", matArgs[mi][0], matArgs[mi][1], mkr]];
                 }
@@ -704,10 +731,12 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
                     mach_port_t fObj = MACH_PORT_NULL;
                     vm_region_64(mach_task_self(), &fa, &fsz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&finfo, &fc, &fObj);
                     if (fObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), fObj);
+                    uint32_t flagObj = 0;
+                    KPQueryRegionTopObjID((vm_address_t)fo[0], &flagObj, NULL);
                     [s12Flags addObject:[NSString stringWithFormat:@"(0x%llx,%llu)->sz=0x%llx,p=0x%x,sm=%u,ref=%u,h=0x%llx",
                                          flagArgs[fi][0], flagArgs[fi][1], (unsigned long long)fsz,
                                          finfo.protection, (unsigned)finfo.share_mode, (unsigned)finfo.ref_count, fo[1]]];
-                    if (fsz && fa == (vm_address_t)fo[0]) vm_deallocate(mach_task_self(), fa, fsz);
+                    KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)fo[0], fo[1], (vm_size_t)flagArgs[fi][0], flagObj);
                 } else {
                     [s12Flags addObject:[NSString stringWithFormat:@"(0x%llx,%llu)->0x%x", flagArgs[fi][0], flagArgs[fi][1], fkr]];
                 }
@@ -757,7 +786,7 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
                         if (exact) lastRef = si2.ref_count;
                     }
                 }
-                if (ssz && sa == (vm_address_t)shProbeOut[0]) KPDeallocateIfSameObj(sa, ssz, shPreObj);
+                if (sa == (vm_address_t)shProbeOut[0]) KPDeallocateIfSameObj(sa, 0x4000, shPreObj);
             }
 
             NSString *closeSurv = @"skip";
@@ -794,7 +823,7 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
                                  (unsigned)preCloseRef, (unsigned)ci.ref_count, (unsigned)preCloseObj,
                                  (unsigned)ci.pages_resident, b0];
                     if (qk == KERN_SUCCESS && ca == (vm_address_t)cOut[0] && csz) {
-                        vm_deallocate(mach_task_self(), ca, csz);
+                        KPDeallocateIfSameObj((vm_address_t)cOut[0], 0x4000, preCloseObj);
                     }
                 } else {
                     closeSurv = [NSString stringWithFormat:@"s12=0x%x", cKr];
