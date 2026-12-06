@@ -2497,12 +2497,29 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     }
                                 }
                                 // Inspect hintDocIDCreationForFileHandle: signature and test multi-namespace listAdditionsOfStorage on opened storage
-                                struct objc_method_description hintMd = protocol_getMethodDescription(gsProto, hintSel, YES, YES);
+                                SEL hintSel2 = NSSelectorFromString(@"hintDocIDCreationForFileHandle:");
+                                SEL openStorSel2 = NSSelectorFromString(@"permanentStorageOpenForHandle:withRemoteID:andDocumentID:reply:");
+                                SEL listStSel2 = NSSelectorFromString(@"listAdditionsOfStorage:nameSpace:withOptions:withoutOptions:andEnumerationState:completionHandler:");
+                                struct objc_method_description hintMd = protocol_getMethodDescription(gsProto, hintSel2, YES, YES);
                                 [report appendFormat:@"  GSProtocol hintDocIDCreation sig: %s\n", hintMd.types ?: "none"];
+                                id docIdObj2 = nil;
+                                @try { docIdObj2 = [xpcStore valueForKey:@"documentID"]; } @catch (NSException *exDoc) { (void)exDoc; }
+                                typedef id (*KPGSIfaceFn3)(void);
+                                KPGSIfaceFn3 gsIfaceFn3 = (KPGSIfaceFn3)dlsym(RTLD_DEFAULT, "GSDaemonInterface");
+                                id nsIface = (gsIfaceFn3 ? gsIfaceFn3() : nil) ?: [ifaceCls interfaceWithProtocol:gsProto];
+                                if (!gsIfaceFn3 || !gsIfaceFn3()) {
+                                    @try {
+                                        NSMutableSet *nsReplyCls = [replyClasses mutableCopy];
+                                        Class gsAddCls2 = NSClassFromString(@"GSAddition");
+                                        if (gsAddCls2) [nsReplyCls addObject:gsAddCls2];
+                                        [nsIface setClasses:nsReplyCls forSelector:listStSel2 argumentIndex:0 ofReply:YES];
+                                        [nsIface setClasses:nsReplyCls forSelector:listStSel2 argumentIndex:1 ofReply:YES];
+                                    } @catch (NSException *exIf) { (void)exIf; }
+                                }
                                 NSArray<NSString *> *extraNs = @[ @"com.apple.FileProvider", @"com.apple.bird" ];
                                 for (NSString *ns in extraNs) {
                                     id nxNs = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
-                                    [nxNs setRemoteObjectInterface:openIface];
+                                    [nxNs setRemoteObjectInterface:nsIface];
                                     __block NSString *nsSt = @"LIVE", *nsRes = @"WAIT";
                                     __block NSNumber *nsSid = nil;
                                     dispatch_semaphore_t nsOpenSem = dispatch_semaphore_create(0);
@@ -2514,27 +2531,28 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                         dispatch_semaphore_signal(nsOpenSem);
                                     }];
                                     uint64_t nsRemId = 2ULL;
+                                    void (^nsOpenBlk)(NSNumber *, NSData *, NSData *, NSError *) = ^(NSNumber *oNum, NSData *od1, NSData *od2, NSError *oe) {
+                                        (void)od1; (void)od2; (void)oe;
+                                        nsSid = oNum;
+                                        dispatch_semaphore_signal(nsOpenSem);
+                                    };
                                     ((void (*)(id, SEL, NSFileHandle *, uint64_t, id, void (^)(NSNumber *, NSData *, NSData *, NSError *)))objc_msgSend)(
-                                        nsOpenP, openStorSel, fh, nsRemId, docIdObj ?: @(xpcDocId), ^(NSNumber *num, NSData *d1, NSData *d2, NSError *e) {
-                                            (void)d1; (void)d2; (void)e;
-                                            nsSid = num;
-                                            dispatch_semaphore_signal(nsOpenSem);
-                                        });
+                                        nsOpenP, openStorSel2, fh, nsRemId, docIdObj2 ?: @(xpcDocId), nsOpenBlk);
                                     dispatch_semaphore_wait(nsOpenSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
-                                    if (nsSid && protocol_getMethodDescription(gsProto, listStSel, YES, YES).name != NULL) {
+                                    if (nsSid && protocol_getMethodDescription(gsProto, listStSel2, YES, YES).name != NULL) {
                                         dispatch_semaphore_t nsSem = dispatch_semaphore_create(0);
                                         id nsP = [nxNs remoteObjectProxyWithErrorHandler:^(NSError *err) {
                                             nsRes = [NSString stringWithFormat:@"XPCERR(%ld)", (long)err.code];
                                             dispatch_semaphore_signal(nsSem);
                                         }];
-                                        void (^nsBlk)(NSArray *, NSData *, NSData *, id, NSError *) = ^(NSArray *arr, NSData *d1, NSData *d2, id stObj, NSError *e) {
+                                        void (^nsBlk)(NSArray *, NSData *, NSData *, id, NSError *) = ^(NSArray *arr, NSData *ld1, NSData *ld2, id stObj, NSError *e) {
                                             nsRes = [NSString stringWithFormat:@"cnt=%ld d1=%lu d2=%lu st=%@ err=%@",
-                                                     arr ? (long)arr.count : -1L, (unsigned long)d1.length, (unsigned long)d2.length,
+                                                     arr ? (long)arr.count : -1L, (unsigned long)ld1.length, (unsigned long)ld2.length,
                                                      stObj ? @"Y" : @"N", e ? e.localizedDescription : @"none"];
                                             dispatch_semaphore_signal(nsSem);
                                         };
                                         ((void (*)(id, SEL, int64_t, NSString *, uint64_t, uint64_t, NSData *, void (^)(NSArray *, NSData *, NSData *, id, NSError *)))objc_msgSend)(
-                                            nsP, listStSel, (int64_t)nsRemId, ns, 0ULL, 0ULL, nil, nsBlk);
+                                            nsP, listStSel2, (int64_t)nsRemId, ns, 0ULL, 0ULL, nil, nsBlk);
                                         dispatch_semaphore_wait(nsSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
                                     } else {
                                         nsRes = @"SKIP_NO_SID";
