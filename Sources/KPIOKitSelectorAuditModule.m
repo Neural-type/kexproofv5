@@ -5,6 +5,8 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <dlfcn.h>
 #import <mach/mach.h>
+#import <mach-o/getsect.h>
+#import <mach-o/loader.h>
 
 static BOOL KPSafeReadU8(vm_address_t addr, vm_size_t offset, uint8_t *outVal) {
     if (!addr || !outVal) return NO;
@@ -1371,6 +1373,58 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         }
         [report appendFormat:@"  IOGPU props: get=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x\n",
          gpuGetPropsKr, (unsigned long)gpuPropsCnt, gpuSetConnKr, gpuSetSvcKr];
+
+        // Metal MTLResidencySet probe (IOGPUFamily 27.2->27.3 IOGPUGroupMemory::evict target)
+        Class resDescCls = NSClassFromString(@"MTLResidencySetDescriptor");
+        SEL newResSel = NSSelectorFromString(@"newResidencySetWithDescriptor:error:");
+        if (mtlDev && resDescCls && [mtlDev respondsToSelector:newResSel]) {
+            id rDesc = [[resDescCls alloc] init];
+            SEL capSel = NSSelectorFromString(@"setInitialCapacity:");
+            if ([rDesc respondsToSelector:capSel]) {
+                ((void (*)(id, SEL, NSUInteger))[rDesc methodForSelector:capSel])(rDesc, capSel, 8);
+            }
+            NSError *rErr = nil;
+            id rSet = ((id (*)(id, SEL, id, NSError **))[mtlDev methodForSelector:newResSel])(mtlDev, newResSel, rDesc, &rErr);
+            NSMutableArray<NSString *> *resMethods = [NSMutableArray array];
+            if (rSet) {
+                unsigned int rmCnt = 0;
+                Method *rms = class_copyMethodList([rSet class], &rmCnt);
+                if (rms) {
+                    for (unsigned int ri = 0; ri < rmCnt && resMethods.count < 18; ri++) {
+                        const char *sn = sel_getName(method_getName(rms[ri]));
+                        if (sn) [resMethods addObject:[NSString stringWithUTF8String:sn]];
+                    }
+                    free(rms);
+                }
+                SEL addAllocSel = NSSelectorFromString(@"addAllocation:");
+                SEL rmAllocSel = NSSelectorFromString(@"removeAllocation:");
+                SEL commitResSel = NSSelectorFromString(@"commit");
+                SEL reqResSel = NSSelectorFromString(@"requestResidency");
+                SEL endResSel = NSSelectorFromString(@"endResidency");
+                SEL invResSel = NSSelectorFromString(@"invalidate");
+                SEL allocSzSel = NSSelectorFromString(@"allocatedSize");
+                id b2 = [mtlDev respondsToSelector:bufLenSel] ? ((id (*)(id, SEL, NSUInteger, NSUInteger))[mtlDev methodForSelector:bufLenSel])(mtlDev, bufLenSel, 16384, 0) : nil;
+                if ([rSet respondsToSelector:addAllocSel]) {
+                    if (mtlBuf) ((void (*)(id, SEL, id))[rSet methodForSelector:addAllocSel])(rSet, addAllocSel, mtlBuf);
+                    if (b2) ((void (*)(id, SEL, id))[rSet methodForSelector:addAllocSel])(rSet, addAllocSel, b2);
+                }
+                if ([rSet respondsToSelector:commitResSel]) ((void (*)(id, SEL))[rSet methodForSelector:commitResSel])(rSet, commitResSel);
+                if ([rSet respondsToSelector:reqResSel]) ((void (*)(id, SEL))[rSet methodForSelector:reqResSel])(rSet, reqResSel);
+                uint64_t rSz1 = [rSet respondsToSelector:allocSzSel] ? ((uint64_t (*)(id, SEL))[rSet methodForSelector:allocSzSel])(rSet, allocSzSel) : 0;
+                uint64_t g28r[2] = {0}; uint32_t c28r = 2;
+                kern_return_t k28r = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, g28r, &c28r, NULL, NULL);
+                if (b2 && [rSet respondsToSelector:rmAllocSel]) ((void (*)(id, SEL, id))[rSet methodForSelector:rmAllocSel])(rSet, rmAllocSel, b2);
+                if ([rSet respondsToSelector:commitResSel]) ((void (*)(id, SEL))[rSet methodForSelector:commitResSel])(rSet, commitResSel);
+                uint64_t rSz2 = [rSet respondsToSelector:allocSzSel] ? ((uint64_t (*)(id, SEL))[rSet methodForSelector:allocSzSel])(rSet, allocSzSel) : 0;
+                if ([rSet respondsToSelector:endResSel]) ((void (*)(id, SEL))[rSet methodForSelector:endResSel])(rSet, endResSel);
+                if ([rSet respondsToSelector:invResSel]) ((void (*)(id, SEL))[rSet methodForSelector:invResSel])(rSet, invResSel);
+                [report appendFormat:@"  MTLResidencySet(%@): err=%@ sz=(%llu->%llu) sel28=0x%x[0x%llx,0x%llx] methods=[%@]\n",
+                 NSStringFromClass([rSet class]), rErr ? rErr.localizedDescription : @"none",
+                 rSz1, rSz2, k28r, g28r[0], g28r[1], [resMethods componentsJoinedByString:@","]];
+            } else {
+                [report appendFormat:@"  MTLResidencySet: nil err=%@\n", rErr ? rErr.localizedDescription : @"none"];
+            }
+        }
         mtlBuf = nil;
         mtlTex = nil;
         mtlEv = nil;
@@ -2261,6 +2315,134 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
              (unsigned)m2s7_664, (unsigned)m2s9_664,
              m2SweepHits.count ? [m2SweepHits componentsJoinedByString:@","] : @"none",
              [m2s79Combos componentsJoinedByString:@","]];
+
+            // IOSA 27.0.1 Mach-O cstring key discovery + GetDiag/SetProperties/GetHistogram + large M2 struct sweep (>664B)
+            [KPLog.shared append:@"[iokit.selectors] IOSA cstring/diag/sweep start"];
+            NSMutableArray<NSString *> *isaCStrings = [NSMutableArray array];
+            Dl_info isaDl = {0};
+            if (dladdr((const void *)fTransfer, &isaDl) && isaDl.dli_fbase) {
+                unsigned long secSz = 0;
+                const uint8_t *secPtr = getsectiondata((const struct mach_header_64 *)isaDl.dli_fbase, "__TEXT", "__cstring", &secSz);
+                uint8_t chk0 = 0;
+                if (secPtr && secSz > 0 && secSz < (1024 * 1024) && KPSafeReadU8((vm_address_t)secPtr, 0, &chk0)) {
+                    size_t pos = 0;
+                    while (pos < secSz && isaCStrings.count < 40) {
+                        const char *s = (const char *)(secPtr + pos);
+                        size_t slen = strnlen(s, secSz - pos);
+                        if (slen > 3 && slen < 96 &&
+                            (strstr(s, "IOSurfaceAccelerator") != NULL || strstr(s, "Comm") != NULL ||
+                             strstr(s, "HCU") != NULL || strstr(s, "Tile") != NULL ||
+                             strstr(s, "Histogram") != NULL || strstr(s, "Diag") != NULL ||
+                             strstr(s, "Region") != NULL)) {
+                            NSString *nsStr = [NSString stringWithUTF8String:s];
+                            if (nsStr && ![isaCStrings containsObject:nsStr]) [isaCStrings addObject:nsStr];
+                        }
+                        pos += slen + 1;
+                    }
+                }
+            }
+
+            typedef kern_return_t (*KPISAGetDiagFn)(CFTypeRef, void *, size_t *);
+            typedef kern_return_t (*KPISASetPropsFn)(CFTypeRef, CFDictionaryRef);
+            typedef kern_return_t (*KPISAGetHistFn)(CFTypeRef, IOSurfaceRef, CFDictionaryRef, void *, size_t *);
+            KPISAGetDiagFn fGetDiag = (KPISAGetDiagFn)dlsym(isaFw, "IOSurfaceAcceleratorGetDiag");
+            KPISASetPropsFn fSetProps = (KPISASetPropsFn)dlsym(isaFw, "IOSurfaceAcceleratorSetProperties");
+            KPISAGetHistFn fGetHist = (KPISAGetHistFn)dlsym(isaFw, "IOSurfaceAcceleratorGetHistogram");
+            kern_return_t diagKr = (kern_return_t)0xe00002c7, setPropsKr = (kern_return_t)0xe00002c7, getHistKr = (kern_return_t)0xe00002c7;
+            uint8_t diagBuf[512] = {0}; size_t diagSz = sizeof(diagBuf);
+            if (fGetDiag) {
+                @try { diagKr = fGetDiag(accel, diagBuf, &diagSz); } @catch (NSException *ex) { (void)ex; diagKr = (kern_return_t)0xe00002bc; }
+            }
+            if (fSetProps) {
+                @try { setPropsKr = fSetProps(accel, (__bridge CFDictionaryRef)@{ @"kp_prop_probe": @1 }); } @catch (NSException *ex) { (void)ex; setPropsKr = (kern_return_t)0xe00002bc; }
+            }
+            uint8_t histBuf[1024] = {0}; size_t histSz = sizeof(histBuf);
+            if (fGetHist && liveSurf) {
+                NSMutableDictionary *ghOpts = [NSMutableDictionary dictionary];
+                if (isaKeyMap[@"HistogramBinMode"]) ghOpts[isaKeyMap[@"HistogramBinMode"]] = @1;
+                if (isaKeyMap[@"HistogramOffsetX"]) ghOpts[isaKeyMap[@"HistogramOffsetX"]] = @0;
+                if (isaKeyMap[@"HistogramOffsetY"]) ghOpts[isaKeyMap[@"HistogramOffsetY"]] = @0;
+                if (isaKeyMap[@"HistogramWidth"]) ghOpts[isaKeyMap[@"HistogramWidth"]] = @32;
+                if (isaKeyMap[@"HistogramHeight"]) ghOpts[isaKeyMap[@"HistogramHeight"]] = @32;
+                @try { getHistKr = fGetHist(accel, liveSurf, (__bridge CFDictionaryRef)ghOpts, histBuf, &histSz); } @catch (NSException *ex) { (void)ex; getHistKr = (kern_return_t)0xe00002bc; }
+            }
+
+            // Larger M2Scaler t=0 struct sweep (704..4096B) + 1 scalar candidate
+            NSMutableArray<NSString *> *m2BigHits = [NSMutableArray array];
+            CFMutableDictionaryRef m2M4 = io->matching("AppleM2ScalerCSCDriver");
+            kp_io_service_t m2S4 = m2M4 ? io->getMatchingService(0, m2M4) : 0;
+            kp_io_connect_t m2C4 = 0;
+            if (m2S4 && io->serviceOpen(m2S4, mach_task_self(), 0, &m2C4) == KERN_SUCCESS && m2C4) {
+                size_t bigSzs[] = { 704, 768, 832, 896, 960, 1024, 1152, 1280, 1536, 2048, 3072, 4096 };
+                uint8_t *bigIn = (uint8_t *)calloc(1, 4096);
+                uint8_t *bigOut = (uint8_t *)calloc(1, 4096);
+                if (bigIn && bigOut) {
+                    if (accId) memcpy(bigIn, &accId, sizeof(accId));
+                    if (liveSid) memcpy(bigIn + 8, &liveSid, sizeof(liveSid));
+                    for (uint32_t msel = 0; msel <= 15; msel++) {
+                        if (msel == 5 || msel == 7 || msel == 9 || msel == 11) continue;
+                        for (size_t si = 0; si < sizeof(bigSzs) / sizeof(bigSzs[0]); si++) {
+                            size_t outSz = 664;
+                            kern_return_t mr = io->callMethod(m2C4, msel, NULL, 0, bigIn, bigSzs[si], NULL, NULL, bigOut, &outSz);
+                            if (mr != (kern_return_t)0xe00002c2 && mr != (kern_return_t)0xe00002c7) {
+                                [m2BigHits addObject:[NSString stringWithFormat:@"s%u(st%zu)=0x%x(o%zu)", msel, bigSzs[si], mr, outSz]];
+                                break;
+                            }
+                            uint64_t sc1v = accId ? accId : 1;
+                            outSz = 664;
+                            kern_return_t mr1 = io->callMethod(m2C4, msel, &sc1v, 1, bigIn, bigSzs[si], NULL, NULL, bigOut, &outSz);
+                            if (mr1 != (kern_return_t)0xe00002c2 && mr1 != (kern_return_t)0xe00002c7) {
+                                [m2BigHits addObject:[NSString stringWithFormat:@"s%u(1sc+st%zu)=0x%x(o%zu)", msel, bigSzs[si], mr1, outSz]];
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (bigIn) free(bigIn);
+                if (bigOut) free(bigOut);
+                io->serviceClose(m2C4);
+            }
+            if (m2S4) io->objectRelease(m2S4);
+
+            // Comm candidate dict keys + 420v tight plane offset + TransformSurface completion struct test
+            NSMutableArray<NSString *> *commDeep = [NSMutableArray array];
+            IOSurfaceRef dstDeep = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+            if (dstDeep && extraKeyMap[@"Comm"]) {
+                NSArray *commDicts = @[
+                    @{ @"label": @"dType", @"val": @{ @"Type": @0, @"Size": @16 } },
+                    @{ @"label": @"dSlot", @"val": @{ @"Slot": @0, @"Type": @1, @"Data": [NSMutableData dataWithLength:16] } },
+                    @{ @"label": @"aDict", @"val": @[ @{ @"Type": @0, @"Size": @16 } ] },
+                    @{ @"label": @"aNum", @"val": @[ @0, @1 ] }
+                ];
+                for (NSDictionary *cd in commDicts) {
+                    @try {
+                        kern_return_t ckr3 = fTransfer(accel, liveSurf, dstDeep, (__bridge CFDictionaryRef)@{ extraKeyMap[@"Comm"]: cd[@"val"] }, NULL, NULL, NULL);
+                        [commDeep addObject:[NSString stringWithFormat:@"%@=0x%x", cd[@"label"], (unsigned)ckr3]];
+                    } @catch (NSException *ex) {
+                        [commDeep addObject:[NSString stringWithFormat:@"%@=EX(%@)", cd[@"label"], ex.name]];
+                    }
+                }
+            }
+            NSDictionary *nvTightProps = @{
+                (__bridge NSString *)kIOSurfaceWidth: @64,
+                (__bridge NSString *)kIOSurfaceHeight: @64,
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                (__bridge NSString *)kIOSurfaceAllocSize: @8192,
+                @"IOSurfacePlaneInfo": @[
+                    @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @4096 },
+                    @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @4096 }
+                ]
+            };
+            IOSurfaceRef nvTight = IOSurfaceCreate((__bridge CFDictionaryRef)nvTightProps);
+            kern_return_t nvTightKr = (nvTight && dstDeep) ? fTransfer(accel, nvTight, dstDeep, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            if (nvTight) CFRelease(nvTight);
+            if (dstDeep) CFRelease(dstDeep);
+
+            [report appendFormat:@"  IOSA deep: diag=0x%x(sz=%zu) setProps=0x%x getHist=0x%x(sz=%zu) m2Big=[%@] commDeep=[%@] nvTight=0x%x cstrs=[%@]\n",
+             (unsigned)diagKr, diagSz, (unsigned)setPropsKr, (unsigned)getHistKr, histSz,
+             m2BigHits.count ? [m2BigHits componentsJoinedByString:@","] : @"none",
+             [commDeep componentsJoinedByString:@","], (unsigned)nvTightKr,
+             [isaCStrings componentsJoinedByString:@"|"]];
         }
         if (accel) CFRelease(accel);
     } else {

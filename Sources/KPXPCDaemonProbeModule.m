@@ -2456,47 +2456,20 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     }
                                 }
                             }
-                            // Test replaceDocumentWithContentsOfAddition on staged dir containing symlink, then clean up all additions
-                            [KPLog.shared append:@"[xpc.daemons] GS replaceWithStgDirSym start"];
+                            // Test multi-namespace listAdditionsOfStorage BEFORE replaceWithStgDirSym alters xpcProbePath, plus CopyfileCallbackCtx & hintDocIDCreation
                             if (opt.unsignedIntegerValue == 0 && xpcStore) {
-                                NSString *repDirName = [NSString stringWithFormat:@"kp5_stg_dir_%d", getpid()];
-                                SEL addsNamedSel = NSSelectorFromString(@"additionsWithNames:inNameSpace:error:");
-                                SEL repAddSel2 = NSSelectorFromString(@"replaceDocumentWithContentsOfAddition:preservingCurrentVersionWithCreationInfo:createdAddition:error:");
-                                if ([xpcStore respondsToSelector:addsNamedSel] && [xpcStore respondsToSelector:repAddSel2]) {
-                                    NSArray *foundAdds = ((NSArray *(*)(id, SEL, NSArray *, NSString *, NSError **))objc_msgSend)(
-                                        xpcStore, addsNamedSel, @[repDirName], @"com.apple.documentversions", NULL);
-                                    if (foundAdds.count > 0) {
-                                        id dirAdd = foundAdds.firstObject;
-                                        id presOut = nil;
-                                        NSError *repE = nil;
-                                        BOOL repOk = ((BOOL (*)(id, SEL, id, NSDictionary *, id *, NSError **))objc_msgSend)(
-                                            xpcStore, repAddSel2, dirAdd, nil, &presOut, &repE);
-                                        NSURL *curDocURL = [xpcStore respondsToSelector:@selector(documentURL)] ?
-                                            ((NSURL *(*)(id, SEL))objc_msgSend)(xpcStore, @selector(documentURL)) : nil;
-                                        NSString *noExtPath = [xpcProbePath stringByDeletingPathExtension];
-                                        NSString *checkRoot = (curDocURL.path.length > 0) ? curDocURL.path : noExtPath;
-                                        struct stat repSt = {0}, noExtSt = {0}, symSt = {0};
-                                        int repLs = lstat(xpcProbePath.fileSystemRepresentation, &repSt);
-                                        int noExtLs = checkRoot ? lstat(checkRoot.fileSystemRepresentation, &noExtSt) : -1;
-                                        NSString *repSymP = checkRoot ? [checkRoot stringByAppendingPathComponent:@"sym_hosts"] : nil;
-                                        int symLs = repSymP ? lstat(repSymP.fileSystemRepresentation, &symSt) : -1;
-                                        char repRl[128] = {0};
-                                        ssize_t repRlLen = repSymP ? readlink(repSymP.fileSystemRepresentation, repRl, sizeof(repRl) - 1) : -1;
-                                        if (repRlLen >= 0) repRl[repRlLen] = '\0';
-                                        int symOpen = repSymP ? open(repSymP.fileSystemRepresentation, O_RDONLY) : -1;
-                                        int symOpenErr = (symOpen >= 0) ? 0 : errno;
-                                        if (symOpen >= 0) close(symOpen);
-                                        [report appendFormat:@"  GS replaceWithStgDirSym: ok=%d err=%@ docLs=%d(m=0%o) curDoc=%@(ls=%d,m=0%o) symLs=%d(m=0%o,rl=%s,open=%d)\n",
-                                         (int)repOk, repE ? repE.localizedDescription : @"none",
-                                         repLs, (unsigned)repSt.st_mode,
-                                         checkRoot.lastPathComponent ?: @"nil", noExtLs, (unsigned)noExtSt.st_mode,
-                                         symLs, (unsigned)symSt.st_mode, repRlLen >= 0 ? repRl : "err", symOpenErr];
-                                        if (noExtLs == 0 && checkRoot && ![checkRoot isEqualToString:xpcProbePath]) {
-                                            [[NSFileManager defaultManager] removeItemAtPath:checkRoot error:nil];
-                                        }
-                                    }
+                                Class cbCtxCls = NSClassFromString(@"_CopyfileCallbackCtx");
+                                if (cbCtxCls) {
+                                    unsigned int cmCnt = 0, ciCnt = 0;
+                                    Method *cm = class_copyMethodList(cbCtxCls, &cmCnt);
+                                    Ivar *ci = class_copyIvarList(cbCtxCls, &ciCnt);
+                                    NSMutableArray<NSString *> *cmArr = [NSMutableArray array];
+                                    NSMutableArray<NSString *> *ciArr = [NSMutableArray array];
+                                    if (cm) { for (unsigned int i = 0; i < cmCnt; i++) [cmArr addObject:NSStringFromSelector(method_getName(cm[i]))]; free(cm); }
+                                    if (ci) { for (unsigned int i = 0; i < ciCnt; i++) [ciArr addObject:[NSString stringWithFormat:@"%s(%s)", ivar_getName(ci[i]), ivar_getTypeEncoding(ci[i])]]; free(ci); }
+                                    [report appendFormat:@"  GS _CopyfileCallbackCtx: m=[%@] iv=[%@]\n",
+                                     [cmArr componentsJoinedByString:@","], [ciArr componentsJoinedByString:@","]];
                                 }
-                                // Inspect hintDocIDCreationForFileHandle: signature and test multi-namespace listAdditionsOfStorage on opened storage
                                 SEL hintSel2 = NSSelectorFromString(@"hintDocIDCreationForFileHandle:");
                                 SEL openStorSel2 = NSSelectorFromString(@"permanentStorageOpenForHandle:withRemoteID:andDocumentID:reply:");
                                 SEL listStSel2 = NSSelectorFromString(@"listAdditionsOfStorage:nameSpace:withOptions:withoutOptions:andEnumerationState:completionHandler:");
@@ -2504,22 +2477,36 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 [report appendFormat:@"  GSProtocol hintDocIDCreation sig: %s\n", hintMd.types ?: "none"];
                                 id docIdObj2 = nil;
                                 @try { docIdObj2 = [xpcStore valueForKey:@"documentID"]; } @catch (NSException *exDoc) { (void)exDoc; }
-                                typedef id (*KPGSIfaceFn3)(void);
-                                KPGSIfaceFn3 gsIfaceFn3 = (KPGSIfaceFn3)dlsym(RTLD_DEFAULT, "GSDaemonInterface");
-                                id nsIface = (gsIfaceFn3 ? gsIfaceFn3() : nil) ?: [ifaceCls interfaceWithProtocol:gsProto];
-                                if (!gsIfaceFn3 || !gsIfaceFn3()) {
-                                    @try {
-                                        NSMutableSet *nsReplyCls = [replyClasses mutableCopy];
-                                        Class gsAddCls2 = NSClassFromString(@"GSAddition");
-                                        if (gsAddCls2) [nsReplyCls addObject:gsAddCls2];
-                                        [nsIface setClasses:nsReplyCls forSelector:listStSel2 argumentIndex:0 ofReply:YES];
-                                        [nsIface setClasses:nsReplyCls forSelector:listStSel2 argumentIndex:1 ofReply:YES];
-                                    } @catch (NSException *exIf) { (void)exIf; }
+                                // Test hintDocIDCreationForFileHandle: on a fresh temp file
+                                NSString *hintTmpP = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_hint_%d.txt", getpid()]];
+                                [@"hint_body" writeToFile:hintTmpP atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                NSFileHandle *hintFh = [NSFileHandle fileHandleForReadingAtPath:hintTmpP];
+                                if (hintFh && hintMd.name != NULL) {
+                                    id nxHint = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
+                                    [nxHint setRemoteObjectInterface:openIface];
+                                    __block NSString *hSt = @"LIVE";
+                                    dispatch_semaphore_t hSem = dispatch_semaphore_create(0);
+                                    [nxHint setInterruptionHandler:^{ hSt = @"INTERRUPTED"; dispatch_semaphore_signal(hSem); }];
+                                    [nxHint setInvalidationHandler:^{ hSt = @"INVALIDATED"; dispatch_semaphore_signal(hSem); }];
+                                    [nxHint resume];
+                                    id pHint = [nxHint remoteObjectProxyWithErrorHandler:^(NSError *err) {
+                                        hSt = [NSString stringWithFormat:@"XPCERR(%ld)", (long)err.code];
+                                        dispatch_semaphore_signal(hSem);
+                                    }];
+                                    ((void (*)(id, SEL, NSFileHandle *))objc_msgSend)(pHint, hintSel2, hintFh);
+                                    dispatch_semaphore_wait(hSem, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC));
+                                    [nxHint invalidate];
+                                    struct stat hSt2 = {0};
+                                    stat(hintTmpP.fileSystemRepresentation, &hSt2);
+                                    [report appendFormat:@"  NSXPC hintDocIDCreation: nx=%@ gen=%u flags=0x%x\n", hSt, hSt2.st_gen, hSt2.st_flags];
+                                    [hintFh closeFile];
                                 }
-                                NSArray<NSString *> *extraNs = @[ @"com.apple.FileProvider", @"com.apple.bird" ];
+                                [[NSFileManager defaultManager] removeItemAtPath:hintTmpP error:nil];
+
+                                NSArray<NSString *> *extraNs = @[ @"com.apple.FileProvider", @"com.apple.bird", @"com.apple.DocumentManager" ];
                                 for (NSString *ns in extraNs) {
                                     id nxNs = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
-                                    [nxNs setRemoteObjectInterface:nsIface];
+                                    [nxNs setRemoteObjectInterface:openIface];
                                     __block NSString *nsSt = @"LIVE", *nsRes = @"WAIT";
                                     __block NSNumber *nsSid = nil;
                                     dispatch_semaphore_t nsOpenSem = dispatch_semaphore_create(0);
@@ -2559,6 +2546,47 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     }
                                     [nxNs invalidate];
                                     [report appendFormat:@"  NSXPC(iso-ns:%@) list: %@ (nx=%@)\n", ns, nsRes, nsSt];
+                                }
+                            }
+                            // Test replaceDocumentWithContentsOfAddition on staged dir containing symlink, then clean up all additions
+                            [KPLog.shared append:@"[xpc.daemons] GS replaceWithStgDirSym start"];
+                            if (opt.unsignedIntegerValue == 0 && xpcStore) {
+                                NSString *repDirName = [NSString stringWithFormat:@"kp5_stg_dir_%d", getpid()];
+                                SEL addsNamedSel = NSSelectorFromString(@"additionsWithNames:inNameSpace:error:");
+                                SEL repAddSel2 = NSSelectorFromString(@"replaceDocumentWithContentsOfAddition:preservingCurrentVersionWithCreationInfo:createdAddition:error:");
+                                if ([xpcStore respondsToSelector:addsNamedSel] && [xpcStore respondsToSelector:repAddSel2]) {
+                                    NSArray *foundAdds = ((NSArray *(*)(id, SEL, NSArray *, NSString *, NSError **))objc_msgSend)(
+                                        xpcStore, addsNamedSel, @[repDirName], @"com.apple.documentversions", NULL);
+                                    if (foundAdds.count > 0) {
+                                        id dirAdd = foundAdds.firstObject;
+                                        id presOut = nil;
+                                        NSError *repE = nil;
+                                        BOOL repOk = ((BOOL (*)(id, SEL, id, NSDictionary *, id *, NSError **))objc_msgSend)(
+                                            xpcStore, repAddSel2, dirAdd, nil, &presOut, &repE);
+                                        NSURL *curDocURL = [xpcStore respondsToSelector:@selector(documentURL)] ?
+                                            ((NSURL *(*)(id, SEL))objc_msgSend)(xpcStore, @selector(documentURL)) : nil;
+                                        NSString *noExtPath = [xpcProbePath stringByDeletingPathExtension];
+                                        NSString *checkRoot = (curDocURL.path.length > 0) ? curDocURL.path : noExtPath;
+                                        struct stat repSt = {0}, noExtSt = {0}, symSt = {0};
+                                        int repLs = lstat(xpcProbePath.fileSystemRepresentation, &repSt);
+                                        int noExtLs = checkRoot ? lstat(checkRoot.fileSystemRepresentation, &noExtSt) : -1;
+                                        NSString *repSymP = checkRoot ? [checkRoot stringByAppendingPathComponent:@"sym_hosts"] : nil;
+                                        int symLs = repSymP ? lstat(repSymP.fileSystemRepresentation, &symSt) : -1;
+                                        char repRl[128] = {0};
+                                        ssize_t repRlLen = repSymP ? readlink(repSymP.fileSystemRepresentation, repRl, sizeof(repRl) - 1) : -1;
+                                        if (repRlLen >= 0) repRl[repRlLen] = '\0';
+                                        int symOpen = repSymP ? open(repSymP.fileSystemRepresentation, O_RDONLY) : -1;
+                                        int symOpenErr = (symOpen >= 0) ? 0 : errno;
+                                        if (symOpen >= 0) close(symOpen);
+                                        [report appendFormat:@"  GS replaceWithStgDirSym: ok=%d err=%@ docLs=%d(m=0%o) curDoc=%@(ls=%d,m=0%o) symLs=%d(m=0%o,rl=%s,open=%d)\n",
+                                         (int)repOk, repE ? repE.localizedDescription : @"none",
+                                         repLs, (unsigned)repSt.st_mode,
+                                         checkRoot.lastPathComponent ?: @"nil", noExtLs, (unsigned)noExtSt.st_mode,
+                                         symLs, (unsigned)symSt.st_mode, repRlLen >= 0 ? repRl : "err", symOpenErr];
+                                        if (noExtLs == 0 && checkRoot && ![checkRoot isEqualToString:xpcProbePath]) {
+                                            [[NSFileManager defaultManager] removeItemAtPath:checkRoot error:nil];
+                                        }
+                                    }
                                 }
                                 SEL rmNsSel2 = NSSelectorFromString(@"removeAllAdditionsForNamespaces:completionHandler:");
                                 if ([xpcStore respondsToSelector:rmNsSel2]) {

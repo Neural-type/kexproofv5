@@ -54,6 +54,13 @@ typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *s
             BOOL match = (dsz == sizeof(src) && memcmp(src, out, sizeof(src)) == 0);
             [report appendFormat:@"  %-5s round-trip: enc=%zu dec=%zu match=%@\n", algos[i].name, csz, dsz, match ? @"YES" : @"NO"];
         }
+        // Phase 1B: 27.2.1 libcompression truncated/malformed input bounds check (_lz4raw_decode_buffer / _ProcessCommands)
+        uint8_t malLz4[16] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        uint8_t malLzfse[16] = { 'b', 'v', 'x', '2', 0x00, 0x04, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00 };
+        uint8_t malOut[512] = {0};
+        size_t lz4Trunc = dec(malOut, sizeof(malOut), malLz4, sizeof(malLz4), NULL, 0x100);
+        size_t lzfseTrunc = dec(malOut, sizeof(malOut), malLzfse, sizeof(malLzfse), NULL, 0x801);
+        [report appendFormat:@"  malformed decode bounds: lz4=%zu lzfse=%zu\n", lz4Trunc, lzfseTrunc];
     } else {
         [report appendString:@"  libcompression symbols unavailable\n"];
     }

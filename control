@@ -1,6 +1,6 @@
 Package: com.stealth.kexproofv5
 Name: KexProofV5
-Version: 5.0.37
+Version: 5.0.38
 Architecture: iphoneos-arm64
 Description: Clean iOS 27.0.1 surface audit and boundary telemetry rig (ipsw-diffs 27.0->27.2)
 Maintainer: LO
