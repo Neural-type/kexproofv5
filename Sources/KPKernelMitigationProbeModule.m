@@ -600,7 +600,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             kern_return_t mlNvKr = IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableNonVolatile, &mlNvOld);
             uint8_t mlUnlB9 = ((volatile uint8_t *)shAddr)[9];
 
-            // Test parent_handle sub-entry on shEntry + MAP_MEM_PURGABLE (0x100000) mapping & state
+            // Test parent_handle sub-entry on shEntry + real MAP_MEM_PURGABLE (0x040000) / KERNEL_ONLY (0x004000) + VM_FLAGS_PURGABLE (0x02)
             memory_object_size_t subSz = 16384;
             mach_port_t subEntry = MACH_PORT_NULL;
             kern_return_t subKr = makeEntryFn(mach_task_self(), &subSz, 0, VM_PROT_READ | VM_PROT_WRITE, &subEntry, shEntry);
@@ -608,7 +608,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             memory_object_size_t pMemSz = 16384;
             mach_port_t pMemEntry = MACH_PORT_NULL;
             kern_return_t pMemKr = makeEntryFn(mach_task_self(), &pMemSz, (memory_object_offset_t)(uintptr_t)sBase,
-                                               VM_PROT_READ | VM_PROT_WRITE | 0x100000 /* MAP_MEM_PURGABLE */, &pMemEntry, MACH_PORT_NULL);
+                                               VM_PROT_READ | VM_PROT_WRITE | 0x040000 /* MAP_MEM_PURGABLE */, &pMemEntry, MACH_PORT_NULL);
             vm_address_t pMapAddr = 0;
             kern_return_t pMapKr = (pMemEntry != MACH_PORT_NULL) ?
                 vmMapFn(mach_task_self(), &pMapAddr, 16384, 0, VM_FLAGS_ANYWHERE, pMemEntry, 0, FALSE,
@@ -616,12 +616,15 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             vm_region_extended_info_data_t riPMap = {0};
             int pMapState = -1;
             kern_return_t pMapGetKr = KERN_INVALID_ARGUMENT;
+            int pMapSetState = VM_PURGABLE_EMPTY;
+            kern_return_t pMapSetKr = KERN_INVALID_ARGUMENT;
             uint8_t pMapB9 = 0;
             if (pMapKr == KERN_SUCCESS && pMapAddr) {
                 ra = pMapAddr; rs = 0; rc = VM_REGION_EXTENDED_INFO_COUNT; ro = MACH_PORT_NULL;
                 vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&riPMap, &rc, &ro);
                 if (ro != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro);
                 pMapGetKr = vm_purgable_control(mach_task_self(), pMapAddr, VM_PURGABLE_GET_STATE, &pMapState);
+                pMapSetKr = vm_purgable_control(mach_task_self(), pMapAddr, VM_PURGABLE_SET_STATE, &pMapSetState);
                 pMapB9 = ((volatile uint8_t *)pMapAddr)[9];
                 vm_deallocate(mach_task_self(), pMapAddr, 16384);
             }
@@ -630,12 +633,19 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             memory_object_size_t pShSz = 16384;
             mach_port_t pShEntry = MACH_PORT_NULL;
             kern_return_t pShKr = makeEntryFn(mach_task_self(), &pShSz, (memory_object_offset_t)(uintptr_t)sBase,
-                                              VM_PROT_READ | VM_PROT_WRITE | 0x400000 /* MAP_MEM_VM_SHARE */ | 0x100000 /* MAP_MEM_PURGABLE */,
+                                              VM_PROT_READ | VM_PROT_WRITE | 0x400000 /* MAP_MEM_VM_SHARE */ | 0x040000 /* MAP_MEM_PURGABLE */,
                                               &pShEntry, MACH_PORT_NULL);
             if (pShEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), pShEntry);
 
+            memory_object_size_t pKoSz = 16384;
+            mach_port_t pKoEntry = MACH_PORT_NULL;
+            kern_return_t pKoKr = makeEntryFn(mach_task_self(), &pKoSz, (memory_object_offset_t)(uintptr_t)sBase,
+                                              VM_PROT_READ | VM_PROT_WRITE | 0x004000 /* MAP_MEM_PURGABLE_KERNEL_ONLY */,
+                                              &pKoEntry, MACH_PORT_NULL);
+            if (pKoEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), pKoEntry);
+
             vm_address_t anonPurg = 0;
-            kern_return_t apKr = vm_allocate(mach_task_self(), &anonPurg, 16384, VM_FLAGS_ANYWHERE | 0x10000 /* VM_FLAGS_PURGABLE */);
+            kern_return_t apKr = vm_allocate(mach_task_self(), &anonPurg, 16384, VM_FLAGS_ANYWHERE | 0x00000002 /* VM_FLAGS_PURGABLE */);
             int apSet = VM_PURGABLE_EMPTY;
             kern_return_t apCtrlKr = (apKr == KERN_SUCCESS && anonPurg) ?
                 vm_purgable_control(mach_task_self(), anonPurg, VM_PURGABLE_SET_STATE, &apSet) : KERN_INVALID_ARGUMENT;
@@ -643,8 +653,23 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             vm_prot_t apCur = 0, apMax = 0;
             kern_return_t apRemapKr = (apKr == KERN_SUCCESS && anonPurg) ?
                 vm_remap(mach_task_self(), &apRemap, 16384, 0, VM_FLAGS_ANYWHERE, mach_task_self(), anonPurg, FALSE, &apCur, &apMax, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+            int apRemapState = -1;
+            kern_return_t apRemapGetKr = (apRemapKr == KERN_SUCCESS && apRemap) ?
+                vm_purgable_control(mach_task_self(), apRemap, VM_PURGABLE_GET_STATE, &apRemapState) : KERN_INVALID_ARGUMENT;
             if (apRemap) vm_deallocate(mach_task_self(), apRemap, 16384);
             if (anonPurg) vm_deallocate(mach_task_self(), anonPurg, 16384);
+
+            // Check munlock + VM_BEHAVIOR_DONTNEED after IOSurfaceSetPurgeable(Empty)
+            kern_return_t dnPurgeKr = IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableEmpty, NULL);
+            kern_return_t dnBehKr = vm_behavior_set(mach_task_self(), shAddr, 16384, VM_BEHAVIOR_DONTNEED);
+            char mcPostDn = -1;
+            if (mcFn) mcFn((const void *)shAddr, 16384, &mcPostDn);
+            vm_region_extended_info_data_t riDn = {0};
+            ra = shAddr; rs = 0; rc = VM_REGION_EXTENDED_INFO_COUNT; ro = MACH_PORT_NULL;
+            vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&riDn, &rc, &ro);
+            if (ro != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro);
+            uint8_t dnSurfB9 = ((volatile uint8_t *)sBase)[9];
+            IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableNonVolatile, NULL);
 
             [report appendFormat:@"  aliasChain: pre=(sr:0x%02x,sh:0x%02x) re=(0x%x,res=%u,sr:0x%02x) can=0x%x ml=%d zwp=0x%x(sh:0x%02x,surf:0x%02x) purgeEmp=(0x%x,res=%u,sh:0x%02x) nv=(0x%x,sh:0x%02x)\n",
              chPreSr, chPreSh, chRe, (unsigned)riRe.pages_resident, chMidSr,
@@ -653,12 +678,14 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             [report appendFormat:@"  purgableState: pre=(0x%x:%d) emp=(0x%x:%d,mcPre=0x%x,mcPost=0x%x) nv=(0x%x:%d) mincore=(sh=0x%x,surf=0x%x) vmInherit=(sh=0x%x,none=0x%x)\n",
              pPreKr, pPre, pEmpKr, pEmp, (unsigned)(uint8_t)mcEmpPreFault, (unsigned)(uint8_t)mcEmpPostFault,
              pNvKr, pNv, (unsigned)(uint8_t)mcSh, (unsigned)(uint8_t)mcSurf, inhShare, inhNone];
-            [report appendFormat:@"  mlockPurge: ml=%d purgeKr=0x%x(res=%u,mc=0x%x,b9=0x%02x) setPurge=0x%x | unl(res=%u,mc=0x%x,nvKr=0x%x,old=%u,b9=0x%02x) | parentEntry=0x%x\n",
+            [report appendFormat:@"  mlockPurge: ml=%d purgeKr=0x%x(res=%u,mc=0x%x,b9=0x%02x) setPurge=0x%x | unl(res=%u,mc=0x%x,nvKr=0x%x,old=%u,b9=0x%02x) | dn=(0x%x,0x%x,res=%u,mc=0x%x,sB9=0x%02x) | parentEntry=0x%x\n",
              mlHold, mlPurgeKr, (unsigned)riMlEmp.pages_resident, (unsigned)(uint8_t)mcMlPreFault, mlReadSh,
-             pSetKr, (unsigned)riUnl.pages_resident, (unsigned)(uint8_t)mcUnl, mlNvKr, mlNvOld, mlUnlB9, subKr];
-            [report appendFormat:@"  mapPurgDetail: make=0x%x map=0x%x(sm=%u,ref=%u,res=%u,pget=0x%x:%d,b9=0x%02x) shPurg=0x%x anonPurg=(0x%x,set=0x%x,remap=0x%x)\n",
+             pSetKr, (unsigned)riUnl.pages_resident, (unsigned)(uint8_t)mcUnl, mlNvKr, mlNvOld, mlUnlB9,
+             dnPurgeKr, dnBehKr, (unsigned)riDn.pages_resident, (unsigned)(uint8_t)mcPostDn, dnSurfB9, subKr];
+            [report appendFormat:@"  mapPurgDetail: make=0x%x map=0x%x(sm=%u,ref=%u,res=%u,pget=0x%x:%d,pset=0x%x:%d,b9=0x%02x) shPurg=0x%x koPurg=0x%x anonPurg=(0x%x,set=0x%x,remap=0x%x,rget=0x%x:%d)\n",
              pMemKr, pMapKr, (unsigned)riPMap.share_mode, (unsigned)riPMap.ref_count, (unsigned)riPMap.pages_resident,
-             pMapGetKr, pMapState, pMapB9, pShKr, apKr, apCtrlKr, apRemapKr];
+             pMapGetKr, pMapState, pMapSetKr, pMapSetState, pMapB9, pShKr, pKoKr,
+             apKr, apCtrlKr, apRemapKr, apRemapGetKr, apRemapState];
         }
 
         if (shRemapCow) vm_deallocate(mach_task_self(), shRemapCow, 16384);

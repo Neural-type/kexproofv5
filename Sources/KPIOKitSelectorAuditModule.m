@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <dlfcn.h>
+#import <mach/mach.h>
 
 @interface KPIOKitSelectorAuditModule ()
 @property (nonatomic, copy) NSString *identifier;
@@ -535,6 +536,79 @@
         [report appendFormat:@"  IOGPU detail: sel12=[%@] sel42=0x%x[%llu,%llu] sel8=0x%x(sz=%zu,[0x%llx,0x%llx])\n",
          [s12Res componentsJoinedByString:@"; "], kr42, s42Out[0], s42Out[1], kr8, s8OutSz, s8q0, s8q1];
 
+        // Inspect sel[12] returned VM region, IOSurface backing correlation, bogus sid, and sel[41] release behavior
+        if (liveSurf) {
+            uint64_t s12Probe[2] = { (uint64_t)liveSid, 0 };
+            uint64_t s12Out[2] = {0};
+            size_t s12Sz = sizeof(s12Out);
+            kern_return_t s12Kr = io->callMethod(gpuConn, 12, s12Probe, 2, NULL, 0, NULL, NULL, s12Out, &s12Sz);
+            NSString *vmDesc = @"unmapped";
+            NSString *aliasDesc = @"n/a";
+            NSString *post41Desc = @"n/a";
+            if (s12Kr == KERN_SUCCESS && s12Out[0] != 0) {
+                vm_address_t rAddr = (vm_address_t)s12Out[0];
+                vm_size_t rSz = 0;
+                vm_region_extended_info_data_t rInfo = {0};
+                mach_msg_type_number_t rCnt = VM_REGION_EXTENDED_INFO_COUNT;
+                mach_port_t rObj = MACH_PORT_NULL;
+                kern_return_t rKr = vm_region_64(mach_task_self(), &rAddr, &rSz, VM_REGION_EXTENDED_INFO,
+                                                 (vm_region_info_t)&rInfo, &rCnt, &rObj);
+                if (rObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), rObj);
+                if (rKr == KERN_SUCCESS) {
+                    vmDesc = [NSString stringWithFormat:@"addr=0x%llx sz=0x%llx prot=0x%x/0x%x sm=%u ref=%u res=%u tag=%u obj=0x%x",
+                              (unsigned long long)rAddr, (unsigned long long)rSz,
+                              rInfo.protection, rInfo.max_protection, (unsigned)rInfo.share_mode,
+                              (unsigned)rInfo.ref_count, (unsigned)rInfo.pages_resident,
+                              (unsigned)rInfo.user_tag, (unsigned)rInfo.object_id];
+                    if ((rInfo.protection & VM_PROT_READ) && rAddr == (vm_address_t)s12Out[0]) {
+                        IOSurfaceLock(liveSurf, 0, NULL);
+                        uint8_t *surfPtr = (uint8_t *)IOSurfaceGetBaseAddress(liveSurf);
+                        uint8_t origS0 = surfPtr ? surfPtr[0] : 0;
+                        uint8_t origS1 = surfPtr ? surfPtr[1] : 0;
+                        volatile uint8_t *gpuPtr = (volatile uint8_t *)(uintptr_t)s12Out[0];
+                        uint8_t preG0 = gpuPtr[0];
+                        if (surfPtr) surfPtr[0] = 0xA7;
+                        uint8_t postG0 = gpuPtr[0];
+                        uint8_t postS1 = origS1;
+                        if (rInfo.protection & VM_PROT_WRITE) {
+                            gpuPtr[1] = 0x5C;
+                            postS1 = surfPtr ? surfPtr[1] : 0;
+                            gpuPtr[1] = 0;
+                        }
+                        if (surfPtr) {
+                            surfPtr[0] = origS0;
+                            surfPtr[1] = origS1;
+                        }
+                        IOSurfaceUnlock(liveSurf, 0, NULL);
+                        aliasDesc = [NSString stringWithFormat:@"g0=(0x%02x->0x%02x) s1=0x%02x(%s)",
+                                     preG0, postG0, postS1,
+                                     (postG0 == 0xA7 || postS1 == 0x5C) ? "SHARED_SURF" : "SEPARATE_BUF"];
+                    }
+                } else {
+                    vmDesc = [NSString stringWithFormat:@"vm_region_err=0x%x", rKr];
+                }
+                uint64_t relH = s12Out[1];
+                uint64_t relHi = (s12Out[1] >> 32);
+                kern_return_t k41h = io->callMethod(gpuConn, 41, &relH, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                kern_return_t k41hi = io->callMethod(gpuConn, 41, &relHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                vm_address_t pAddr = (vm_address_t)s12Out[0];
+                vm_size_t pSz = 0;
+                vm_region_basic_info_data_64_t pInfo = {0};
+                mach_msg_type_number_t pCnt = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t pObj = MACH_PORT_NULL;
+                kern_return_t pKr = vm_region_64(mach_task_self(), &pAddr, &pSz, VM_REGION_BASIC_INFO_64,
+                                                 (vm_region_info_t)&pInfo, &pCnt, &pObj);
+                if (pObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), pObj);
+                post41Desc = [NSString stringWithFormat:@"k41(full=0x%x,hi=0x%x) vmAfter=(kr=0x%x,addr=0x%llx,sz=0x%llx)",
+                              k41h, k41hi, pKr, (unsigned long long)pAddr, (unsigned long long)pSz];
+            }
+            uint64_t bogusArgs[2] = { 0xdeadbeefULL, 0 };
+            uint64_t bogusOut[2] = {0}; size_t bogusSz = sizeof(bogusOut);
+            kern_return_t bogusKr = io->callMethod(gpuConn, 12, bogusArgs, 2, NULL, 0, NULL, NULL, bogusOut, &bogusSz);
+            [report appendFormat:@"  IOGPU sel12 inspect: kr=0x%x [%@] | alias=%@ | %@ | bogus=0x%x[0x%llx,0x%llx]\n",
+             s12Kr, vmDesc, aliasDesc, post41Desc, bogusKr, bogusOut[0], bogusOut[1]];
+        }
+
         NSMutableArray<NSString *> *gpuUcHits = [NSMutableArray array];
         for (uint32_t ut = 0; ut <= 24; ut++) {
             kp_io_connect_t uConn = 0;
@@ -795,6 +869,20 @@
         [report appendFormat:@"  IOFB t=0 map=[%@] rich=[%@]\n",
          fbMaps.count ? [fbMaps componentsJoinedByString:@","] : @"none",
          fbRich.count ? [fbRich componentsJoinedByString:@","] : @"none"];
+
+        // Inspect scalar outputs on confirmed safe IOFB t=0 selectors (14, 50, 53, 72, 81)
+        struct { uint32_t sel; uint32_t inCnt; uint32_t outCnt; } fbSafe[] = {
+            {14, 2, 1}, {50, 2, 0}, {53, 2, 0}, {72, 4, 0}, {81, 2, 0}
+        };
+        NSMutableArray<NSString *> *fbSafeOut = [NSMutableArray array];
+        for (size_t i = 0; i < sizeof(fbSafe) / sizeof(fbSafe[0]); i++) {
+            uint64_t inA[4] = {0}, outA[2] = {0};
+            uint32_t oc = fbSafe[i].outCnt;
+            kern_return_t skr = io->callMethod(fbConn, fbSafe[i].sel, inA, fbSafe[i].inCnt, NULL, 0,
+                                               oc ? outA : NULL, oc ? &oc : NULL, NULL, NULL);
+            [fbSafeOut addObject:[NSString stringWithFormat:@"%u=0x%x[0x%llx]", fbSafe[i].sel, skr, outA[0]]];
+        }
+        [report appendFormat:@"  IOFB t=0 safeOut: [%@]\n", [fbSafeOut componentsJoinedByString:@", "]];
         io->serviceClose(fbConn);
     }
     if (fbSvc) io->objectRelease(fbSvc);
@@ -862,6 +950,16 @@
          m2kr, m2Out,
          m2Maps.count ? [m2Maps componentsJoinedByString:@","] : @"none",
          m2Rich.count ? [m2Rich componentsJoinedByString:@","] : @"none"];
+        uint8_t m2Caps[664] = {0};
+        size_t m2CapsSz = sizeof(m2Caps);
+        kern_return_t m2k11 = io->callMethod(m2Conn, 11, NULL, 0, NULL, 0, NULL, NULL, m2Caps, &m2CapsSz);
+        uint64_t m2q[4] = {0};
+        memcpy(m2q, m2Caps, sizeof(m2q));
+        uint8_t m2In16[16] = {0};
+        if (liveSid) memcpy(m2In16, &liveSid, sizeof(liveSid));
+        kern_return_t m2k9 = io->callMethod(m2Conn, 9, NULL, 0, m2In16, sizeof(m2In16), NULL, NULL, NULL, NULL);
+        [report appendFormat:@"  M2Scaler detail: sel11=0x%x(sz=%zu,q=[0x%llx,0x%llx,0x%llx,0x%llx]) sel9(st16)=0x%x\n",
+         m2k11, m2CapsSz, m2q[0], m2q[1], m2q[2], m2q[3], m2k9];
         io->serviceClose(m2Conn);
     }
     if (m2Svc) io->objectRelease(m2Svc);
