@@ -15,6 +15,8 @@
 + (id)interfaceWithProtocol:(Protocol *)protocol;
 - (instancetype)initWithMachServiceName:(NSString *)name options:(NSUInteger)options;
 - (void)setRemoteObjectInterface:(id)interface;
+- (id)remoteObjectInterface;
+- (id)exportedInterface;
 - (void)setInterruptionHandler:(void (^)(void))handler;
 - (void)setInvalidationHandler:(void (^)(void))handler;
 - (void)resume;
@@ -339,8 +341,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         Class fnxCls = NSClassFromString(@"FigNSXPCConnection");
         if (fnxCls && [fnxCls instancesRespondToSelector:@selector(initWithMachServiceName:options:)]) {
             id fnx = [(id)[fnxCls alloc] initWithMachServiceName:@"com.apple.coremedia.mediaplaybackd.bytestream.xpc" options:0];
-            id fnxRem = [fnx respondsToSelector:@selector(remoteObjectInterface)] ? [fnx remoteObjectInterface] : nil;
-            id fnxExp = [fnx respondsToSelector:@selector(exportedInterface)] ? [fnx exportedInterface] : nil;
+            SEL remIfSel = NSSelectorFromString(@"remoteObjectInterface");
+            SEL expIfSel = NSSelectorFromString(@"exportedInterface");
+            id fnxRem = (fnx && [fnx respondsToSelector:remIfSel]) ? ((id (*)(id, SEL))objc_msgSend)(fnx, remIfSel) : nil;
+            id fnxExp = (fnx && [fnx respondsToSelector:expIfSel]) ? ((id (*)(id, SEL))objc_msgSend)(fnx, expIfSel) : nil;
             [report appendFormat:@"  FigNSXPCConnection(mediaplaybackd) init=%p cls=%@ remIf=%@ expIf=%@\n",
              (__bridge void *)fnx, fnx ? NSStringFromClass([fnx class]) : @"nil",
              fnxRem ? NSStringFromClass([fnxRem class]) : @"nil",
