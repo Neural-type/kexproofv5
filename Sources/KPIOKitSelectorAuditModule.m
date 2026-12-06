@@ -1660,10 +1660,10 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 }
                                 uint32_t prevTail = (nqKr == KERN_SUCCESS && nqOut[0]) ? ((const uint32_t *)(uintptr_t)nqOut[0])[2] : 0;
                                 memset((void *)(uintptr_t)cmdShm[0], 0, 0x1000);
-                                uint32_t sliceBytes = 8U;
                                 uint32_t dataBytes = agxDataBytes[ai];
+                                uint32_t sliceBytes = dataBytes;
                                 uint32_t ctype = agxTypes[ai];
-                                uint32_t totalBytes = 8U + 0xc0U + sliceBytes + dataBytes;
+                                uint32_t totalBytes = 8U + 0xc0U + sliceBytes;
                                 uint32_t *ac = (uint32_t *)(uintptr_t)cmdShm[0];
                                 ac[0] = 0x10000U;
                                 ac[1] = totalBytes;
@@ -1728,18 +1728,18 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 if (nqKr == KERN_SUCCESS && nqOut[0]) {
                                     prevTail = ((const uint32_t *)(uintptr_t)nqOut[0])[2];
                                 }
-                                uint32_t sliceBytes = 8U;
                                 int isType3 = (ci >= 4);
                                 uint32_t dataBytes = isType3 ? 0x268U : 0x488U;
+                                uint32_t sliceBytes = dataBytes;
                                 uint32_t ctype = isType3 ? 3U : 2U;
-                                uint32_t totalBytes = 8U + 0xc0U + sliceBytes + dataBytes;
+                                uint32_t totalBytes = 8U + 0xc0U + sliceBytes;
                                 uint32_t *ac = (uint32_t *)(uintptr_t)cmdShm[0];
                                 ac[0] = 0x10000U;
                                 ac[1] = totalBytes;
                                 uint8_t *desc = (uint8_t *)(uintptr_t)(cmdShm[0] + 8);
                                 memcpy(desc + 0x9c, &sliceBytes, 4);
                                 memcpy(desc + 0xa0, &ctype, 4);
-                                uint8_t *cmdData = desc + 0xc0 + sliceBytes;
+                                uint8_t *cmdData = desc + 0xc0;
                                 if (!isType3) {
                                     uint32_t *counts = (uint32_t *)(cmdData + 0x23c);
                                     if (ci == 0) {
