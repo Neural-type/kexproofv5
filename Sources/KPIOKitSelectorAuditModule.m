@@ -1724,7 +1724,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         typedef CFTypeID (*KPISAGetTypeIDFn)(void);
         typedef kern_return_t (*KPISACreateFn)(CFAllocatorRef, CFDictionaryRef, CFTypeRef *);
         typedef kern_return_t (*KPISAGetIDFn)(CFTypeRef, uint64_t *);
-        typedef kp_io_service_t (*KPISAGetSvcFn)(CFTypeRef);
+        typedef kp_io_service_t (*KPISAGetSvcFn)(CFTypeRef, kp_io_service_t *);
         typedef kern_return_t (*KPISATransferFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *, void *);
 
         KPISAGetTypeIDFn fTypeId = (KPISAGetTypeIDFn)dlsym(isaFw, "IOSurfaceAcceleratorGetTypeID");
@@ -1733,13 +1733,47 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         KPISAGetSvcFn fGetSvc = (KPISAGetSvcFn)dlsym(isaFw, "IOSurfaceAcceleratorGetServiceObject");
         KPISATransferFn fTransfer = (KPISATransferFn)dlsym(isaFw, "IOSurfaceAcceleratorTransferSurface");
 
+        const char *isaKeySyms[] = {
+            "kIOSurfaceAcceleratorSymmetricTransformKey",
+            "kIOSurfaceAcceleratorTransformKey",
+            "kIOSurfaceAcceleratorDitherControl",
+            "kIOSurfaceAcceleratorSharpness",
+            "kIOSurfaceAcceleratorForceMaxSpeedKey",
+            "kIOSurfaceAcceleratorOptDoubleBuffered",
+            "kIOSurfaceAcceleratorHistogramBinModeKey",
+            "kIOSurfaceAcceleratorHistogramMaxBinCountKey",
+            "kIOSurfaceAcceleratorHistogramOffsetXKey",
+            "kIOSurfaceAcceleratorHistogramOffsetYKey",
+            "kIOSurfaceAcceleratorHistogramWidthKey",
+            "kIOSurfaceAcceleratorHistogramHeightKey",
+            "kIOSurfaceAcceleratorBorderFillX",
+            "kIOSurfaceAcceleratorBorderFillY",
+            "kIOSurfaceAcceleratorDisablePseudoplanarOutput",
+            "kIOSurfaceAcceleratorAlphaOverride"
+        };
+        NSMutableArray<NSString *> *isaKeysFound = [NSMutableArray array];
+        NSMutableDictionary *isaOpts = [NSMutableDictionary dictionary];
+        for (size_t ki = 0; ki < sizeof(isaKeySyms) / sizeof(isaKeySyms[0]); ki++) {
+            CFStringRef *kPtr = (CFStringRef *)dlsym(isaFw, isaKeySyms[ki]);
+            if (kPtr && *kPtr) {
+                [isaKeysFound addObject:[NSString stringWithFormat:@"%s(%@)", isaKeySyms[ki] + 21, (__bridge NSString *)(*kPtr)]];
+                if (strcmp(isaKeySyms[ki], "kIOSurfaceAcceleratorSymmetricTransformKey") == 0) {
+                    isaOpts[(__bridge NSString *)(*kPtr)] = @1;
+                }
+            }
+        }
+
         CFTypeID tid = fTypeId ? fTypeId() : 0;
         CFTypeRef accel = NULL;
         kern_return_t ckr = fCreate ? fCreate(kCFAllocatorDefault, NULL, &accel) : (kern_return_t)0xe00002c7;
         uint64_t accId = 0;
         kern_return_t idKr = (accel && fGetId) ? fGetId(accel, &accId) : (kern_return_t)0xe00002c7;
-        kp_io_service_t accSvc = (accel && fGetSvc) ? fGetSvc(accel) : 0;
+        kp_io_service_t accSvcOut = 0;
+        kp_io_service_t accSvc = (accel && fGetSvc) ? fGetSvc(accel, &accSvcOut) : 0;
         kern_return_t xferKr = (kern_return_t)0xe00002c7;
+        kern_return_t xferScaleKr = (kern_return_t)0xe00002c7;
+        kern_return_t xferOptKr = (kern_return_t)0xe00002c7;
+        kern_return_t xferYuvKr = (kern_return_t)0xe00002c7;
         if (accel && fTransfer && liveSurf) {
             NSDictionary *dstProps = @{
                 (__bridge NSString *)kIOSurfaceWidth: @64,
@@ -1750,12 +1784,40 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             IOSurfaceRef dstSurf = IOSurfaceCreate((__bridge CFDictionaryRef)dstProps);
             if (dstSurf) {
                 xferKr = fTransfer(accel, liveSurf, dstSurf, NULL, NULL, NULL, NULL);
+                if (isaOpts.count) {
+                    xferOptKr = fTransfer(accel, liveSurf, dstSurf, (__bridge CFDictionaryRef)isaOpts, NULL, NULL, NULL);
+                }
                 CFRelease(dstSurf);
             }
+            NSDictionary *scaleProps = @{
+                (__bridge NSString *)kIOSurfaceWidth: @128,
+                (__bridge NSString *)kIOSurfaceHeight: @128,
+                (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+            };
+            IOSurfaceRef scaleSurf = IOSurfaceCreate((__bridge CFDictionaryRef)scaleProps);
+            if (scaleSurf) {
+                xferScaleKr = fTransfer(accel, liveSurf, scaleSurf, NULL, NULL, NULL, NULL);
+                CFRelease(scaleSurf);
+            }
+            NSDictionary *yuvProps = @{
+                (__bridge NSString *)kIOSurfaceWidth: @64,
+                (__bridge NSString *)kIOSurfaceHeight: @64,
+                (__bridge NSString *)kIOSurfaceBytesPerElement: @2,
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'2vuy')
+            };
+            IOSurfaceRef yuvSurf = IOSurfaceCreate((__bridge CFDictionaryRef)yuvProps);
+            IOSurfaceRef dst2 = IOSurfaceCreate((__bridge CFDictionaryRef)dstProps);
+            if (yuvSurf && dst2) {
+                xferYuvKr = fTransfer(accel, yuvSurf, dst2, NULL, NULL, NULL, NULL);
+            }
+            if (yuvSurf) CFRelease(yuvSurf);
+            if (dst2) CFRelease(dst2);
         }
-        [report appendFormat:@"  IOSurfaceAccelerator: loaded=YES tid=%lu create=0x%x(ref=%p) id=0x%x(0x%llx) svc=0x%x xfer=0x%x syms=[%@]\n",
-         (unsigned long)tid, (unsigned)ckr, (const void *)accel, (unsigned)idKr, accId, accSvc, (unsigned)xferKr,
-         [isaPresent componentsJoinedByString:@","]];
+        [report appendFormat:@"  IOSurfaceAccelerator: loaded=YES tid=%lu create=0x%x(ref=%p) id=0x%x(0x%llx) svc=(0x%x,out=0x%x) xfer=(bgra=0x%x,scale=0x%x,opt=0x%x,yuv=0x%x) syms=[%@] keys=[%@]\n",
+         (unsigned long)tid, (unsigned)ckr, (const void *)accel, (unsigned)idKr, accId, accSvc, accSvcOut,
+         (unsigned)xferKr, (unsigned)xferScaleKr, (unsigned)xferOptKr, (unsigned)xferYuvKr,
+         [isaPresent componentsJoinedByString:@","], [isaKeysFound componentsJoinedByString:@","]];
         if (accel) CFRelease(accel);
     } else {
         [report appendString:@"  IOSurfaceAccelerator: UNAVAILABLE\n"];
@@ -1831,6 +1893,32 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         io->serviceClose(jpgConn);
     }
     if (jpgSvc) io->objectRelease(jpgSvc);
+
+    // 4B) Bidirectional IOConnectAddClient matrix across open UserClients <-> IOSurfaceRoot
+    if (io->addClient) {
+        const char *clientPairs[] = { "AppleM2ScalerCSCDriver", "IOMobileFramebuffer", "AppleJPEGDriver" };
+        CFMutableDictionaryRef srM3 = io->matching("IOSurfaceRoot");
+        kp_io_service_t srS3 = srM3 ? io->getMatchingService(0, srM3) : 0;
+        kp_io_connect_t srC3 = 0;
+        NSMutableArray<NSString *> *acOut = [NSMutableArray array];
+        if (srS3 && io->serviceOpen(srS3, mach_task_self(), 0, &srC3) == KERN_SUCCESS && srC3) {
+            for (size_t pi = 0; pi < sizeof(clientPairs) / sizeof(clientPairs[0]); pi++) {
+                CFMutableDictionaryRef pm = io->matching(clientPairs[pi]);
+                kp_io_service_t ps = pm ? io->getMatchingService(0, pm) : 0;
+                kp_io_connect_t pc = 0;
+                if (ps && io->serviceOpen(ps, mach_task_self(), 0, &pc) == KERN_SUCCESS && pc) {
+                    kern_return_t a2s = io->addClient(pc, srC3);
+                    kern_return_t s2a = io->addClient(srC3, pc);
+                    [acOut addObject:[NSString stringWithFormat:@"%s(->sr=0x%x,sr->=0x%x)", clientPairs[pi], a2s, s2a]];
+                    io->serviceClose(pc);
+                }
+                if (ps) io->objectRelease(ps);
+            }
+            io->serviceClose(srC3);
+        }
+        if (srS3) io->objectRelease(srS3);
+        [report appendFormat:@"  IOConnectAddClient(matrix): [%@]\n", [acOut componentsJoinedByString:@", "]];
+    }
 
     if (liveSurf) CFRelease(liveSurf);
 
