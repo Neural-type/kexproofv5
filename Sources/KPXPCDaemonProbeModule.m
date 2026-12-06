@@ -4,6 +4,7 @@
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import <sys/stat.h>
+#import <errno.h>
 #import <unistd.h>
 
 @interface NSObject (KPNSXPCShim)
@@ -393,6 +394,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                             SEL createAddSel = NSSelectorFromString(@"createAdditionStagedAtURL:creationInfo:completionHandler:");
                             if ([allocStore respondsToSelector:createAddSel]) {
                                 __block NSString *addDesc = @"TIMEOUT";
+                                __block id createdAdd = nil;
                                 dispatch_semaphore_t aSem = dispatch_semaphore_create(0);
                                 void (*cFn)(id, SEL, NSURL *, NSDictionary *, void (^)(id, NSError *)) =
                                     (void (*)(id, SEL, NSURL *, NSDictionary *, void (^)(id, NSError *)))[allocStore methodForSelector:createAddSel];
@@ -401,11 +403,83 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     @"kGSAdditionNameSpace": @"com.apple.documentversions"
                                 };
                                 cFn(allocStore, createAddSel, stURL, cInfo, ^(id addObj, NSError *cErr) {
+                                    createdAdd = addObj;
                                     addDesc = addObj ? [addObj description] : (cErr ? cErr.localizedDescription : @"nil");
                                     dispatch_semaphore_signal(aSem);
                                 });
                                 dispatch_semaphore_wait(aSem, dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC));
                                 [report appendFormat:@"  GS createAddition=%@\n", addDesc];
+                                if (createdAdd) {
+                                    SEL urlSel = NSSelectorFromString(@"url");
+                                    NSURL *addURL = [createdAdd respondsToSelector:urlSel] ? ((NSURL *(*)(id, SEL))[createdAdd methodForSelector:urlSel])(createdAdd, urlSel) : nil;
+                                    NSNumber *addSize = nil;
+                                    @try { addSize = [createdAdd valueForKey:@"size"]; } @catch (NSException *e) { (void)e; }
+                                    struct stat addSt = {0};
+                                    int addLs = addURL ? lstat(addURL.fileSystemRepresentation, &addSt) : -1;
+                                    [report appendFormat:@"  GS addMeta: url=%@ sz=%@ lstat=%d(uid=%u,mode=0%o,nlink=%u)\n",
+                                     addURL ? addURL.path : @"nil", addSize ?: @"?", addLs,
+                                     (unsigned)addSt.st_uid, (unsigned)addSt.st_mode, (unsigned)addSt.st_nlink];
+
+                                    SEL repSel = NSSelectorFromString(@"replaceDocumentWithContentsOfAddition:preservingCurrentVersionWithCreationInfo:createdAddition:error:");
+                                    if ([allocStore respondsToSelector:repSel]) {
+                                        NSError *repErr = nil;
+                                        id preservedAdd = nil;
+                                        NSURL *(*rFn)(id, SEL, id, NSDictionary *, id *, NSError **) =
+                                            (NSURL *(*)(id, SEL, id, NSDictionary *, id *, NSError **))[allocStore methodForSelector:repSel];
+                                        NSURL *repURL = rFn(allocStore, repSel, createdAdd, nil, &preservedAdd, &repErr);
+                                        [report appendFormat:@"  GS replaceDoc=%@ err=%@\n",
+                                         repURL ? repURL.path : @"nil", repErr ? repErr.localizedDescription : @"none"];
+                                    }
+                                }
+
+                                // Check link()/symlink() sandbox boundary on app-owned files in tmp vs staging parent
+                                NSString *linkSrc = [NSTemporaryDirectory() stringByAppendingPathComponent:@"kp5_link_src.txt"];
+                                NSString *linkDstTmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"kp5_link_dst.txt"];
+                                [@"link_test" writeToFile:linkSrc atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                int lnkTmp = link(linkSrc.fileSystemRepresentation, linkDstTmp.fileSystemRepresentation);
+                                int lnkTmpErr = (lnkTmp == 0) ? 0 : errno;
+                                unlink(linkDstTmp.fileSystemRepresentation);
+                                int symTmp = symlink(linkSrc.fileSystemRepresentation, linkDstTmp.fileSystemRepresentation);
+                                int symTmpErr = (symTmp == 0) ? 0 : errno;
+                                unlink(linkDstTmp.fileSystemRepresentation);
+
+                                NSString *stgLinkDst = stParent ? [stParent.path stringByAppendingPathComponent:@"kp5_stg_link"] : nil;
+                                int lnkStg = stgLinkDst ? link(linkSrc.fileSystemRepresentation, stgLinkDst.fileSystemRepresentation) : -1;
+                                int lnkStgErr = (lnkStg == 0) ? 0 : errno;
+                                if (stgLinkDst) unlink(stgLinkDst.fileSystemRepresentation);
+                                int symStg = stgLinkDst ? symlink(linkSrc.fileSystemRepresentation, stgLinkDst.fileSystemRepresentation) : -1;
+                                int symStgErr = (symStg == 0) ? 0 : errno;
+                                if (stgLinkDst) unlink(stgLinkDst.fileSystemRepresentation);
+                                unlink(linkSrc.fileSystemRepresentation);
+
+                                [report appendFormat:@"  GS fsLinks: tmp(link=%d/%d,sym=%d/%d) stg(link=%d/%d,sym=%d/%d)\n",
+                                 lnkTmp, lnkTmpErr, symTmp, symTmpErr, lnkStg, lnkStgErr, symStg, symStgErr];
+
+                                // Check path normalization / traversal handling in kGSAdditionName
+                                NSError *stErr2 = nil;
+                                NSURL *stURL2 = stFn(allocStore, stageSel, &stErr2);
+                                if (stURL2) {
+                                    [@"trav_probe" writeToURL:stURL2 atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                    __block NSString *travDesc = @"TIMEOUT";
+                                    dispatch_semaphore_t tSem = dispatch_semaphore_create(0);
+                                    NSDictionary *tInfo = @{
+                                        @"kGSAdditionName": @"../kp_trav_test",
+                                        @"kGSAdditionNameSpace": @"com.apple.documentversions"
+                                    };
+                                    cFn(allocStore, createAddSel, stURL2, tInfo, ^(id addObj, NSError *cErr) {
+                                        if (addObj) {
+                                            SEL uSel = NSSelectorFromString(@"url");
+                                            NSURL *u = [addObj respondsToSelector:uSel] ? ((NSURL *(*)(id, SEL))[addObj methodForSelector:uSel])(addObj, uSel) : nil;
+                                            travDesc = [NSString stringWithFormat:@"OK(%@)", u ? u.path : [addObj description]];
+                                        } else {
+                                            travDesc = [NSString stringWithFormat:@"ERR(%@)", cErr ? cErr.localizedDescription : @"nil"];
+                                        }
+                                        dispatch_semaphore_signal(tSem);
+                                    });
+                                    dispatch_semaphore_wait(tSem, dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC));
+                                    [[NSFileManager defaultManager] removeItemAtURL:stURL2 error:nil];
+                                    [report appendFormat:@"  GS traversalNameProbe=%@\n", travDesc];
+                                }
                             }
                             [[NSFileManager defaultManager] removeItemAtURL:stURL error:nil];
                         }
@@ -548,7 +622,51 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
             if (errStr) free(errStr);
             ((KPCMFreeFn)cmFree)(qObj);
         }
+
+        // Sweep container classes 1..14 with include-path flag (0x100000000)
+        NSMutableArray<NSString *> *clsHits = [NSMutableArray array];
+        for (uint64_t clsId = 1; clsId <= 14; clsId++) {
+            void *qObj = ((KPCMCreateFn)cmCreate)(clsId, 0, NULL);
+            if (!qObj) continue;
+            if (cmSetCls) ((KPCMSetClassFn)cmSetCls)(qObj, clsId);
+            if (cmSetFlags) ((KPCMSetFlagsFn)cmSetFlags)(qObj, 0x100000000ULL);
+            void *res = ((KPCMGetSingleFn)cmGetSingle)(qObj);
+            if (res) {
+                const char *cp = cmGetPath ? ((KPCMGetStrFn)cmGetPath)(res) : NULL;
+                const char *ci = cmGetIdent ? ((KPCMGetStrFn)cmGetIdent)(res) : NULL;
+                [clsHits addObject:[NSString stringWithFormat:@"%llu(id=%s,path=%s)", clsId, ci ?: "?", cp ?: "nil"]];
+            } else {
+                void *qe = cmGetLastErr ? ((KPCMGetLastErrFn)cmGetLastErr)(qObj) : NULL;
+                char *es = (qe && cmErrDesc) ? ((KPCMErrDescFn)cmErrDesc)(qe) : NULL;
+                if (es && strstr(es, "NOT_ENTITLED") == NULL) {
+                    [clsHits addObject:[NSString stringWithFormat:@"%llu(err=%s)", clsId, es]];
+                }
+                if (es) free(es);
+            }
+            ((KPCMFreeFn)cmFree)(qObj);
+        }
+        [report appendFormat:@"  container_classes(1..14): [%@]\n",
+         clsHits.count ? [clsHits componentsJoinedByString:@"; "] : @"all_unentitled_or_empty"];
     }
+
+    // CoreMedia / MediaToolbox / MobileAsset symbol & class introspection for sb=0 XPC schemas
+    void *cmFw = dlopen("/System/Library/Frameworks/CoreMedia.framework/CoreMedia", RTLD_LAZY);
+    void *mtFw = dlopen("/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox", RTLD_LAZY);
+    void *maFw = dlopen("/System/Library/PrivateFrameworks/MobileAsset.framework/MobileAsset", RTLD_LAZY);
+    void *figCreate = cmFw ? dlsym(cmFw, "FigByteStreamCreateRemote") : NULL;
+    void *figXpc = mtFw ? dlsym(mtFw, "FigByteStreamFactoryCreateRemote") : NULL;
+    Class maCls = NSClassFromString(@"MAAsset");
+    unsigned int maCnt = 0;
+    const char **maClasses = (maFw && maCls) ? objc_copyClassNamesForImage(class_getImageName(maCls), &maCnt) : NULL;
+    NSMutableArray<NSString *> *maSample = [NSMutableArray array];
+    if (maClasses) {
+        for (unsigned int i = 0; i < maCnt && i < 8; i++) {
+            [maSample addObject:[NSString stringWithUTF8String:maClasses[i]]];
+        }
+        free(maClasses);
+    }
+    [report appendFormat:@"  sb=0 Frameworks: CoreMedia=%p(FigBS=%p) MediaToolbox=%p(FigBSF=%p) MobileAsset=%p(classes=%u:[%@])\n",
+     cmFw, figCreate, mtFw, figXpc, maFw, maCnt, [maSample componentsJoinedByString:@","]];
 
     Class mcmAppCls = NSClassFromString(@"MCMAppDataContainer");
     if (mcmAppCls) {

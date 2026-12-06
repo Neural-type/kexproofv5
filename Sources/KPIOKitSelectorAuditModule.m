@@ -205,6 +205,44 @@
     if (hiProbe.count > 0) {
         [line appendFormat:@" hiSel=[%@]", [hiProbe componentsJoinedByString:@","]];
     }
+    if (probeGetters && (strcmp(serviceName, "IOHIDEventService") == 0 ||
+                         strcmp(serviceName, "IOGPU") == 0 ||
+                         strcmp(serviceName, "AGXAccelerator") == 0 ||
+                         strcmp(serviceName, "AppleM2ScalerCSCDriver") == 0) && ucType <= 2) {
+        // Re-open or test 1-scalar(0) and 64B-struct(0) input shapes up to min(maxSel, 63)
+        kp_io_connect_t sConn = 0;
+        if (io->serviceOpen(svc, mach_task_self(), ucType, &sConn) == KERN_SUCCESS && sConn) {
+            NSMutableArray<NSString *> *in1Hits = [NSMutableArray array];
+            NSMutableArray<NSString *> *inStHits = [NSMutableArray array];
+            uint32_t cap = (maxSel > 63) ? 63 : maxSel;
+            uint8_t inStruct64[64] = {0};
+            uint8_t outSt64[1024] = {0};
+            for (uint32_t sel = 0; sel <= cap; sel++) {
+                *lastSel = (int32_t)(1000 + sel);
+                uint64_t in1 = 0;
+                uint64_t outS[8] = {0};
+                uint32_t outC = 8;
+                size_t outStC = sizeof(outSt64);
+                kern_return_t r1 = io->callMethod(sConn, sel, &in1, 1, NULL, 0, outS, &outC, outSt64, &outStC);
+                if (r1 != (kern_return_t)0xe00002c7 && r1 != (kern_return_t)0xe00002c2) {
+                    [in1Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r1, outC, outStC]];
+                }
+                outC = 8;
+                outStC = sizeof(outSt64);
+                kern_return_t rs = io->callMethod(sConn, sel, NULL, 0, inStruct64, sizeof(inStruct64), outS, &outC, outSt64, &outStC);
+                if (rs != (kern_return_t)0xe00002c7 && rs != (kern_return_t)0xe00002c2) {
+                    [inStHits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, rs, outC, outStC]];
+                }
+            }
+            io->serviceClose(sConn);
+            if (in1Hits.count > 0) {
+                [line appendFormat:@"\n    in1_hits: [%@]", [in1Hits componentsJoinedByString:@","]];
+            }
+            if (inStHits.count > 0) {
+                [line appendFormat:@"\n    inSt64_hits: [%@]", [inStHits componentsJoinedByString:@","]];
+            }
+        }
+    }
     if (getterSamples.count > 0) {
         [line appendFormat:@"\n    getter_vals: %@", [getterSamples componentsJoinedByString:@" "]];
     }

@@ -197,7 +197,62 @@
                 [report appendFormat:@"  sel[32] vm_region: kr=0x%x base=0x%lx sz=0x%lx prot=0x%x/%u sm=%u | read=0x%x [0x%llx,0x%llx]\n",
                  qkr, (unsigned long)qAddr, (unsigned long)qSz, (unsigned)qInfo.protection,
                  (unsigned)qInfo.external_pager, (unsigned)qInfo.share_mode, rkr, words[0], words[1]];
+
+                // Scan full 16KB shared page while a locked IOSurface is active
+                IOSurfaceRef scanSurf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+                uint32_t scanSid = scanSurf ? IOSurfaceGetID(scanSurf) : 0;
+                uint32_t scanSeed = 0;
+                if (scanSurf) {
+                    IOSurfaceLock(scanSurf, 0, &scanSeed);
+                    IOSurfaceIncrementUseCount(scanSurf);
+                }
+                const uint64_t *slotPtr = (const uint64_t *)(uintptr_t)vBefore;
+                NSUInteger slotCount = (qSz >= 16384 && qSz <= 65536) ? (qSz / sizeof(uint64_t)) : 2048;
+                NSUInteger nonZero = 0;
+                NSMutableArray<NSString *> *nzHits = [NSMutableArray array];
+                for (NSUInteger si = 0; si < slotCount; si++) {
+                    uint64_t val = slotPtr[si];
+                    if (val != 0) {
+                        nonZero++;
+                        if (nzHits.count < 8) {
+                            [nzHits addObject:[NSString stringWithFormat:@"%lu=0x%llx", (unsigned long)si, val]];
+                        }
+                    }
+                }
+                uint64_t sidSlotVal = (scanSid < slotCount) ? slotPtr[scanSid] : 0;
+                if (scanSurf) {
+                    IOSurfaceDecrementUseCount(scanSurf);
+                    IOSurfaceUnlock(scanSurf, 0, &scanSeed);
+                    CFRelease(scanSurf);
+                }
+                [report appendFormat:@"  sel[32] scan(%lu qwords): nonZero=%lu sid(%u)Slot=0x%llx hits=[%@]\n",
+                 (unsigned long)slotCount, (unsigned long)nonZero, scanSid, sidSlotVal,
+                 [nzHits componentsJoinedByString:@","]];
             }
+
+            // Probe IOSurfaceRoot 1-scalar & 2-scalar signatures using non-existent sid=0x7FFFFFFF
+            NSMutableArray<NSString *> *s1Hits = [NSMutableArray array];
+            NSMutableArray<NSString *> *s2Hits = [NSMutableArray array];
+            for (uint32_t sel = 0; sel <= 47; sel++) {
+                uint64_t in1 = 0x7FFFFFFFULL;
+                uint64_t outBuf[4] = {0};
+                uint32_t outCnt = 4;
+                uint8_t stBuf[256] = {0};
+                size_t stCnt = sizeof(stBuf);
+                kern_return_t r1 = io->callMethod(srConn, sel, &in1, 1, NULL, 0, outBuf, &outCnt, stBuf, &stCnt);
+                if (r1 != (kern_return_t)0xe00002c2 && r1 != (kern_return_t)0xe00002c7) {
+                    [s1Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r1, outCnt, stCnt]];
+                }
+                uint64_t in2[2] = { 0x7FFFFFFFULL, 0 };
+                outCnt = 4;
+                stCnt = sizeof(stBuf);
+                kern_return_t r2 = io->callMethod(srConn, sel, in2, 2, NULL, 0, outBuf, &outCnt, stBuf, &stCnt);
+                if (r2 != (kern_return_t)0xe00002c2 && r2 != (kern_return_t)0xe00002c7) {
+                    [s2Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r2, outCnt, stCnt]];
+                }
+            }
+            [report appendFormat:@"  IOSurfaceRoot(sid=0x7fffffff) 1-sc=[%@] 2-sc=[%@]\n",
+             [s1Hits componentsJoinedByString:@","], [s2Hits componentsJoinedByString:@","]];
             io->serviceClose(srConn);
         }
         if (srSvc) io->objectRelease(srSvc);

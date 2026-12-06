@@ -212,16 +212,48 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
         vm_address_t cpRwFalse = 0, cpRwTrue = 0;
         kern_return_t cpRwFalseKr = KERN_FAILURE, cpRwTrueKr = KERN_FAILURE;
         uint8_t cpRwTrueSurfPost = 0;
+        uint64_t cpRwFalseSm = 0, cpRwFalseRef = 0, cpRwTrueSm = 0, cpRwTrueRef = 0;
+        uint8_t cpRwFalseSurfPost = 0, cpRwDeferredSurf = 0, cpRwDeferredRead = 0;
         if (cpRwMekr == KERN_SUCCESS && cpRwEntry != MACH_PORT_NULL) {
             cpRwFalseKr = vmMapFn(mach_task_self(), &cpRwFalse, 16384, 0, VM_FLAGS_ANYWHERE,
                                   cpRwEntry, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
             cpRwTrueKr = vmMapFn(mach_task_self(), &cpRwTrue, 16384, 0, VM_FLAGS_ANYWHERE,
                                  cpRwEntry, 0, TRUE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY);
+            if (cpRwFalseKr == KERN_SUCCESS && cpRwFalse != 0) {
+                ((volatile uint8_t *)cpRwFalse)[4] = 0xBB;
+                IOSurfaceLock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+                cpRwFalseSurfPost = ((volatile uint8_t *)sBase)[4];
+                IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+                vm_address_t qa = cpRwFalse; vm_size_t qs = 0;
+                vm_region_extended_info_data_t qi = {0};
+                mach_msg_type_number_t qc = VM_REGION_EXTENDED_INFO_COUNT;
+                mach_port_t qo = MACH_PORT_NULL;
+                if (vm_region_64(mach_task_self(), &qa, &qs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&qi, &qc, &qo) == KERN_SUCCESS) {
+                    cpRwFalseSm = qi.share_mode; cpRwFalseRef = qi.ref_count;
+                }
+                if (qo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qo);
+            }
             if (cpRwTrueKr == KERN_SUCCESS && cpRwTrue != 0) {
                 ((volatile uint8_t *)cpRwTrue)[2] = 0xAA;
                 IOSurfaceLock(surf, kIOSurfaceLockReadOnly, &lockSeed);
                 cpRwTrueSurfPost = ((volatile uint8_t *)sBase)[2];
                 IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+                vm_address_t qa = cpRwTrue; vm_size_t qs = 0;
+                vm_region_extended_info_data_t qi = {0};
+                mach_msg_type_number_t qc = VM_REGION_EXTENDED_INFO_COUNT;
+                mach_port_t qo = MACH_PORT_NULL;
+                if (vm_region_64(mach_task_self(), &qa, &qs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&qi, &qc, &qo) == KERN_SUCCESS) {
+                    cpRwTrueSm = qi.share_mode; cpRwTrueRef = qi.ref_count;
+                }
+                if (qo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qo);
+            }
+            // Check whether post-entry write to IOSurface propagates to cpRwFalse
+            IOSurfaceLock(surf, 0, &lockSeed);
+            ((volatile uint8_t *)sBase)[5] = 0xCC;
+            IOSurfaceUnlock(surf, 0, &lockSeed);
+            cpRwDeferredSurf = 0xCC;
+            if (cpRwFalseKr == KERN_SUCCESS && cpRwFalse != 0) {
+                cpRwDeferredRead = ((volatile uint8_t *)cpRwFalse)[5];
             }
         }
 
@@ -271,7 +303,56 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
         }
         kern_return_t dontneedKr = (extRemap != 0) ? vm_behavior_set(mach_task_self(), extRemap, 16384, VM_BEHAVIOR_DONTNEED) : KERN_INVALID_ADDRESS;
+        uint8_t postDontneedByte = (extRemap != 0) ? ((volatile uint8_t *)extRemap)[0] : 0;
         kern_return_t zwpKr = (extRemap != 0) ? vm_behavior_set(mach_task_self(), extRemap, 16384, (vm_behavior_t)7 /* VM_BEHAVIOR_ZERO_WIRED_PAGES */) : KERN_INVALID_ADDRESS;
+        uint8_t postZwpByte = (extRemap != 0) ? ((volatile uint8_t *)extRemap)[0] : 0;
+        kern_return_t srProtRoKr = (srRemap != 0) ? vm_protect(mach_task_self(), srRemap, 16384, FALSE, VM_PROT_READ) : KERN_INVALID_ADDRESS;
+        kern_return_t srProtRwKr = (srRemap != 0) ? vm_protect(mach_task_self(), srRemap, 16384, FALSE, VM_PROT_READ | VM_PROT_WRITE) : KERN_INVALID_ADDRESS;
+
+        // 2-page (32768B) IOSurface offset=16384 memory entry & vm_map boundary check
+        NSDictionary *s2Props = @{
+            (__bridge NSString *)kIOSurfaceWidth: @128,
+            (__bridge NSString *)kIOSurfaceHeight: @64,
+            (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+        };
+        IOSurfaceRef surf2p = IOSurfaceCreate((__bridge CFDictionaryRef)s2Props);
+        kern_return_t p2Me0 = KERN_FAILURE, p2Me1 = KERN_FAILURE, p2Map1 = KERN_FAILURE;
+        uint8_t p2Page1Surf = 0;
+        if (surf2p) {
+            uint32_t ls2 = 0;
+            IOSurfaceLock(surf2p, 0, &ls2);
+            void *b2 = IOSurfaceGetBaseAddress(surf2p);
+            size_t a2 = IOSurfaceGetAllocSize(surf2p);
+            if (b2 && a2 >= 32768) {
+                memset(b2, 0x31, 16384);
+                memset((uint8_t *)b2 + 16384, 0x32, 16384);
+            }
+            IOSurfaceUnlock(surf2p, 0, &ls2);
+            if (b2 && a2 >= 32768) {
+                memory_object_size_t sz0 = 32768, sz1 = 16384;
+                mach_port_t me0 = MACH_PORT_NULL, me1 = MACH_PORT_NULL;
+                p2Me0 = makeEntryFn(mach_task_self(), &sz0, (memory_object_offset_t)(uintptr_t)b2,
+                                    VM_PROT_READ | VM_PROT_WRITE, &me0, MACH_PORT_NULL);
+                p2Me1 = makeEntryFn(mach_task_self(), &sz1, (memory_object_offset_t)((uintptr_t)b2 + 16384),
+                                    VM_PROT_READ | VM_PROT_WRITE, &me1, MACH_PORT_NULL);
+                vm_address_t p2Addr = 0;
+                if (p2Me0 == KERN_SUCCESS && me0 != MACH_PORT_NULL) {
+                    p2Map1 = vmMapFn(mach_task_self(), &p2Addr, 16384, 0, VM_FLAGS_ANYWHERE,
+                                     me0, 16384, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_SHARE);
+                    if (p2Map1 == KERN_SUCCESS && p2Addr != 0) {
+                        ((volatile uint8_t *)p2Addr)[0] = 0x9A;
+                        IOSurfaceLock(surf2p, kIOSurfaceLockReadOnly, &ls2);
+                        p2Page1Surf = ((volatile uint8_t *)b2)[16384];
+                        IOSurfaceUnlock(surf2p, kIOSurfaceLockReadOnly, &ls2);
+                        vm_deallocate(mach_task_self(), p2Addr, 16384);
+                    }
+                }
+                if (me1 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), me1);
+                if (me0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), me0);
+            }
+            CFRelease(surf2p);
+        }
 
         [report appendFormat:@"  surfEntry(RO): make=0x%x(sz=%llu) mapCow=0x%x\n",
          mekr, (unsigned long long)entrySz, mkr];
@@ -279,8 +360,12 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          rwMekr, rwMkr, cpMekr, cpMapKr];
         [report appendFormat:@"  cpEntryModes: ro(copy=0)=0x%x rw(copy=1)=0x%x | cpRW(make=0x%x,c0=0x%x,c1=0x%x,surf2=0x%02x)\n",
          cpRoKr, cpCowKr, cpRwMekr, cpRwFalseKr, cpRwTrueKr, cpRwTrueSurfPost];
-        [report appendFormat:@"  vmShareWrite: make=0x%x map=0x%x surf2=0x%02x | remapCow=0x%x surf2=0x%02x zwp=0x%x\n",
-         shMekr, shMapKr, shSurfPost, shCowKr, shCowSurfPost, zwpKr];
+        [report appendFormat:@"  cpRWDetail: c0(surf4=0x%02x sm=%llu ref=%llu) c1(sm=%llu ref=%llu) deferred(surf5=0x%02x read=0x%02x)\n",
+         cpRwFalseSurfPost, cpRwFalseSm, cpRwFalseRef, cpRwTrueSm, cpRwTrueRef, cpRwDeferredSurf, cpRwDeferredRead];
+        [report appendFormat:@"  vmShareWrite: make=0x%x map=0x%x surf2=0x%02x | remapCow=0x%x surf2=0x%02x zwp=0x%x(b0=0x%02x->0x%02x)\n",
+         shMekr, shMapKr, shSurfPost, shCowKr, shCowSurfPost, zwpKr, postDontneedByte, postZwpByte];
+        [report appendFormat:@"  surf2Page: me0=0x%x me1Off16k=0x%x mapOff16k=0x%x page1Surf=0x%02x | srProt(RO=0x%x,RW=0x%x)\n",
+         p2Me0, p2Me1, p2Map1, p2Page1Surf, srProtRoKr, srProtRwKr];
         [report appendFormat:@"  extRemap(copy=1): kr=0x%x(cur=0x%x max=0x%x) regionExt=0x%x(sm=%u ref=%u res=%u prot=0x%x)\n",
          erkr, eCur, eMax, qekr, (unsigned)extInfo.share_mode, (unsigned)extInfo.ref_count,
          (unsigned)extInfo.pages_resident, (unsigned)extInfo.protection];
