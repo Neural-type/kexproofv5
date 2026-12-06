@@ -419,17 +419,21 @@
                     }
                     if (luOut) free(luOut);
                 }
-                // Check sel[32] shared page after sel=4 lookup_surface + useCount on a dedicated connection
+                // Check sel[32] shared page after sel=4 lookup_surface + useCount on a dedicated connection and fresh surface
                 kp_io_connect_t srConn32 = 0;
+                IOSurfaceRef surf32 = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+                uint32_t sid32 = surf32 ? IOSurfaceGetID(surf32) : realSid;
                 if (io->serviceOpen(srSvc, mach_task_self(), 0, &srConn32) == KERN_SUCCESS && srConn32) {
-                    uint64_t luIn32 = (uint64_t)realSid;
+                    uint64_t luIn32 = (uint64_t)sid32;
                     uint8_t *luOut32 = (uint8_t *)calloc(1, 0xc68);
                     size_t luSz32 = 0xc68;
                     uint64_t shVa32 = 0;
                     uint32_t shCnt32 = 1;
                     kern_return_t kSh32 = io->callMethod(srConn32, 32, NULL, 0, NULL, 0, &shVa32, &shCnt32, NULL, NULL);
                     kern_return_t kLu32 = luOut32 ? io->callMethod(srConn32, 4, &luIn32, 1, NULL, 0, NULL, NULL, luOut32, &luSz32) : (kern_return_t)0xe00002bd;
-                    uint64_t ucSc32[2] = { (uint64_t)realSid, 0 };
+                    uint64_t ucSc32[2] = { (uint64_t)sid32, 0 };
+                    uint32_t lk32Seed = 0;
+                    if (surf32) IOSurfaceLock(surf32, 0, &lk32Seed);
                     io->callMethod(srConn32, 14, ucSc32, 2, NULL, 0, NULL, NULL, NULL, NULL);
                     NSUInteger nzAfter = 0;
                     uint64_t slotAfter = 0;
@@ -438,14 +442,16 @@
                         for (NSUInteger si = 0; si < 2048; si++) {
                             if (p32[si] != 0) nzAfter++;
                         }
-                        if (realSid < 2048) slotAfter = p32[realSid];
+                        if (sid32 < 2048) slotAfter = p32[sid32];
                     }
                     io->callMethod(srConn32, 15, ucSc32, 2, NULL, 0, NULL, NULL, NULL, NULL);
-                    [report appendFormat:@"  IOSurfaceRoot sel[32] post-lu4: sh=0x%llx(0x%x) lu4=0x%x nz=%lu sidSlot=0x%llx\n",
-                     shVa32, kSh32, kLu32, (unsigned long)nzAfter, slotAfter];
+                    if (surf32) IOSurfaceUnlock(surf32, 0, &lk32Seed);
+                    [report appendFormat:@"  IOSurfaceRoot sel[32] post-lu4(sid=%u): sh=0x%llx(0x%x) lu4=0x%x nz=%lu sidSlot=0x%llx\n",
+                     sid32, shVa32, kSh32, kLu32, (unsigned long)nzAfter, slotAfter];
                     if (luOut32) free(luOut32);
                     io->serviceClose(srConn32);
                 }
+                if (surf32) CFRelease(surf32);
                 io->serviceClose(srConn);
             }
             if (probeSurf) CFRelease(probeSurf);
@@ -686,24 +692,32 @@
                     }
                     vm_deallocate(mach_task_self(), buf85, 16384);
                 }
-                // Check sel=78 (set_block_dcp) across ucType 0, 1, 2
+                // Check sel=78 (set_block_dcp) and sel=79(0xbc) across ucType 0, 1, 2
                 uint8_t in78[32] = {0};
                 uint32_t tag1 = 1;
                 memcpy(in78, &tag1, 4);
                 uint64_t sc78[2] = { 0x16, 0 };
                 kern_return_t r78t0 = io->callMethod(fbC, 78, sc78, 2, in78, sizeof(in78), NULL, NULL, NULL, NULL);
                 kern_return_t r78t1 = (kern_return_t)0xe00002bd, r78t2 = (kern_return_t)0xe00002bd;
+                kern_return_t r79t1 = (kern_return_t)0xe00002bd, r79t2 = (kern_return_t)0xe00002bd;
+                uint32_t cnt79t1 = 0, cnt79t2 = 0;
                 kp_io_connect_t fbC1 = 0, fbC2 = 0;
                 if (io->serviceOpen(iofbSvc, mach_task_self(), 1, &fbC1) == KERN_SUCCESS && fbC1) {
                     r78t1 = io->callMethod(fbC1, 78, sc78, 2, in78, sizeof(in78), NULL, NULL, NULL, NULL);
+                    uint32_t p1[65] = {0}; size_t p1Sz = sizeof(p1);
+                    r79t1 = io->callMethod(fbC1, 79, scBc, 2, NULL, 0, NULL, NULL, p1, &p1Sz);
+                    if (r79t1 == KERN_SUCCESS && p1Sz >= 4) cnt79t1 = p1[0];
                     io->serviceClose(fbC1);
                 }
                 if (io->serviceOpen(iofbSvc, mach_task_self(), 2, &fbC2) == KERN_SUCCESS && fbC2) {
                     r78t2 = io->callMethod(fbC2, 78, sc78, 2, in78, sizeof(in78), NULL, NULL, NULL, NULL);
+                    uint32_t p2[65] = {0}; size_t p2Sz = sizeof(p2);
+                    r79t2 = io->callMethod(fbC2, 79, scBc, 2, NULL, 0, NULL, NULL, p2, &p2Sz);
+                    if (r79t2 == KERN_SUCCESS && p2Sz >= 4) cnt79t2 = p2[0];
                     io->serviceClose(fbC2);
                 }
-                [report appendFormat:@"  IOFB sel85=[%@] sel78(t0..2)=[0x%x,0x%x,0x%x]\n",
-                 [s85Blk componentsJoinedByString:@","], r78t0, r78t1, r78t2];
+                [report appendFormat:@"  IOFB sel85=[%@] sel78(t0..2)=[0x%x,0x%x,0x%x] sel79bc(t1..2)=[0x%x:%u,0x%x:%u]\n",
+                 [s85Blk componentsJoinedByString:@","], r78t0, r78t1, r78t2, r79t1, cnt79t1, r79t2, cnt79t2];
 
                 io->serviceClose(fbC);
             }
