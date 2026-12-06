@@ -942,6 +942,18 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                         [report appendFormat:@"  GS additionsWithNames=%lu err=%@\n",
                          (unsigned long)adds.count, adErr ? adErr.localizedDescription : @"none"];
                     }
+                    SEL repUrlSel = NSSelectorFromString(@"URLforReplacingItemWithError:");
+                    if ([allocStore respondsToSelector:repUrlSel]) {
+                        NSError *ruErr = nil;
+                        NSURL *(*ruFn)(id, SEL, NSError **) = (NSURL *(*)(id, SEL, NSError **))[allocStore methodForSelector:repUrlSel];
+                        NSURL *repUrl = ruFn(allocStore, repUrlSel, &ruErr);
+                        struct stat ruSt = {0};
+                        int ruLs = repUrl ? lstat(repUrl.fileSystemRepresentation, &ruSt) : -1;
+                        [report appendFormat:@"  GS URLforReplacingItem=%@ ls=%d(m=0%o,uid=%u) err=%@\n",
+                         repUrl ? repUrl.path : @"nil", ruLs, (unsigned)ruSt.st_mode, (unsigned)ruSt.st_uid,
+                         ruErr ? ruErr.localizedDescription : @"none"];
+                        if (repUrl) [[NSFileManager defaultManager] removeItemAtURL:repUrl error:nil];
+                    }
                     SEL rmAllSel = NSSelectorFromString(@"removeAllAdditionsForNamespaces:completionHandler:");
                     if ([allocStore respondsToSelector:rmAllSel]) {
                         dispatch_semaphore_t rSem = dispatch_semaphore_create(0);
@@ -970,18 +982,6 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                         rfn(mgr, rmSel, tStore, nil);
                     }
                 }
-            }
-            SEL repUrlSel = NSSelectorFromString(@"URLforReplacingItemWithError:");
-            if (allocStore && [allocStore respondsToSelector:repUrlSel]) {
-                NSError *ruErr = nil;
-                NSURL *(*ruFn)(id, SEL, NSError **) = (NSURL *(*)(id, SEL, NSError **))[allocStore methodForSelector:repUrlSel];
-                NSURL *repUrl = ruFn(allocStore, repUrlSel, &ruErr);
-                struct stat ruSt = {0};
-                int ruLs = repUrl ? lstat(repUrl.fileSystemRepresentation, &ruSt) : -1;
-                [report appendFormat:@"  GS URLforReplacingItem=%@ ls=%d(m=0%o,uid=%u) err=%@\n",
-                 repUrl ? repUrl.path : @"nil", ruLs, (unsigned)ruSt.st_mode, (unsigned)ruSt.st_uid,
-                 ruErr ? ruErr.localizedDescription : @"none"];
-                if (repUrl) [[NSFileManager defaultManager] removeItemAtURL:repUrl error:nil];
             }
             SEL deallocSel = NSSelectorFromString(@"deallocateDocumentIDOfItemAtURL:error:");
             if (mgr && [mgr respondsToSelector:deallocSel]) {
