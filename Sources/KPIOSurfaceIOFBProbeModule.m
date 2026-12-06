@@ -419,6 +419,33 @@
                     }
                     if (luOut) free(luOut);
                 }
+                // Check sel[32] shared page after sel=4 lookup_surface + useCount on a dedicated connection
+                kp_io_connect_t srConn32 = 0;
+                if (io->serviceOpen(srSvc, mach_task_self(), 0, &srConn32) == KERN_SUCCESS && srConn32) {
+                    uint64_t luIn32 = (uint64_t)realSid;
+                    uint8_t *luOut32 = (uint8_t *)calloc(1, 0xc68);
+                    size_t luSz32 = 0xc68;
+                    uint64_t shVa32 = 0;
+                    uint32_t shCnt32 = 1;
+                    kern_return_t kSh32 = io->callMethod(srConn32, 32, NULL, 0, NULL, 0, &shVa32, &shCnt32, NULL, NULL);
+                    kern_return_t kLu32 = luOut32 ? io->callMethod(srConn32, 4, &luIn32, 1, NULL, 0, NULL, NULL, luOut32, &luSz32) : (kern_return_t)0xe00002bd;
+                    uint64_t ucSc32[2] = { (uint64_t)realSid, 0 };
+                    io->callMethod(srConn32, 14, ucSc32, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                    NSUInteger nzAfter = 0;
+                    uint64_t slotAfter = 0;
+                    if (kSh32 == KERN_SUCCESS && shVa32) {
+                        const uint64_t *p32 = (const uint64_t *)(uintptr_t)shVa32;
+                        for (NSUInteger si = 0; si < 2048; si++) {
+                            if (p32[si] != 0) nzAfter++;
+                        }
+                        if (realSid < 2048) slotAfter = p32[realSid];
+                    }
+                    io->callMethod(srConn32, 15, ucSc32, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                    [report appendFormat:@"  IOSurfaceRoot sel[32] post-lu4: sh=0x%llx(0x%x) lu4=0x%x nz=%lu sidSlot=0x%llx\n",
+                     shVa32, kSh32, kLu32, (unsigned long)nzAfter, slotAfter];
+                    if (luOut32) free(luOut32);
+                    io->serviceClose(srConn32);
+                }
                 io->serviceClose(srConn);
             }
             if (probeSurf) CFRelease(probeSurf);
@@ -598,6 +625,86 @@
                     [s72Res addObject:[NSString stringWithFormat:@"%llu=(0x%x,73=0x%x,u=0x%x)", slot, rReg, r73, rUnreg]];
                 }
                 [report appendFormat:@"  IOFB t=0 sel72/73(slots 0..11): [%@]\n", [s72Res componentsJoinedByString:@", "]];
+
+                // Probe sel=79 pbt=0xbc (supported block types list >= 0x104B) and supported pbt get_block_dcp
+                uint32_t pbtList[65] = {0};
+                uint64_t scBc[2] = { 0xbc, 0 };
+                size_t pbtListSz = sizeof(pbtList);
+                kern_return_t rBc = io->callMethod(fbC, 79, scBc, 2, NULL, 0, NULL, NULL, pbtList, &pbtListSz);
+                uint32_t maxPbtSlots = (rBc == KERN_SUCCESS && pbtListSz >= 4) ? (uint32_t)((pbtListSz - 4) / 4) : 0;
+                uint32_t pbtCnt = (rBc == KERN_SUCCESS && pbtListSz >= 4) ? pbtList[0] : 0;
+                if (pbtCnt > maxPbtSlots) pbtCnt = maxPbtSlots;
+                if (pbtCnt > 64) pbtCnt = 64;
+                NSMutableArray<NSString *> *pbtArr = [NSMutableArray array];
+                NSMutableArray<NSString *> *s79PbtHits = [NSMutableArray array];
+                uint8_t *outBlk = (uint8_t *)calloc(1, 4096);
+                for (uint32_t pi = 0; pi < pbtCnt; pi++) {
+                    uint32_t pbtId = pbtList[1 + pi];
+                    [pbtArr addObject:[NSString stringWithFormat:@"0x%x", pbtId]];
+                    if (outBlk && pi < 32) {
+                        uint64_t scP[2] = { (uint64_t)pbtId, 0 };
+                        size_t outBlkSz = 4096;
+                        kern_return_t rp = io->callMethod(fbC, 79, scP, 2, NULL, 0, NULL, NULL, outBlk, &outBlkSz);
+                        if (rp != (kern_return_t)0xe00002c2 && rp != (kern_return_t)0xe00002c7) {
+                            uint32_t w0 = 0, w1 = 0;
+                            memcpy(&w0, outBlk, 4);
+                            memcpy(&w1, outBlk + 4, 4);
+                            [s79PbtHits addObject:[NSString stringWithFormat:@"0x%x=0x%x(sz=%zu,w=[0x%x,0x%x])", pbtId, rp, outBlkSz, w0, w1]];
+                        }
+                    }
+                }
+                if (outBlk) free(outBlk);
+                [report appendFormat:@"  IOFB t=0 sel79(0xbc): kr=0x%x sz=%zu cnt=%u pbts=[%@] hits=[%@]\n",
+                 rBc, pbtListSz, pbtCnt,
+                 pbtArr.count ? [pbtArr componentsJoinedByString:@","] : @"none",
+                 s79PbtHits.count ? [s79PbtHits componentsJoinedByString:@","] : @"none"];
+
+                // Probe sel=85 (get_buf_block_dcp -> map_block_buf) with valid tag/addr_offs/size_offs from 0xfffffff0081acd50
+                vm_address_t buf85 = 0;
+                NSMutableArray<NSString *> *s85Blk = [NSMutableArray array];
+                if (vm_allocate(mach_task_self(), &buf85, 16384, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && buf85) {
+                    memset((void *)buf85, 0x42, 16384);
+                    // pbt=0x16 (tag=1, a+16, s+24), pbt=0x1b (tag=5, a+24, s+16), pbt=0x31 (tag=1, a+16, s+12), pbt=0x3a (tag=1, a+12, s+8)
+                    struct { uint64_t pbt; uint32_t tag; uint16_t aOff; uint16_t sOff; size_t sz; } s85Cases[] = {
+                        { 0x16, 1, 16, 24, 32 },
+                        { 0x1b, 5, 24, 16, 32 },
+                        { 0x31, 1, 16, 12, 24 },
+                        { 0x3a, 1, 12,  8, 20 }
+                    };
+                    for (size_t ci = 0; ci < sizeof(s85Cases) / sizeof(s85Cases[0]); ci++) {
+                        uint8_t blkIn[64] = {0};
+                        uint64_t sc85b[2] = { s85Cases[ci].pbt, 0 };
+                        memcpy(blkIn, &s85Cases[ci].tag, 4);
+                        uint64_t addrVal = (uint64_t)buf85;
+                        uint32_t szVal = 4096U;
+                        memcpy(blkIn + s85Cases[ci].aOff, &addrVal, 8);
+                        memcpy(blkIn + s85Cases[ci].sOff, &szVal, 4);
+                        kern_return_t kr85 = io->callMethod(fbC, 85, sc85b, 2, blkIn, s85Cases[ci].sz, NULL, NULL, NULL, NULL);
+                        // Also test short struct (size=4 < addr_offs+8) boundary check added in 27.2
+                        kern_return_t kr85Short = io->callMethod(fbC, 85, sc85b, 2, blkIn, 4, NULL, NULL, NULL, NULL);
+                        [s85Blk addObject:[NSString stringWithFormat:@"0x%llx=(0x%x,sh=0x%x)", s85Cases[ci].pbt, kr85, kr85Short]];
+                    }
+                    vm_deallocate(mach_task_self(), buf85, 16384);
+                }
+                // Check sel=78 (set_block_dcp) across ucType 0, 1, 2
+                uint8_t in78[32] = {0};
+                uint32_t tag1 = 1;
+                memcpy(in78, &tag1, 4);
+                uint64_t sc78[2] = { 0x16, 0 };
+                kern_return_t r78t0 = io->callMethod(fbC, 78, sc78, 2, in78, sizeof(in78), NULL, NULL, NULL, NULL);
+                kern_return_t r78t1 = (kern_return_t)0xe00002bd, r78t2 = (kern_return_t)0xe00002bd;
+                kp_io_connect_t fbC1 = 0, fbC2 = 0;
+                if (io->serviceOpen(iofbSvc, mach_task_self(), 1, &fbC1) == KERN_SUCCESS && fbC1) {
+                    r78t1 = io->callMethod(fbC1, 78, sc78, 2, in78, sizeof(in78), NULL, NULL, NULL, NULL);
+                    io->serviceClose(fbC1);
+                }
+                if (io->serviceOpen(iofbSvc, mach_task_self(), 2, &fbC2) == KERN_SUCCESS && fbC2) {
+                    r78t2 = io->callMethod(fbC2, 78, sc78, 2, in78, sizeof(in78), NULL, NULL, NULL, NULL);
+                    io->serviceClose(fbC2);
+                }
+                [report appendFormat:@"  IOFB sel85=[%@] sel78(t0..2)=[0x%x,0x%x,0x%x]\n",
+                 [s85Blk componentsJoinedByString:@","], r78t0, r78t1, r78t2];
+
                 io->serviceClose(fbC);
             }
         }

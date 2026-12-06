@@ -2527,7 +2527,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
 
                 // sel=4 (32B): SetCustomFilter { f0, hTaps, hPhases, mode, vTaps, vPhases, coeffPtr }
-                // Sweep hTaps/vTaps (1..12) x phases (4,8,16,32) to locate H16P hardware tap/phase caps
+                // sMethods[4] specifies scIn=3, stIn=32; test both scIn=0 and scIn=3 with f0/mode = 1 vs 0x10000 (Q16.16 1.0)
                 typedef struct {
                     uint32_t f0; uint32_t hTaps; uint32_t hPhases;
                     uint32_t mode; uint32_t vTaps; uint32_t vPhases;
@@ -2538,19 +2538,26 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 kern_return_t s4Kr = (kern_return_t)0xe00002bd;
                 if (coeffBuf) {
                     for (size_t ci = 0; ci < 8192; ci++) coeffBuf[ci] = 0x100;
-                    const uint32_t phases[] = { 4, 8, 16, 32 };
-                    for (uint32_t taps = 1; taps <= 12; taps++) {
-                        for (size_t pi = 0; pi < sizeof(phases) / sizeof(phases[0]); pi++) {
-                            uint32_t ph = phases[pi];
-                            KPM2Filter32 f32 = {
-                                1, taps, ph,
-                                1, taps, ph,
-                                (uint64_t)(uintptr_t)coeffBuf
-                            };
-                            kern_return_t tr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
-                            if (taps == 9 && ph == 32) s4Kr = tr;
-                            if (tr != (kern_return_t)0xe00002c2) {
-                                [s4Res addObject:[NSString stringWithFormat:@"%u,%u=0x%x", taps, ph, tr]];
+                    const uint32_t tapsList[] = { 4, 8, 9 };
+                    const uint32_t phases[] = { 16, 32 };
+                    const uint32_t f0Vals[] = { 1, 0x10000 };
+                    uint64_t sc4Zero[3] = { 0, 0, 0 };
+                    uint64_t sc4One[3] = { 1, 0, 0 };
+                    for (size_t fi = 0; fi < sizeof(f0Vals) / sizeof(f0Vals[0]); fi++) {
+                        for (size_t ti = 0; ti < sizeof(tapsList) / sizeof(tapsList[0]); ti++) {
+                            for (size_t pi = 0; pi < sizeof(phases) / sizeof(phases[0]); pi++) {
+                                uint32_t taps = tapsList[ti], ph = phases[pi], fv = f0Vals[fi];
+                                KPM2Filter32 f32 = {
+                                    fv, taps, ph,
+                                    fv, taps, ph,
+                                    (uint64_t)(uintptr_t)coeffBuf
+                                };
+                                kern_return_t tr0 = io->callMethod(m2C5, 4, sc4Zero, 3, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
+                                kern_return_t tr1 = io->callMethod(m2C5, 4, sc4One, 3, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
+                                if (taps == 9 && ph == 32 && fv == 1) s4Kr = tr0;
+                                if (tr0 != (kern_return_t)0xe00002c2 || tr1 != (kern_return_t)0xe00002c2) {
+                                    [s4Res addObject:[NSString stringWithFormat:@"f0=0x%x,t=%u,p=%u=(0x%x,0x%x)", fv, taps, ph, tr0, tr1]];
+                                }
                             }
                         }
                     }
