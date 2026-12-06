@@ -244,21 +244,22 @@
                 uint8_t inSt64[64] = {0};
                 memcpy(inSt64, &realSid, sizeof(realSid));
                 struct { uint32_t sc; size_t st; } outShapes[] = {
-                    { 0, 0 }, { 1, 0 }, { 2, 0 }, { 0, 4 }, { 0, 8 }, { 0, 16 }, { 0, 64 }, { 0, 256 }
+                    { 0, 0 }, { 1, 0 }, { 2, 0 }, { 0, 4 }, { 0, 8 }, { 0, 16 }, { 0, 64 }, { 0, 256 },
+                    { 0, 512 }, { 0, 1024 }, { 0, 3544 }, { 0, 3552 }, { 0, 4096 }
                 };
+                uint8_t bigStBuf[4096] = {0};
                 for (uint32_t sel = 0; sel <= 47; sel++) {
                     if (sel == 1) continue; // skip release_surface selector on active handle
                     lastSrSel = (int32_t)sel;
                     uint64_t in1 = (uint64_t)realSid;
                     uint64_t in2[2] = { (uint64_t)realSid, 0 };
                     uint64_t outBuf[4] = {0};
-                    uint8_t stBuf[256] = {0};
                     for (size_t oi = 0; oi < sizeof(outShapes) / sizeof(outShapes[0]); oi++) {
                         uint32_t outCnt = outShapes[oi].sc;
                         size_t stCnt = outShapes[oi].st;
                         kern_return_t r1 = io->callMethod(srConn, sel, &in1, 1, NULL, 0,
                                                           outCnt ? outBuf : NULL, outCnt ? &outCnt : NULL,
-                                                          stCnt ? stBuf : NULL, stCnt ? &stCnt : NULL);
+                                                          stCnt ? bigStBuf : NULL, stCnt ? &stCnt : NULL);
                         if (r1 != (kern_return_t)0xe00002c2 && r1 != (kern_return_t)0xe00002c7) {
                             [s1Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r1, outCnt, stCnt]];
                             break;
@@ -269,7 +270,7 @@
                         size_t stCnt = outShapes[oi].st;
                         kern_return_t r2 = io->callMethod(srConn, sel, in2, 2, NULL, 0,
                                                           outCnt ? outBuf : NULL, outCnt ? &outCnt : NULL,
-                                                          stCnt ? stBuf : NULL, stCnt ? &stCnt : NULL);
+                                                          stCnt ? bigStBuf : NULL, stCnt ? &stCnt : NULL);
                         if (r2 != (kern_return_t)0xe00002c2 && r2 != (kern_return_t)0xe00002c7) {
                             [s2Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r2, outCnt, stCnt]];
                             break;
@@ -280,7 +281,7 @@
                         size_t stCnt = outShapes[oi].st;
                         kern_return_t rs = io->callMethod(srConn, sel, NULL, 0, inSt64, sizeof(inSt64),
                                                           outCnt ? outBuf : NULL, outCnt ? &outCnt : NULL,
-                                                          stCnt ? stBuf : NULL, stCnt ? &stCnt : NULL);
+                                                          stCnt ? bigStBuf : NULL, stCnt ? &stCnt : NULL);
                         if (rs != (kern_return_t)0xe00002c2 && rs != (kern_return_t)0xe00002c7) {
                             [stHits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, rs, outCnt, stCnt]];
                             break;
@@ -290,7 +291,6 @@
                 dispatch_semaphore_signal(srSem);
             });
             BOOL srTimedOut = (dispatch_semaphore_wait(srSem, dispatch_time(DISPATCH_TIME_NOW, 2500 * NSEC_PER_MSEC)) != 0);
-            if (probeSurf) CFRelease(probeSurf);
             [report appendFormat:@"  IOSurfaceRoot(sid=%u%s) 1-sc=[%@] 2-sc=[%@] st64=[%@]\n",
              realSid, srTimedOut ? " TIMEOUT" : "",
              [s1Hits componentsJoinedByString:@","],
@@ -299,8 +299,28 @@
             if (srTimedOut) {
                 [report appendFormat:@"  IOSurfaceRoot sweep timed out at sel=%d\n", (int)lastSrSel];
             } else {
+                // Connected check: test sel[19] (st64), sel[36] (outSc=2), and a second connection's sel[32] VA
+                uint8_t st19[64] = {0};
+                memcpy(st19, &realSid, sizeof(realSid));
+                kern_return_t k19 = io->callMethod(srConn, 19, NULL, 0, st19, sizeof(st19), NULL, NULL, NULL, NULL);
+                uint64_t in36 = (uint64_t)realSid;
+                uint64_t out36[2] = {0, 0};
+                uint32_t cnt36 = 2;
+                kern_return_t k36 = io->callMethod(srConn, 36, &in36, 1, NULL, 0, out36, &cnt36, NULL, NULL);
+
+                kp_io_connect_t srConn2 = 0;
+                uint64_t vConn2 = 0;
+                kern_return_t k32b = KERN_FAILURE;
+                if (io->serviceOpen(srSvc, mach_task_self(), 0, &srConn2) == KERN_SUCCESS && srConn2) {
+                    uint32_t c32 = 1;
+                    k32b = io->callMethod(srConn2, 32, NULL, 0, NULL, 0, &vConn2, &c32, NULL, NULL);
+                    io->serviceClose(srConn2);
+                }
+                [report appendFormat:@"  IOSurfaceRoot connected: sel19(sid=%u)=0x%x sel36=0x%x[0x%llx,0x%llx] conn2_sel32=0x%llx(0x%x)\n",
+                 realSid, k19, k36, out36[0], out36[1], vConn2, k32b];
                 io->serviceClose(srConn);
             }
+            if (probeSurf) CFRelease(probeSurf);
         }
         if (srSvc) io->objectRelease(srSvc);
 

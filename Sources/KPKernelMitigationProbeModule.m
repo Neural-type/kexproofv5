@@ -518,6 +518,49 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          cpMapKr, cpPre, cpPost, cpSurfPost,
          (cpMapKr != KERN_SUCCESS) ? "NOT_MAPPED" : ((cpSurfPost == 0x42) ? "COW_ISOLATED" : "SHARED_MUTATION")];
 
+        // Connected lifecycle chain: IOSurface + srRemap (SHARE) + shAddr (VM_SHARE) + REUSABLE + mlock/ZWP + Purgeable
+        if (srRemap && shAddr) {
+            IOSurfaceLock(surf, 0, &lockSeed);
+            ((volatile uint8_t *)sBase)[8] = 0xA1;
+            IOSurfaceUnlock(surf, 0, &lockSeed);
+            uint8_t chPreSr = ((volatile uint8_t *)srRemap)[8];
+            uint8_t chPreSh = ((volatile uint8_t *)shAddr)[8];
+
+            kern_return_t chRe = vm_behavior_set(mach_task_self(), srRemap, 16384, VM_BEHAVIOR_REUSABLE);
+            vm_region_extended_info_data_t riRe = {0};
+            vm_address_t ra = srRemap; vm_size_t rs = 0; mach_msg_type_number_t rc = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t ro = MACH_PORT_NULL;
+            vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&riRe, &rc, &ro);
+            if (ro != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro);
+            uint8_t chMidSr = ((volatile uint8_t *)srRemap)[8];
+
+            kern_return_t chCan = vm_behavior_set(mach_task_self(), srRemap, 16384, VM_BEHAVIOR_CAN_REUSE);
+            int chMl = mlock((void *)srRemap, 16384);
+            kern_return_t chZwp = vm_behavior_set(mach_task_self(), srRemap, 16384, VM_BEHAVIOR_ZERO_WIRED_PAGES);
+            if (chMl == 0) munlock((void *)srRemap, 16384);
+            vm_deallocate(mach_task_self(), srRemap, 16384);
+            srRemap = 0;
+
+            uint8_t chPostZwpSh = ((volatile uint8_t *)shAddr)[8];
+            IOSurfaceLock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+            uint8_t chPostZwpSurf = ((volatile uint8_t *)sBase)[8];
+            IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+
+            uint32_t chEmpOld = 0, chNvOld = 0;
+            kern_return_t chPurgeEmp = IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableEmpty, &chEmpOld);
+            vm_region_extended_info_data_t riEmp = {0};
+            ra = shAddr; rs = 0; rc = VM_REGION_EXTENDED_INFO_COUNT; ro = MACH_PORT_NULL;
+            vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&riEmp, &rc, &ro);
+            if (ro != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro);
+            uint8_t chEmpSh = ((volatile uint8_t *)shAddr)[8];
+            kern_return_t chPurgeNv = IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableNonVolatile, &chNvOld);
+            uint8_t chNvSh = ((volatile uint8_t *)shAddr)[8];
+
+            [report appendFormat:@"  aliasChain: pre=(sr:0x%02x,sh:0x%02x) re=(0x%x,res=%u,sr:0x%02x) can=0x%x ml=%d zwp=0x%x(sh:0x%02x,surf:0x%02x) purgeEmp=(0x%x,res=%u,sh:0x%02x) nv=(0x%x,sh:0x%02x)\n",
+             chPreSr, chPreSh, chRe, (unsigned)riRe.pages_resident, chMidSr,
+             chCan, chMl, chZwp, chPostZwpSh, chPostZwpSurf,
+             chPurgeEmp, (unsigned)riEmp.pages_resident, chEmpSh, chPurgeNv, chNvSh];
+        }
+
         if (shRemapCow) vm_deallocate(mach_task_self(), shRemapCow, 16384);
         if (cpRwTrue) vm_deallocate(mach_task_self(), cpRwTrue, 16384);
         if (cpRwFalse) vm_deallocate(mach_task_self(), cpRwFalse, 16384);

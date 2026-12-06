@@ -397,11 +397,16 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                         NSURL *stParent = stURL ? [stURL URLByDeletingLastPathComponent] : nil;
                         int lsParent = stParent ? lstat(stParent.fileSystemRepresentation, &stDir) : -1;
                         int accParent = stParent ? access(stParent.fileSystemRepresentation, R_OK | W_OK) : -1;
-                        [report appendFormat:@"  GS stagingURL=%@ err=%@ lstat=%d parentLstat=%d(mode=0%o,uid=%u) rw=%d\n",
+                        [report appendFormat:@"  GS stagingURL=%@ err=%@ lstat=%d(mode=0%o) parentLstat=%d(mode=0%o,uid=%u) rw=%d\n",
                          stURL ? stURL.path : @"nil", stErr ? stErr.localizedDescription : @"none",
-                         lsStage, lsParent, (unsigned)stDir.st_mode, (unsigned)stDir.st_uid, accParent];
+                         lsStage, (unsigned)stStage.st_mode, lsParent, (unsigned)stDir.st_mode, (unsigned)stDir.st_uid, accParent];
                         if (stURL) {
-                            [@"addition_v1" writeToURL:stURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                            if (S_ISDIR(stStage.st_mode)) {
+                                NSURL *innerItem = [stURL URLByAppendingPathComponent:@"kp_item.txt"];
+                                [@"addition_v10_dir_item" writeToURL:innerItem atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                            } else {
+                                [@"addition_v1" writeToURL:stURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                            }
                             SEL createAddSel = NSSelectorFromString(@"createAdditionStagedAtURL:creationInfo:completionHandler:");
                             if ([allocStore respondsToSelector:createAddSel]) {
                                 __block NSString *addDesc = @"TIMEOUT";
@@ -446,7 +451,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                         NSData *d = (NSData *)sbExt;
                                         NSMutableString *asc = [NSMutableString string];
                                         const uint8_t *b = (const uint8_t *)d.bytes;
-                                        for (NSUInteger bi = 0; bi < d.length && bi < 48; bi++) {
+                                        for (NSUInteger bi = 0; bi < d.length; bi++) {
                                             uint8_t c = b[bi];
                                             [asc appendFormat:@"%c", (c >= 0x20 && c < 0x7f) ? c : '.'];
                                         }
@@ -532,12 +537,19 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 }
 
                                 // Check how revisiond handles a staged symlink pointing to an app-owned file in tmp
+                                // Test both replacing staging node (rmdir+symlink) and placing symlink inside staging dir
                                 NSError *stErr3 = nil;
                                 NSURL *stURL3 = stFn(allocStore, stageSel, &stErr3);
                                 NSString *symTarget = [NSTemporaryDirectory() stringByAppendingPathComponent:@"kp5_sym_target.txt"];
-                                [@"kp5_sym_marker_data" writeToFile:symTarget atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                [@"kp5_sym_marker_data_v10" writeToFile:symTarget atomically:YES encoding:NSUTF8StringEncoding error:nil];
                                 if (stURL3) {
-                                    unlink(stURL3.fileSystemRepresentation);
+                                    struct stat st3 = {0};
+                                    int ls3 = lstat(stURL3.fileSystemRepresentation, &st3);
+                                    if (ls3 == 0 && S_ISDIR(st3.st_mode)) {
+                                        rmdir(stURL3.fileSystemRepresentation);
+                                    } else if (ls3 == 0) {
+                                        unlink(stURL3.fileSystemRepresentation);
+                                    }
                                     int mkSym = symlink(symTarget.fileSystemRepresentation, stURL3.fileSystemRepresentation);
                                     __block NSString *symDesc = @"TIMEOUT";
                                     if (mkSym == 0) {
@@ -552,9 +564,11 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                 NSURL *u = [addObj respondsToSelector:uSel] ? ((NSURL *(*)(id, SEL))[addObj methodForSelector:uSel])(addObj, uSel) : nil;
                                                 struct stat ust = {0};
                                                 int uls = u ? lstat(u.fileSystemRepresentation, &ust) : -1;
-                                                NSArray *ch = u ? [[NSFileManager defaultManager] contentsOfDirectoryAtPath:u.path error:nil] : nil;
-                                                symDesc = [NSString stringWithFormat:@"OK(mode=0%o,uls=%d,ch=%@)",
-                                                           (unsigned)ust.st_mode, uls, ch ? [ch componentsJoinedByString:@","] : @"-"];
+                                                NSNumber *asz = nil;
+                                                @try { asz = [addObj valueForKey:@"size"]; } @catch (NSException *e) { (void)e; }
+                                                NSArray *ch = (u && S_ISDIR(ust.st_mode)) ? [[NSFileManager defaultManager] contentsOfDirectoryAtPath:u.path error:nil] : nil;
+                                                symDesc = [NSString stringWithFormat:@"OK(mode=0%o,sz=%@,uls=%d,ch=%@)",
+                                                           (unsigned)ust.st_mode, asz ?: @"?", uls, ch ? [ch componentsJoinedByString:@","] : @"-"];
                                             } else {
                                                 symDesc = [NSString stringWithFormat:@"ERR(%@)", cErr ? cErr.localizedDescription : @"nil"];
                                             }
@@ -566,6 +580,60 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     }
                                     unlink(stURL3.fileSystemRepresentation);
                                     [report appendFormat:@"  GS stagedSymlinkProbe=%@\n", symDesc];
+                                }
+
+                                // Test staging with a regular file (rmdir+file) and dir+inner-symlink
+                                NSError *stErr4 = nil;
+                                NSURL *stURL4 = stFn(allocStore, stageSel, &stErr4);
+                                if (stURL4) {
+                                    struct stat st4 = {0};
+                                    if (lstat(stURL4.fileSystemRepresentation, &st4) == 0 && S_ISDIR(st4.st_mode)) {
+                                        NSURL *innerSym = [stURL4 URLByAppendingPathComponent:@"inner_sym.txt"];
+                                        int mkInner = symlink(symTarget.fileSystemRepresentation, innerSym.fileSystemRepresentation);
+                                        __block NSString *inSymDesc = @"TIMEOUT";
+                                        if (mkInner == 0) {
+                                            dispatch_semaphore_t isSem = dispatch_semaphore_create(0);
+                                            NSDictionary *isInfo = @{
+                                                @"kGSAdditionName": @"kp_sym_dir",
+                                                @"kGSAdditionNameSpace": @"com.apple.documentversions"
+                                            };
+                                            cFn(allocStore, createAddSel, stURL4, isInfo, ^(id addObj, NSError *cErr) {
+                                                if (addObj) {
+                                                    SEL uSel = NSSelectorFromString(@"url");
+                                                    NSURL *u = [addObj respondsToSelector:uSel] ? ((NSURL *(*)(id, SEL))[addObj methodForSelector:uSel])(addObj, uSel) : nil;
+                                                    NSURL *dstSym = [u URLByAppendingPathComponent:@"inner_sym.txt"];
+                                                    struct stat dstSt = {0};
+                                                    int dls = dstSym ? lstat(dstSym.fileSystemRepresentation, &dstSt) : -1;
+                                                    inSymDesc = [NSString stringWithFormat:@"OK(inner_ls=%d,mode=0%o,sz=%lld)",
+                                                                 dls, (unsigned)dstSt.st_mode, (long long)dstSt.st_size];
+                                                } else {
+                                                    inSymDesc = [NSString stringWithFormat:@"ERR(%@)", cErr ? cErr.localizedDescription : @"nil"];
+                                                }
+                                                dispatch_semaphore_signal(isSem);
+                                            });
+                                            dispatch_semaphore_wait(isSem, dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC));
+                                        } else {
+                                            inSymDesc = [NSString stringWithFormat:@"SYMLINK_ERR(%d)", errno];
+                                        }
+                                        [report appendFormat:@"  GS dirInnerSymlinkProbe=%@\n", inSymDesc];
+                                    }
+                                    [[NSFileManager defaultManager] removeItemAtURL:stURL4 error:nil];
+                                }
+
+                                // Test prepareAdditionCreationWithItemAtURL:byMoving:creationInfo:error: on regular file
+                                SEL prepSel = NSSelectorFromString(@"prepareAdditionCreationWithItemAtURL:byMoving:creationInfo:error:");
+                                if ([allocStore respondsToSelector:prepSel]) {
+                                    NSError *prepErr = nil;
+                                    NSURL *(*prepFn)(id, SEL, NSURL *, BOOL, NSDictionary *, NSError **) =
+                                        (NSURL *(*)(id, SEL, NSURL *, BOOL, NSDictionary *, NSError **))[allocStore methodForSelector:prepSel];
+                                    NSDictionary *pInfo = @{
+                                        @"kGSAdditionName": @"kp_prep1",
+                                        @"kGSAdditionNameSpace": @"com.apple.documentversions"
+                                    };
+                                    NSURL *prepURL = prepFn(allocStore, prepSel, [NSURL fileURLWithPath:symTarget], NO, pInfo, &prepErr);
+                                    [report appendFormat:@"  GS prepareAddition(copy)=%@ err=%@\n",
+                                     prepURL ? prepURL.path : @"nil", prepErr ? prepErr.localizedDescription : @"none"];
+                                    if (prepURL) [[NSFileManager defaultManager] removeItemAtURL:prepURL error:nil];
                                 }
                                 unlink(symTarget.fileSystemRepresentation);
                             }
@@ -753,8 +821,23 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         }
         free(maClasses);
     }
-    [report appendFormat:@"  sb=0 Frameworks: CoreMedia=%p(FigBS=%p) MediaToolbox=%p(FigBSF=%p) MobileAsset=%p(classes=%u:[%@])\n",
-     cmFw, figCreate, mtFw, figXpc, maFw, maCnt, [maSample componentsJoinedByString:@","]];
+    (void)figCreate;
+    (void)figXpc;
+    Class cmCls = NSClassFromString(@"FigFlatToNSDictionaryWrapper") ?: NSClassFromString(@"FigCaptureSourceFormat");
+    unsigned int cmCnt = 0;
+    const char **cmClasses = (cmFw && cmCls) ? objc_copyClassNamesForImage(class_getImageName(cmCls), &cmCnt) : NULL;
+    NSMutableArray<NSString *> *cmHits = [NSMutableArray array];
+    if (cmClasses) {
+        for (unsigned int i = 0; i < cmCnt; i++) {
+            const char *cn = cmClasses[i];
+            if (strstr(cn, "ByteStream") || strstr(cn, "XPC") || strstr(cn, "Remote")) {
+                if (cmHits.count < 10) [cmHits addObject:[NSString stringWithUTF8String:cn]];
+            }
+        }
+        free(cmClasses);
+    }
+    [report appendFormat:@"  sb=0 Frameworks: CoreMedia=%p(cls=%u hits=[%@]) MediaToolbox=%p MobileAsset=%p(classes=%u:[%@])\n",
+     cmFw, cmCnt, [cmHits componentsJoinedByString:@","], mtFw, maFw, maCnt, [maSample componentsJoinedByString:@","]];
 
     // Inspect MAAssetQuery methods & run a benign query against com.apple.mobileassetd
     Class maQueryCls = NSClassFromString(@"MAAssetQuery");
@@ -786,14 +869,18 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                     NSString *aid = nil;
                     NSURL *aloc = nil;
                     NSDictionary *attrs = nil;
+                    NSNumber *stVal = nil;
                     if (firstAsset) {
                         @try { aid = [firstAsset valueForKey:@"assetId"]; } @catch (NSException *e) { (void)e; }
                         @try { aloc = [firstAsset valueForKey:@"localURL"]; } @catch (NSException *e) { (void)e; }
                         @try { attrs = [firstAsset valueForKey:@"attributes"]; } @catch (NSException *e) { (void)e; }
+                        @try { stVal = [firstAsset valueForKey:@"state"]; } @catch (NSException *e) { (void)e; }
                     }
-                    maRes = [NSString stringWithFormat:@"res=%ld count=%lu firstId=%@ url=%@ attrKeys=%lu",
+                    NSArray *kSample = attrs ? [[attrs allKeys] subarrayWithRange:NSMakeRange(0, MIN(attrs.count, (NSUInteger)8))] : @[];
+                    maRes = [NSString stringWithFormat:@"res=%ld count=%lu firstId=%@ state=%@ url=%@ keys=[%@]",
                              (long)result, (unsigned long)results.count,
-                             aid ?: @"nil", aloc ? aloc.path : @"nil", (unsigned long)attrs.count];
+                             aid ?: @"nil", stVal ?: @"?", aloc ? aloc.path : @"nil",
+                             [kSample componentsJoinedByString:@","]];
                     dispatch_semaphore_signal(maSem);
                 });
                 dispatch_semaphore_wait(maSem, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
@@ -873,6 +960,18 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                     }
                     [report appendFormat:@"  NSXPC GSProtocol checkItemValid(tmp): %@ (types=%s)\n", chkRes, md.types ?: "?"];
                 }
+                const char *gsSels[] = {
+                    "permanentStorageIDForHandle:reply:",
+                    "permanentStoragePrefixForHandle:reply:",
+                    "getFileIdForDocumentId:onDevice:reply:"
+                };
+                NSMutableArray<NSString *> *sigList = [NSMutableArray array];
+                for (size_t gi = 0; gi < sizeof(gsSels) / sizeof(gsSels[0]); gi++) {
+                    SEL gs = NSSelectorFromString([NSString stringWithUTF8String:gsSels[gi]]);
+                    struct objc_method_description md2 = protocol_getMethodDescription(gsProto, gs, YES, YES);
+                    [sigList addObject:[NSString stringWithFormat:@"%s(%s)", gsSels[gi], md2.types ?: "?"]];
+                }
+                [report appendFormat:@"  NSXPC GSProtocol sigs: [%@]\n", [sigList componentsJoinedByString:@"; "]];
             }
             dispatch_semaphore_wait(nxSem, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC));
             [nx invalidate];

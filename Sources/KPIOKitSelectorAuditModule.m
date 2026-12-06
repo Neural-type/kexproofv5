@@ -2,6 +2,7 @@
 #import "KPLog.h"
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
+#import <IOSurface/IOSurfaceRef.h>
 
 @interface KPIOKitSelectorAuditModule ()
 @property (nonatomic, copy) NSString *identifier;
@@ -119,7 +120,7 @@
                 NSUInteger qn = outStructCnt / 8;
                 NSMutableArray<NSString *> *nz = [NSMutableArray array];
                 for (NSUInteger qi = 0; qi < qn; qi++) {
-                    if (qw[qi] != 0 && nz.count < 8) {
+                    if (qw[qi] != 0 && nz.count < 16) {
                         [nz addObject:[NSString stringWithFormat:@"@%lu=0x%llx", (unsigned long)(qi * 8), qw[qi]]];
                     }
                 }
@@ -384,6 +385,113 @@
                                                      timeoutMs:3500
                                                            api:io]];
     }
+
+    [report appendString:@"\n--- Connected IOSurface -> IOKit Selector Correlation ---\n"];
+    NSDictionary *sProps = @{
+        (__bridge NSString *)kIOSurfaceWidth: @64,
+        (__bridge NSString *)kIOSurfaceHeight: @64,
+        (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+    };
+    IOSurfaceRef liveSurf = IOSurfaceCreate((__bridge CFDictionaryRef)sProps);
+    uint32_t liveSid = liveSurf ? IOSurfaceGetID(liveSurf) : 0;
+
+    // 1) IOGPU t=1 connected probe (sel[28], sel[41], post-call mapMemory, sid sweep)
+    CFMutableDictionaryRef gpuMatch = io->matching("IOGPU");
+    kp_io_service_t gpuSvc = gpuMatch ? io->getMatchingService(0, gpuMatch) : 0;
+    kp_io_connect_t gpuConn = 0;
+    if (gpuSvc && io->serviceOpen(gpuSvc, mach_task_self(), 1, &gpuConn) == KERN_SUCCESS && gpuConn) {
+        uint64_t g28a[2] = {0}, g28b[2] = {0};
+        uint32_t c28 = 2;
+        kern_return_t k28a = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, g28a, &c28, NULL, NULL);
+        c28 = 2;
+        kern_return_t k28b = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, g28b, &c28, NULL, NULL);
+
+        uint64_t in0 = 0, inSid = (uint64_t)liveSid;
+        kern_return_t k41_0 = io->callMethod(gpuConn, 41, &in0, 1, NULL, 0, NULL, NULL, NULL, NULL);
+        kern_return_t k41_s = liveSid ? io->callMethod(gpuConn, 41, &inSid, 1, NULL, 0, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c2;
+
+        NSMutableArray<NSString *> *gpuMaps = [NSMutableArray array];
+        if (io->mapMemory) {
+            for (uint32_t mt = 0; mt <= 4; mt++) {
+                mach_vm_address_t ma = 0;
+                mach_vm_size_t ms = 0;
+                kern_return_t mkr = io->mapMemory(gpuConn, mt, mach_task_self(), &ma, &ms, 1);
+                if (mkr == KERN_SUCCESS && ma) {
+                    [gpuMaps addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mt, (unsigned long long)ma, (unsigned long long)ms]];
+                    if (io->unmapMemory) io->unmapMemory(gpuConn, mt, mach_task_self(), ma);
+                }
+            }
+        }
+
+        NSMutableArray<NSString *> *sidHits = [NSMutableArray array];
+        if (liveSid) {
+            struct { uint32_t sc; size_t st; } os[] = { {0,0}, {1,0}, {2,0}, {0,16}, {0,64} };
+            for (uint32_t sel = 0; sel <= 55; sel++) {
+                for (size_t oi = 0; oi < sizeof(os) / sizeof(os[0]); oi++) {
+                    uint64_t ob[4] = {0};
+                    uint8_t sb[64] = {0};
+                    uint32_t oc = os[oi].sc;
+                    size_t stc = os[oi].st;
+                    kern_return_t r = io->callMethod(gpuConn, sel, &inSid, 1, NULL, 0,
+                                                     oc ? ob : NULL, oc ? &oc : NULL,
+                                                     stc ? sb : NULL, stc ? &stc : NULL);
+                    if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                        [sidHits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r, oc, stc]];
+                        break;
+                    }
+                }
+            }
+        }
+        [report appendFormat:@"  IOGPU t=1(sid=%u): sel28a=0x%x[0x%llx,0x%llx] sel28b=0x%x[0x%llx,0x%llx] sel41=(0:0x%x,sid:0x%x) postMap=[%@] sidHits=[%@]\n",
+         liveSid, k28a, g28a[0], g28a[1], k28b, g28b[0], g28b[1], k41_0, k41_s,
+         gpuMaps.count ? [gpuMaps componentsJoinedByString:@","] : @"none",
+         [sidHits componentsJoinedByString:@","]];
+        io->serviceClose(gpuConn);
+    }
+    if (gpuSvc) io->objectRelease(gpuSvc);
+
+    // 2) IOMobileFramebuffer t=0 connected scalar outputs (12,13,19,22,31,33,49,51)
+    CFMutableDictionaryRef fbMatch = io->matching("IOMobileFramebuffer");
+    kp_io_service_t fbSvc = fbMatch ? io->getMatchingService(0, fbMatch) : 0;
+    kp_io_connect_t fbConn = 0;
+    if (fbSvc && io->serviceOpen(fbSvc, mach_task_self(), 0, &fbConn) == KERN_SUCCESS && fbConn) {
+        uint32_t fbSels[] = { 12, 13, 19, 22, 31, 33, 49, 51 };
+        NSMutableArray<NSString *> *fbRes = [NSMutableArray array];
+        for (size_t fi = 0; fi < sizeof(fbSels) / sizeof(fbSels[0]); fi++) {
+            uint32_t s = fbSels[fi];
+            uint64_t inVal = 0;
+            uint64_t outS = 0;
+            uint32_t outC = (s == 49) ? 1 : 0;
+            kern_return_t kr0 = io->callMethod(fbConn, s, &inVal, 1, NULL, 0,
+                                               outC ? &outS : NULL, outC ? &outC : NULL, NULL, NULL);
+            if (s == 49) {
+                [fbRes addObject:[NSString stringWithFormat:@"%u(0->0x%x:0x%llx)", s, kr0, outS]];
+            } else {
+                [fbRes addObject:[NSString stringWithFormat:@"%u(0->0x%x)", s, kr0]];
+            }
+        }
+        [report appendFormat:@"  IOFB t=0 hits: [%@]\n", [fbRes componentsJoinedByString:@", "]];
+        io->serviceClose(fbConn);
+    }
+    if (fbSvc) io->objectRelease(fbSvc);
+
+    // 3) AppleM2ScalerCSCDriver t=0 sel[5] scalar result with 64B struct
+    CFMutableDictionaryRef m2Match = io->matching("AppleM2ScalerCSCDriver");
+    kp_io_service_t m2Svc = m2Match ? io->getMatchingService(0, m2Match) : 0;
+    kp_io_connect_t m2Conn = 0;
+    if (m2Svc && io->serviceOpen(m2Svc, mach_task_self(), 0, &m2Conn) == KERN_SUCCESS && m2Conn) {
+        uint8_t in64[64] = {0};
+        if (liveSid) memcpy(in64, &liveSid, sizeof(liveSid));
+        uint64_t m2Out = 0;
+        uint32_t m2Cnt = 1;
+        kern_return_t m2kr = io->callMethod(m2Conn, 5, NULL, 0, in64, sizeof(in64), &m2Out, &m2Cnt, NULL, NULL);
+        [report appendFormat:@"  M2Scaler t=0 sel[5](st64): kr=0x%x out=0x%llx\n", m2kr, m2Out];
+        io->serviceClose(m2Conn);
+    }
+    if (m2Svc) io->objectRelease(m2Svc);
+
+    if (liveSurf) CFRelease(liveSurf);
 
     [report appendString:@"\nVERDICT: IOKIT_SELECTORS_MAPPED\n"];
     return report;
