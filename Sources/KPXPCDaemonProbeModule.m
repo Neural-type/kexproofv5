@@ -766,7 +766,22 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     NSString *fp = [NSTemporaryDirectory() stringByAppendingPathComponent:fn];
                                                     struct stat fst = {0};
                                                     int fls = lstat(fp.fileSystemRepresentation, &fst);
-                                                    [gsTmpLeft addObject:[NSString stringWithFormat:@"%@(ls=%d,m=0%o,sz=%lld)", fn, fls, (unsigned)fst.st_mode, (long long)fst.st_size]];
+                                                    NSString *subDesc = @"";
+                                                    if (fls == 0 && S_ISDIR(fst.st_mode)) {
+                                                        NSArray *subItems = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:fp error:nil];
+                                                        NSMutableArray<NSString *> *subParts = [NSMutableArray array];
+                                                        for (NSString *sn in subItems) {
+                                                            NSString *sp = [fp stringByAppendingPathComponent:sn];
+                                                            struct stat sst = {0};
+                                                            int sls = lstat(sp.fileSystemRepresentation, &sst);
+                                                            char srl[128] = {0};
+                                                            ssize_t srlLen = S_ISLNK(sst.st_mode) ? readlink(sp.fileSystemRepresentation, srl, sizeof(srl) - 1) : -1;
+                                                            if (srlLen >= 0) srl[srlLen] = '\0';
+                                                            [subParts addObject:[NSString stringWithFormat:@"%@(%d,0%o%s%s)", sn, sls, (unsigned)sst.st_mode, srlLen >= 0 ? "->" : "", srlLen >= 0 ? srl : ""]];
+                                                        }
+                                                        subDesc = [NSString stringWithFormat:@",sub=[%@]", [subParts componentsJoinedByString:@","]];
+                                                    }
+                                                    [gsTmpLeft addObject:[NSString stringWithFormat:@"%@(ls=%d,m=0%o,sz=%lld%@)", fn, fls, (unsigned)fst.st_mode, (long long)fst.st_size, subDesc]];
                                                 }
                                             }
                                             struct stat p2St = {0};
@@ -786,21 +801,46 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                              pres2URL ? pres2URL.path : @"nil", p2Ls, (unsigned)p2St.st_mode, p2Ch ? [p2Ch componentsJoinedByString:@","] : @"-",
                                              [gsTmpLeft componentsJoinedByString:@","]];
 
-                                            if (regFileAdd) {
-                                                NSURL *probeFile2 = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"kp5_gs_probe2.txt"]];
-                                                [@"gs_probe2" writeToURL:probeFile2 atomically:YES encoding:NSUTF8StringEncoding error:nil];
-                                                id alloc2 = pfn(mgr, permSel, probeFile2, YES, nil);
-                                                NSError *r3Err = nil;
-                                                id pres3 = nil;
-                                                BOOL r3Ok = alloc2 ? r2Fn(alloc2, repSel2, regFileAdd, @{@"kGSAdditionName": @"kp_prev_reg", @"kGSAdditionNameSpace": @"com.apple.documentversions"}, &pres3, &r3Err) : NO;
-                                                struct stat d2St = {0};
-                                                int d2Ls = lstat(probeFile2.fileSystemRepresentation, &d2St);
-                                                NSString *d2Body = (d2Ls == 0) ? [NSString stringWithContentsOfURL:probeFile2 encoding:NSUTF8StringEncoding error:nil] : nil;
-                                                [report appendFormat:@"  GS replaceWithRegFile=%@ err=%@ doc2Ls=%d(m=0%o,sz=%lld,body=%@)\n",
-                                                 r3Ok ? @"YES" : @"NO", r3Err ? r3Err.localizedDescription : @"none",
-                                                 d2Ls, (unsigned)d2St.st_mode, (long long)d2St.st_size, d2Body ?: @"-"];
+                                            NSURL *probeFile2 = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"kp5_gs_probe2.txt"]];
+                                            [@"gs_probe2" writeToURL:probeFile2 atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                            id alloc2 = pfn(mgr, permSel, probeFile2, YES, nil);
+                                            if (alloc2) {
+                                                NSError *stErr2b = nil;
+                                                NSURL *stURL2b = stFn(alloc2, stageSel, &stErr2b);
+                                                __block id regFileAdd2 = nil;
+                                                if (stURL2b) {
+                                                    struct stat st2b = {0};
+                                                    if (lstat(stURL2b.fileSystemRepresentation, &st2b) == 0 && S_ISDIR(st2b.st_mode)) {
+                                                        rmdir(stURL2b.fileSystemRepresentation);
+                                                    }
+                                                    [@"kp_reg_file_v16" writeToURL:stURL2b atomically:NO encoding:NSUTF8StringEncoding error:nil];
+                                                    dispatch_semaphore_t rf2Sem = dispatch_semaphore_create(0);
+                                                    NSDictionary *rf2Info = @{
+                                                        @"kGSAdditionName": @"kp_regfile2",
+                                                        @"kGSAdditionNameSpace": @"com.apple.documentversions"
+                                                    };
+                                                    cFn(alloc2, createAddSel, stURL2b, rf2Info, ^(id addObj, NSError *cErr) {
+                                                        (void)cErr;
+                                                        regFileAdd2 = addObj;
+                                                        dispatch_semaphore_signal(rf2Sem);
+                                                    });
+                                                    dispatch_semaphore_wait(rf2Sem, dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC));
+                                                    [[NSFileManager defaultManager] removeItemAtURL:stURL2b error:nil];
+                                                }
+                                                if (regFileAdd2) {
+                                                    NSError *r3Err = nil;
+                                                    id pres3 = nil;
+                                                    BOOL r3Ok = r2Fn(alloc2, repSel2, regFileAdd2, @{@"kGSAdditionName": @"kp_prev_reg", @"kGSAdditionNameSpace": @"com.apple.documentversions"}, &pres3, &r3Err);
+                                                    struct stat d2St = {0};
+                                                    int d2Ls = lstat(probeFile2.fileSystemRepresentation, &d2St);
+                                                    NSString *d2Body = (d2Ls == 0) ? [NSString stringWithContentsOfURL:probeFile2 encoding:NSUTF8StringEncoding error:nil] : nil;
+                                                    [report appendFormat:@"  GS replaceWithRegFile=%@ err=%@ doc2Ls=%d(m=0%o,sz=%lld,body=%@)\n",
+                                                     r3Ok ? @"YES" : @"NO", r3Err ? r3Err.localizedDescription : @"none",
+                                                     d2Ls, (unsigned)d2St.st_mode, (long long)d2St.st_size, d2Body ?: @"-"];
+                                                }
                                                 [[NSFileManager defaultManager] removeItemAtURL:probeFile2 error:nil];
                                             }
+                                            (void)regFileAdd;
                                         }
                                     }
                                     [[NSFileManager defaultManager] removeItemAtURL:stURL4 error:nil];
@@ -1256,20 +1296,43 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                 [report appendFormat:@"  NSXPC GSProtocol all(%lu): [%@]\n",
                  (unsigned long)allSigs.count, [allSigs componentsJoinedByString:@"; "]];
 
-                // Direct GSProtocol NSXPC RPCs on guaranteed Caches/tmp file handle + volume staging prefix
+                // Direct GSProtocol NSXPC RPCs on permanent-storage-backed file handle + volume staging prefix
                 [[NSFileManager defaultManager] createDirectoryAtPath:NSTemporaryDirectory() withIntermediateDirectories:YES attributes:nil error:nil];
                 NSString *cacheDir = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
                 [[NSFileManager defaultManager] createDirectoryAtPath:cacheDir withIntermediateDirectories:YES attributes:nil error:nil];
                 NSString *xpcProbePath = [cacheDir stringByAppendingPathComponent:@"kp5_gs_xpc_probe.txt"];
                 NSError *xpcWriteErr = nil;
                 BOOL xpcWrote = [@"gs_xpc_probe" writeToFile:xpcProbePath atomically:YES encoding:NSUTF8StringEncoding error:&xpcWriteErr];
+                NSURL *xpcURL = [NSURL fileURLWithPath:xpcProbePath];
+                uint64_t xpcDocId = 0;
+                id xpcStore = nil;
+                Class gsMgrCls2 = NSClassFromString(@"GSStorageManager");
+                SEL mgrSel2 = NSSelectorFromString(@"manager");
+                SEL permSel2 = NSSelectorFromString(@"permanentStorageForItemAtURL:allocateIfNone:error:");
+                if (gsMgrCls2 && [gsMgrCls2 respondsToSelector:mgrSel2]) {
+                    id mgr2 = ((id (*)(id, SEL))[gsMgrCls2 methodForSelector:mgrSel2])(gsMgrCls2, mgrSel2);
+                    if (mgr2 && [mgr2 respondsToSelector:permSel2]) {
+                        xpcStore = ((id (*)(id, SEL, NSURL *, BOOL, NSError **))[mgr2 methodForSelector:permSel2])(mgr2, permSel2, xpcURL, YES, nil);
+                        if (xpcStore) {
+                            NSString *sd = [xpcStore description];
+                            NSRange dr = [sd rangeOfString:@"docid:"];
+                            if (dr.location != NSNotFound) {
+                                xpcDocId = (uint64_t)strtoull(sd.UTF8String + dr.location + dr.length, NULL, 10);
+                            }
+                        }
+                    }
+                }
                 NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:xpcProbePath];
                 struct stat fhSt = {0};
                 int fhStatRc = fh ? fstat(fh.fileDescriptor, &fhSt) : -1;
-                [report appendFormat:@"  NSXPC GSProtocol fh=%d wrote=%d wErr=%@ dev=0x%x ino=%llu\n",
+                [report appendFormat:@"  NSXPC GSProtocol fh=%d wrote=%d wErr=%@ store=%d docid=%llu dev=0x%x ino=%llu\n",
                  fh != nil, (int)xpcWrote, xpcWriteErr ? xpcWriteErr.localizedDescription : @"none",
-                 (unsigned)fhSt.st_dev, (unsigned long long)fhSt.st_ino];
+                 xpcStore != nil, xpcDocId, (unsigned)fhSt.st_dev, (unsigned long long)fhSt.st_ino];
                 if (fh) {
+                    NSMutableSet *replyClasses = [NSMutableSet setWithObjects:[NSString class], [NSData class], [NSNumber class], [NSDictionary class], [NSArray class], [NSError class], [NSURL class], nil];
+                    Class docIdCls = NSClassFromString(@"GSDocumentIdentifier");
+                    if (docIdCls) [replyClasses addObject:docIdCls];
+
                     SEL supH = NSSelectorFromString(@"isPermanentStorageSupportedForHandle:reply:");
                     if (protocol_getMethodDescription(gsProto, supH, YES, YES).name != NULL) {
                         __block NSString *supRes = @"WAIT";
@@ -1284,6 +1347,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                     }
                     SEL idH = NSSelectorFromString(@"permanentStorageIDForHandle:reply:");
                     if (protocol_getMethodDescription(gsProto, idH, YES, YES).name != NULL) {
+                        [iface setClasses:replyClasses forSelector:idH argumentIndex:0 ofReply:YES];
                         __block NSString *idRes = @"WAIT";
                         dispatch_semaphore_t hSem = dispatch_semaphore_create(0);
                         void (^blk)(id, NSError *) = ^(id res, NSError *e) {
@@ -1296,6 +1360,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                     }
                     SEL pfxH = NSSelectorFromString(@"permanentStoragePrefixForHandle:reply:");
                     if (protocol_getMethodDescription(gsProto, pfxH, YES, YES).name != NULL) {
+                        [iface setClasses:replyClasses forSelector:pfxH argumentIndex:0 ofReply:YES];
                         __block NSString *pfxRes = @"WAIT";
                         dispatch_semaphore_t hSem = dispatch_semaphore_create(0);
                         void (^blk)(id, NSError *) = ^(id res, NSError *e) {
@@ -1314,12 +1379,14 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                             fidRes = [NSString stringWithFormat:@"fid=%llu err=%@", fileId, e ? e.localizedDescription : @"none"];
                             dispatch_semaphore_signal(hSem);
                         };
-                        ((void (*)(id, SEL, uint64_t, int32_t, void (^)(uint64_t, NSError *)))objc_msgSend)(proxy, fidSel, 193ULL, (int32_t)fhSt.st_dev, blk);
+                        ((void (*)(id, SEL, uint64_t, int32_t, void (^)(uint64_t, NSError *)))objc_msgSend)(proxy, fidSel, xpcDocId ?: 1ULL, (int32_t)fhSt.st_dev, blk);
                         dispatch_semaphore_wait(hSem, dispatch_time(DISPATCH_TIME_NOW, 1000 * NSEC_PER_MSEC));
-                        [report appendFormat:@"  NSXPC GSProtocol getFileId(doc=193,dev=0x%x): %@\n", (unsigned)fhSt.st_dev, fidRes];
+                        [report appendFormat:@"  NSXPC GSProtocol getFileId(doc=%llu,dev=0x%x): %@\n", xpcDocId ?: 1ULL, (unsigned)fhSt.st_dev, fidRes];
                     }
                     SEL stgPfxSel = NSSelectorFromString(@"stagingPrefixForDevice:volumeUUID:reply:");
-                    if (protocol_getMethodDescription(gsProto, stgPfxSel, NO, YES).name != NULL && fhStatRc == 0) {
+                    if ((protocol_getMethodDescription(gsProto, stgPfxSel, YES, YES).name != NULL ||
+                         protocol_getMethodDescription(gsProto, stgPfxSel, NO, YES).name != NULL) && fhStatRc == 0) {
+                        [iface setClasses:replyClasses forSelector:stgPfxSel argumentIndex:0 ofReply:YES];
                         __block NSString *spRes = @"WAIT";
                         dispatch_semaphore_t hSem = dispatch_semaphore_create(0);
                         void (^blk)(id, NSError *) = ^(id res, NSError *e) {

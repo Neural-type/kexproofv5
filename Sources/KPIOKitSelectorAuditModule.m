@@ -604,9 +604,20 @@
                     vmDesc = [NSString stringWithFormat:@"vm_region_err=0x%x", rKr];
                 }
                 uint64_t relH = s12Out[1];
+                uint64_t relLo = (s12Out[1] & 0xffffffffULL);
                 uint64_t relHi = (s12Out[1] >> 32);
+                uint64_t relPair[2] = { s12Out[1], 0 };
                 kern_return_t k41h = io->callMethod(gpuConn, 41, &relH, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                kern_return_t k41lo = io->callMethod(gpuConn, 41, &relLo, 1, NULL, 0, NULL, NULL, NULL, NULL);
                 kern_return_t k41hi = io->callMethod(gpuConn, 41, &relHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                kern_return_t k41p = io->callMethod(gpuConn, 41, relPair, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                uint64_t s42Gpu[2] = { s12Out[1], g28a[1] }, s42GpuOut[2] = {0}; uint32_t s42GpuCnt = 2;
+                kern_return_t kr42Gpu = io->callMethod(gpuConn, 42, s42Gpu, 2, NULL, 0, s42GpuOut, &s42GpuCnt, NULL, NULL);
+                uint8_t s8GpuIn[96] = {0}, s8GpuOut[128] = {0};
+                memcpy(s8GpuIn, &s12Out[1], sizeof(uint64_t));
+                memcpy(s8GpuIn + 8, &g28a[1], sizeof(uint64_t));
+                size_t s8GpuSz = sizeof(s8GpuOut);
+                kern_return_t kr8Gpu = io->callMethod(gpuConn, 8, NULL, 0, s8GpuIn, sizeof(s8GpuIn), NULL, NULL, s8GpuOut, &s8GpuSz);
                 vm_address_t pAddr = (vm_address_t)s12Out[0];
                 vm_size_t pSz = 0;
                 vm_region_basic_info_data_64_t pInfo = {0};
@@ -615,14 +626,67 @@
                 kern_return_t pKr = vm_region_64(mach_task_self(), &pAddr, &pSz, VM_REGION_BASIC_INFO_64,
                                                  (vm_region_info_t)&pInfo, &pCnt, &pObj);
                 if (pObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), pObj);
-                post41Desc = [NSString stringWithFormat:@"k41(full=0x%x,hi=0x%x) vmAfter=(kr=0x%x,addr=0x%llx,sz=0x%llx)",
-                              k41h, k41hi, pKr, (unsigned long long)pAddr, (unsigned long long)pSz];
+                post41Desc = [NSString stringWithFormat:@"k41(full=0x%x,lo=0x%x,hi=0x%x,2sc=0x%x) s42g=0x%x s8g=0x%x vmAfter=(kr=0x%x,addr=0x%llx,sz=0x%llx)",
+                              k41h, k41lo, k41hi, k41p, kr42Gpu, kr8Gpu, pKr, (unsigned long long)pAddr, (unsigned long long)pSz];
             }
             uint64_t bogusArgs[2] = { 0xdeadbeefULL, 0 };
             uint64_t bogusOut[2] = {0}; size_t bogusSz = sizeof(bogusOut);
             kern_return_t bogusKr = io->callMethod(gpuConn, 12, bogusArgs, 2, NULL, 0, NULL, NULL, bogusOut, &bogusSz);
             [report appendFormat:@"  IOGPU sel12 inspect: kr=0x%x [%@] | alias=%@ | %@ | bogus=0x%x[0x%llx,0x%llx]\n",
              s12Kr, vmDesc, aliasDesc, post41Desc, bogusKr, bogusOut[0], bogusOut[1]];
+
+            // Sweep sel[12] (arg0, arg1) matrix + write fault residency + close(gpuConn2) survival check
+            NSMutableArray<NSString *> *s12Mat = [NSMutableArray array];
+            uint64_t matArgs[][2] = { {1, 0}, {1, 1}, {2, 0}, {4, 0}, {16, 0}, {4096, 0}, {16384, 0}, {0x10000, 0} };
+            for (size_t mi = 0; mi < sizeof(matArgs) / sizeof(matArgs[0]); mi++) {
+                uint64_t mo[2] = {0}; size_t moSz = sizeof(mo);
+                kern_return_t mkr = io->callMethod(gpuConn, 12, matArgs[mi], 2, NULL, 0, NULL, NULL, mo, &moSz);
+                if (mkr == KERN_SUCCESS && mo[0] != 0) {
+                    vm_address_t ma = (vm_address_t)mo[0]; vm_size_t msz = 0;
+                    vm_region_extended_info_data_t miPre = {0}, miPost = {0};
+                    mach_msg_type_number_t mc = VM_REGION_EXTENDED_INFO_COUNT;
+                    mach_port_t mObj = MACH_PORT_NULL;
+                    vm_region_64(mach_task_self(), &ma, &msz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&miPre, &mc, &mObj);
+                    if (mObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mObj);
+                    if ((miPre.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE)) {
+                        ((volatile uint8_t *)(uintptr_t)mo[0])[0] = 0x5E;
+                    }
+                    ma = (vm_address_t)mo[0]; msz = 0; mc = VM_REGION_EXTENDED_INFO_COUNT; mObj = MACH_PORT_NULL;
+                    vm_region_64(mach_task_self(), &ma, &msz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&miPost, &mc, &mObj);
+                    if (mObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mObj);
+                    [s12Mat addObject:[NSString stringWithFormat:@"(0x%llx,%llu)->sz=0x%llx,res=%u->%u,h=0x%llx",
+                                       matArgs[mi][0], matArgs[mi][1], (unsigned long long)msz,
+                                       (unsigned)miPre.pages_resident, (unsigned)miPost.pages_resident, mo[1]]];
+                } else {
+                    [s12Mat addObject:[NSString stringWithFormat:@"(0x%llx,%llu)->0x%x", matArgs[mi][0], matArgs[mi][1], mkr]];
+                }
+            }
+            NSString *closeSurv = @"skip";
+            kp_io_connect_t gpuConn2 = 0;
+            if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &gpuConn2) == KERN_SUCCESS && gpuConn2) {
+                uint64_t cArgs[2] = { 1, 0 }, cOut[2] = {0}; size_t cOutSz = sizeof(cOut);
+                kern_return_t cKr = io->callMethod(gpuConn2, 12, cArgs, 2, NULL, 0, NULL, NULL, cOut, &cOutSz);
+                if (cKr == KERN_SUCCESS && cOut[0]) {
+                    ((volatile uint8_t *)(uintptr_t)cOut[0])[0] = 0xC2;
+                }
+                io->serviceClose(gpuConn2);
+                if (cKr == KERN_SUCCESS && cOut[0]) {
+                    vm_address_t ca = (vm_address_t)cOut[0]; vm_size_t csz = 0;
+                    vm_region_extended_info_data_t ci = {0};
+                    mach_msg_type_number_t cc = VM_REGION_EXTENDED_INFO_COUNT;
+                    mach_port_t co = MACH_PORT_NULL;
+                    kern_return_t qk = vm_region_64(mach_task_self(), &ca, &csz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&ci, &cc, &co);
+                    if (co != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), co);
+                    uint8_t b0 = (qk == KERN_SUCCESS && ca == (vm_address_t)cOut[0] && (ci.protection & VM_PROT_READ)) ?
+                        ((volatile uint8_t *)(uintptr_t)cOut[0])[0] : 0;
+                    closeSurv = [NSString stringWithFormat:@"kr=0x%x(addr=0x%llx,sz=0x%llx,res=%u,b0=0x%02x)",
+                                 qk, (unsigned long long)ca, (unsigned long long)csz, (unsigned)ci.pages_resident, b0];
+                } else {
+                    closeSurv = [NSString stringWithFormat:@"s12=0x%x", cKr];
+                }
+            }
+            [report appendFormat:@"  IOGPU sel12 matrix: [%@] | postClose=%@\n",
+             [s12Mat componentsJoinedByString:@"; "], closeSurv];
         }
 
         NSMutableArray<NSString *> *gpuUcHits = [NSMutableArray array];
