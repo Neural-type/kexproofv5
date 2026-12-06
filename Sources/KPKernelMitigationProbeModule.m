@@ -4,7 +4,9 @@
 #import <dlfcn.h>
 #import <mach/mach.h>
 #import <sys/mman.h>
+#import <sys/stat.h>
 #import <sys/sysctl.h>
+#import <fcntl.h>
 #import <unistd.h>
 
 typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
@@ -917,6 +919,81 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
         if (surf) CFRelease(surf);
         [report appendFormat:@"  external-object CoW probe skipped (surf=%p makeEntry=%p vmMap=%p)\n",
          (const void *)surf, (const void *)makeEntryFn, (const void *)vmMapFn];
+    }
+
+    [report appendString:@"\n--- Phase 2C: File-Copy Snapshot Boundary (27.3b2 vmo_snapshot_policy) ---\n"];
+    {
+        NSString *snapPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_snap_%d.bin", getpid()]];
+        int sfd = open(snapPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+        if (sfd >= 0) {
+            size_t ps = (size_t)pageSize;
+            void *buf0 = malloc(ps);
+            void *buf1 = malloc(ps);
+            if (buf0 && buf1) {
+                memset(buf0, 0xA1, ps);
+                memset(buf1, 0xB2, ps);
+                ssize_t w0 = write(sfd, buf0, ps);
+                ssize_t w1 = write(sfd, buf1, ps);
+                void *privMap = mmap(NULL, ps * 2, PROT_READ, MAP_PRIVATE, sfd, 0);
+                void *shMap = mmap(NULL, ps * 2, PROT_READ, MAP_SHARED, sfd, 0);
+                uint8_t touch0 = (privMap != MAP_FAILED) ? ((volatile uint8_t *)privMap)[0] : 0;
+
+                vm_address_t remapCopy = 0;
+                vm_prot_t rCur = 0, rMax = 0;
+                kern_return_t rKr = (privMap != MAP_FAILED) ?
+                    vm_remap(mach_task_self(), &remapCopy, ps * 2, 0, VM_FLAGS_ANYWHERE,
+                             mach_task_self(), (vm_address_t)privMap, TRUE, &rCur, &rMax, VM_INHERIT_COPY) : KERN_INVALID_ARGUMENT;
+
+                mach_port_t snapEntry = MACH_PORT_NULL;
+                memory_object_size_t seSz = ps * 2;
+                kern_return_t seMk = (makeEntryFn && privMap != MAP_FAILED) ?
+                    makeEntryFn(mach_task_self(), &seSz, (memory_object_offset_t)(uintptr_t)privMap,
+                                VM_PROT_READ | 0x400000, &snapEntry, MACH_PORT_NULL) : KERN_INVALID_ARGUMENT;
+                vm_address_t seAddr = 0;
+                kern_return_t seMap = (vmMapFn && snapEntry != MACH_PORT_NULL) ?
+                    vmMapFn(mach_task_self(), &seAddr, ps * 2, 0, VM_FLAGS_ANYWHERE, snapEntry, 0, TRUE,
+                            VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+
+                int truncRc = ftruncate(sfd, (off_t)ps);
+                struct stat sst = {0};
+                int fstatRc = fstat(sfd, &sst);
+
+                typedef int (*KPMincoreFn3)(const void *, size_t, char *);
+                KPMincoreFn3 mcFn3 = (KPMincoreFn3)dlsym(RTLD_DEFAULT, "mincore");
+                uint8_t mcPriv[2] = {0xff, 0xff}, mcRemap[2] = {0xff, 0xff}, mcEnt[2] = {0xff, 0xff};
+                if (mcFn3 && privMap != MAP_FAILED) mcFn3(privMap, ps * 2, (char *)mcPriv);
+                if (mcFn3 && rKr == KERN_SUCCESS && remapCopy) mcFn3((const void *)remapCopy, ps * 2, (char *)mcRemap);
+                if (mcFn3 && seMap == KERN_SUCCESS && seAddr) mcFn3((const void *)seAddr, ps * 2, (char *)mcEnt);
+
+                uint8_t outBytePriv = 0, outByteSh = 0, outByteRemap = 0, outByteEnt = 0;
+                vm_size_t gotSz = 0;
+                kern_return_t rdPriv = (privMap != MAP_FAILED) ?
+                    vm_read_overwrite(mach_task_self(), (vm_address_t)privMap + ps, 1, (vm_address_t)&outBytePriv, &gotSz) : KERN_INVALID_ARGUMENT;
+                kern_return_t rdSh = (shMap != MAP_FAILED) ?
+                    vm_read_overwrite(mach_task_self(), (vm_address_t)shMap + ps, 1, (vm_address_t)&outByteSh, &gotSz) : KERN_INVALID_ARGUMENT;
+                kern_return_t rdRemap = (rKr == KERN_SUCCESS && remapCopy) ?
+                    vm_read_overwrite(mach_task_self(), remapCopy + ps, 1, (vm_address_t)&outByteRemap, &gotSz) : KERN_INVALID_ARGUMENT;
+                kern_return_t rdEnt = (seMap == KERN_SUCCESS && seAddr) ?
+                    vm_read_overwrite(mach_task_self(), seAddr + ps, 1, (vm_address_t)&outByteEnt, &gotSz) : KERN_INVALID_ARGUMENT;
+
+                [report appendFormat:@"  fileSnap(w=%zd/%zd,t0=0x%02x,trunc=%d,sz=%lld/%d): priv=(rd=0x%x:0x%02x,mc=%02x,%02x) sh=(rd=0x%x:0x%02x) remap=(mk=0x%x,rd=0x%x:0x%02x,mc=%02x,%02x) entryCopy=(mk=0x%x,map=0x%x,rd=0x%x:0x%02x,mc=%02x,%02x)\n",
+                 w0, w1, touch0, truncRc, (long long)sst.st_size, fstatRc,
+                 rdPriv, outBytePriv, mcPriv[0], mcPriv[1],
+                 rdSh, outByteSh,
+                 rKr, rdRemap, outByteRemap, mcRemap[0], mcRemap[1],
+                 seMk, seMap, rdEnt, outByteEnt, mcEnt[0], mcEnt[1]];
+
+                if (seAddr) vm_deallocate(mach_task_self(), seAddr, ps * 2);
+                if (snapEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), snapEntry);
+                if (remapCopy) vm_deallocate(mach_task_self(), remapCopy, ps * 2);
+                if (shMap != MAP_FAILED) munmap(shMap, ps * 2);
+                if (privMap != MAP_FAILED) munmap(privMap, ps * 2);
+            }
+            if (buf0) free(buf0);
+            if (buf1) free(buf1);
+            close(sfd);
+            unlink(snapPath.fileSystemRepresentation);
+        }
     }
 
     [report appendString:@"\n--- Phase 3: Benign Mach OOL Ports Boundary Check ---\n"];

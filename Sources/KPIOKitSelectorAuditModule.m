@@ -1695,6 +1695,52 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         [report appendFormat:@"  M2Scaler detail: sel11=0x%x(sz=%zu,q=[0x%llx,0x%llx,0x%llx,0x%llx]) sel9=[%@] nz16=0x%x pair16=0x%x out=0x%x(osz=%zu) sc=0x%x(oc=%u,v=0x%llx) sel7=(z=0x%x/osz=%zu,o=0x%x/osz=%zu)\n",
          m2k11, m2CapsSz, m2q[0], m2q[1], m2q[2], m2q[3], [s9Res componentsJoinedByString:@","], rk9_nz16, rk9_pair16,
          rk9_withOut, s9OutSz, rk9_withSc, s9OutScCnt, s9OutSc[0], rk7_out, s7OutSz, rk7_one, s7Out1Sz];
+
+        // Probe AppleM2ScalerCSCDriver sel[0..15] across ucTypes 1..8 and inspect sel[7]/sel[9]/sel[11]
+        NSMutableArray<NSString *> *m2UcDiffs = [NSMutableArray array];
+        size_t m2ExtSzs[] = { 8, 16, 32, 64, 128, 256, 512, 664, 1024, 2048 };
+        for (uint32_t ut = 1; ut <= 8; ut++) {
+            kp_io_connect_t uConn = 0;
+            if (io->serviceOpen(m2Svc, mach_task_self(), ut, &uConn) == KERN_SUCCESS && uConn) {
+                NSMutableArray<NSString *> *uhits = [NSMutableArray array];
+                for (uint32_t us = 0; us <= 15; us++) {
+                    if (us == 5 || us == 11) continue;
+                    for (size_t si = 0; si < sizeof(m2ExtSzs) / sizeof(m2ExtSzs[0]); si++) {
+                        uint8_t uIn[2048] = {0};
+                        if (liveSid) memcpy(uIn, &liveSid, sizeof(liveSid));
+                        uint8_t uOut[664] = {0}; size_t uOutSz = sizeof(uOut);
+                        kern_return_t ur = io->callMethod(uConn, us, NULL, 0, uIn, m2ExtSzs[si], NULL, NULL, uOut, &uOutSz);
+                        if (ur != (kern_return_t)0xe00002c7 && ur != (kern_return_t)0xe00002c2) {
+                            [uhits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x", us, m2ExtSzs[si], ur]];
+                            break;
+                        }
+                    }
+                }
+                if (uhits.count) {
+                    [m2UcDiffs addObject:[NSString stringWithFormat:@"t%u=[%@]", ut, [uhits componentsJoinedByString:@","]]];
+                }
+                io->serviceClose(uConn);
+            }
+        }
+        // Probe sel[9] with varied output sizes and non-zero struct patterns (Comm API / HCU / TransformSurfaceData candidates)
+        uint64_t s9Desc[4] = { (uint64_t)liveSid, 64, 64, 0x1000 };
+        size_t s9OutSizes[] = { 16, 64, 256, 664, 1024, 2048 };
+        NSMutableArray<NSString *> *s9OutProbes = [NSMutableArray array];
+        for (size_t oi = 0; oi < sizeof(s9OutSizes) / sizeof(s9OutSizes[0]); oi++) {
+            uint8_t oBuf[2048] = {0}; size_t oLen = s9OutSizes[oi];
+            kern_return_t r9 = io->callMethod(m2Conn, 9, NULL, 0, s9Desc, 16, NULL, NULL, oBuf, &oLen);
+            [s9OutProbes addObject:[NSString stringWithFormat:@"o%zu=0x%x(%zu)", s9OutSizes[oi], r9, oLen]];
+        }
+        // Dump non-zero sel[11] caps indices
+        NSMutableArray<NSString *> *s11Nz = [NSMutableArray array];
+        for (size_t qi = 0; qi < sizeof(m2Caps) / 8 && s11Nz.count < 16; qi++) {
+            uint64_t qv = 0; memcpy(&qv, m2Caps + qi * 8, 8);
+            if (qv) [s11Nz addObject:[NSString stringWithFormat:@"@%zu=0x%llx", qi * 8, qv]];
+        }
+        [report appendFormat:@"  M2Scaler uc1..8=[%@] sel9_out=[%@] sel11_nz=[%@]\n",
+         m2UcDiffs.count ? [m2UcDiffs componentsJoinedByString:@" "] : @"same_as_t0",
+         [s9OutProbes componentsJoinedByString:@","],
+         [s11Nz componentsJoinedByString:@","]];
         io->serviceClose(m2Conn);
     }
     if (m2Svc) io->objectRelease(m2Svc);
@@ -1726,12 +1772,14 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         typedef kern_return_t (*KPISAGetIDFn)(CFTypeRef, uint64_t *);
         typedef kp_io_service_t (*KPISAGetSvcFn)(CFTypeRef, kp_io_service_t *);
         typedef kern_return_t (*KPISATransferFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *, void *);
+        typedef kern_return_t (*KPISATransformFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *, void *, void *);
 
         KPISAGetTypeIDFn fTypeId = (KPISAGetTypeIDFn)dlsym(isaFw, "IOSurfaceAcceleratorGetTypeID");
         KPISACreateFn fCreate = (KPISACreateFn)dlsym(isaFw, "IOSurfaceAcceleratorCreate");
         KPISAGetIDFn fGetId = (KPISAGetIDFn)dlsym(isaFw, "IOSurfaceAcceleratorGetID");
         KPISAGetSvcFn fGetSvc = (KPISAGetSvcFn)dlsym(isaFw, "IOSurfaceAcceleratorGetServiceObject");
         KPISATransferFn fTransfer = (KPISATransferFn)dlsym(isaFw, "IOSurfaceAcceleratorTransferSurface");
+        KPISATransformFn fTransform = (KPISATransformFn)dlsym(isaFw, "IOSurfaceAcceleratorTransformSurface");
 
         const char *isaKeySyms[] = {
             "kIOSurfaceAcceleratorSymmetricTransformKey",
@@ -1753,12 +1801,16 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         };
         NSMutableArray<NSString *> *isaKeysFound = [NSMutableArray array];
         NSMutableDictionary *isaOpts = [NSMutableDictionary dictionary];
+        NSMutableDictionary *isaKeyMap = [NSMutableDictionary dictionary];
         for (size_t ki = 0; ki < sizeof(isaKeySyms) / sizeof(isaKeySyms[0]); ki++) {
             CFStringRef *kPtr = (CFStringRef *)dlsym(isaFw, isaKeySyms[ki]);
             if (kPtr && *kPtr) {
-                [isaKeysFound addObject:[NSString stringWithFormat:@"%s(%@)", isaKeySyms[ki] + 21, (__bridge NSString *)(*kPtr)]];
+                NSString *kStr = (__bridge NSString *)(*kPtr);
+                NSString *shortName = [NSString stringWithUTF8String:isaKeySyms[ki] + 21];
+                [isaKeysFound addObject:[NSString stringWithFormat:@"%@(%@)", shortName, kStr]];
+                isaKeyMap[shortName] = kStr;
                 if (strcmp(isaKeySyms[ki], "kIOSurfaceAcceleratorSymmetricTransformKey") == 0) {
-                    isaOpts[(__bridge NSString *)(*kPtr)] = @1;
+                    isaOpts[kStr] = @1;
                 }
             }
         }
@@ -1818,6 +1870,66 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
          (unsigned long)tid, (unsigned)ckr, (const void *)accel, (unsigned)idKr, accId, accSvc, accSvcOut,
          (unsigned)xferKr, (unsigned)xferScaleKr, (unsigned)xferOptKr, (unsigned)xferYuvKr,
          [isaPresent componentsJoinedByString:@","], [isaKeysFound componentsJoinedByString:@","]];
+
+        // Extended IOSurfaceAccelerator bounds & TransformSurface / planar 420v / histogram options probes (27.2/27.3 targets)
+        if (accel && fTransfer && liveSurf) {
+            NSDictionary *bgra64Props = @{
+                (__bridge NSString *)kIOSurfaceWidth: @64,
+                (__bridge NSString *)kIOSurfaceHeight: @64,
+                (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+            };
+            IOSurfaceRef dstBgra = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+            kern_return_t trKr = (dstBgra && fTransform) ? fTransform(accel, liveSurf, dstBgra, NULL, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+
+            // Histogram options + boundary offsets via TransferSurface
+            NSMutableDictionary *histOpts = [NSMutableDictionary dictionary];
+            if (isaKeyMap[@"HistogramBinMode"]) histOpts[isaKeyMap[@"HistogramBinMode"]] = @1;
+            if (isaKeyMap[@"HistogramOffsetX"]) histOpts[isaKeyMap[@"HistogramOffsetX"]] = @0;
+            if (isaKeyMap[@"HistogramOffsetY"]) histOpts[isaKeyMap[@"HistogramOffsetY"]] = @0;
+            if (isaKeyMap[@"HistogramWidth"]) histOpts[isaKeyMap[@"HistogramWidth"]] = @32;
+            if (isaKeyMap[@"HistogramHeight"]) histOpts[isaKeyMap[@"HistogramHeight"]] = @32;
+            kern_return_t histKr = dstBgra ? fTransfer(accel, liveSurf, dstBgra, (__bridge CFDictionaryRef)histOpts, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+
+            NSMutableDictionary *histOobOpts = [histOpts mutableCopy];
+            if (isaKeyMap[@"HistogramOffsetX"]) histOobOpts[isaKeyMap[@"HistogramOffsetX"]] = @60;
+            if (isaKeyMap[@"HistogramWidth"]) histOobOpts[isaKeyMap[@"HistogramWidth"]] = @32;
+            kern_return_t histOobKr = dstBgra ? fTransfer(accel, liveSurf, dstBgra, (__bridge CFDictionaryRef)histOobOpts, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+
+            NSMutableDictionary *extraOpts = [NSMutableDictionary dictionary];
+            if (isaKeyMap[@"BorderFillX"]) extraOpts[isaKeyMap[@"BorderFillX"]] = @4;
+            if (isaKeyMap[@"BorderFillY"]) extraOpts[isaKeyMap[@"BorderFillY"]] = @4;
+            if (isaKeyMap[@"Sharpener"]) extraOpts[isaKeyMap[@"Sharpener"]] = @1;
+            if (isaKeyMap[@"DitherControl"]) extraOpts[isaKeyMap[@"DitherControl"]] = @1;
+            if (isaKeyMap[@"ZeroFill"]) extraOpts[isaKeyMap[@"ZeroFill"]] = @1;
+            if (isaKeyMap[@"UnwireSurfaceKey"]) extraOpts[isaKeyMap[@"UnwireSurfaceKey"]] = @1;
+            kern_return_t extraKr = dstBgra ? fTransfer(accel, liveSurf, dstBgra, (__bridge CFDictionaryRef)extraOpts, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+
+            // Planar 420v (NV12) IOSurface creation & transfer (validateBufferRegions / plane offset target)
+            NSDictionary *nv12Props = @{
+                (__bridge NSString *)kIOSurfaceWidth: @64,
+                (__bridge NSString *)kIOSurfaceHeight: @64,
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                @"IOSurfacePlaneInfo": @[
+                    @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @(64 * 64) },
+                    @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @(64 * 64), @"IOSurfacePlaneSize": @(64 * 32) }
+                ]
+            };
+            IOSurfaceRef nv12Surf = IOSurfaceCreate((__bridge CFDictionaryRef)nv12Props);
+            kern_return_t nv12ToBgraKr = (nv12Surf && dstBgra) ? fTransfer(accel, nv12Surf, dstBgra, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            kern_return_t bgraToNv12Kr = (nv12Surf && dstBgra) ? fTransfer(accel, liveSurf, nv12Surf, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            if (nv12Surf) CFRelease(nv12Surf);
+            if (dstBgra) CFRelease(dstBgra);
+
+            // Create with properties dictionary test
+            CFTypeRef accelOpt = NULL;
+            kern_return_t cOptKr = fCreate ? fCreate(kCFAllocatorDefault, (__bridge CFDictionaryRef)isaOpts, &accelOpt) : (kern_return_t)0xe00002c7;
+            if (accelOpt) CFRelease(accelOpt);
+
+            [report appendFormat:@"  IOSurfaceAccelerator ext: transform=0x%x hist=(ok:0x%x,oob:0x%x) extraOpts=0x%x nv12=(toBgra:0x%x,fromBgra:0x%x) createOpt=0x%x\n",
+             (unsigned)trKr, (unsigned)histKr, (unsigned)histOobKr, (unsigned)extraKr,
+             (unsigned)nv12ToBgraKr, (unsigned)bgraToNv12Kr, (unsigned)cOptKr];
+        }
         if (accel) CFRelease(accel);
     } else {
         [report appendString:@"  IOSurfaceAccelerator: UNAVAILABLE\n"];
