@@ -6,6 +6,32 @@
 #import <dlfcn.h>
 #import <mach/mach.h>
 
+static BOOL KPQueryRegionTopObjID(vm_address_t addr, uint32_t *outObjID, vm_size_t *outSize) {
+    if (!addr) return NO;
+    vm_address_t qa = addr;
+    vm_size_t qsz = 0;
+    vm_region_top_info_data_t ti = {0};
+    mach_msg_type_number_t cnt = VM_REGION_TOP_INFO_COUNT;
+    mach_port_t obj = MACH_PORT_NULL;
+    kern_return_t kr = vm_region_64(mach_task_self(), &qa, &qsz, VM_REGION_TOP_INFO, (vm_region_info_t)&ti, &cnt, &obj);
+    if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);
+    if (kr == KERN_SUCCESS && qa == addr) {
+        if (outObjID) *outObjID = ti.obj_id;
+        if (outSize) *outSize = qsz;
+        return YES;
+    }
+    return NO;
+}
+
+static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t expectedObjID) {
+    if (!addr || !size || !expectedObjID) return;
+    uint32_t curObjID = 0;
+    vm_size_t curSize = 0;
+    if (KPQueryRegionTopObjID(addr, &curObjID, &curSize) && curObjID == expectedObjID) {
+        vm_deallocate(mach_task_self(), addr, size < curSize ? size : curSize);
+    }
+}
+
 @interface KPIOKitSelectorAuditModule ()
 @property (nonatomic, copy) NSString *identifier;
 @property (nonatomic, copy) NSString *title;
@@ -699,6 +725,8 @@
                 mach_port_t so0 = MACH_PORT_NULL;
                 vm_region_64(mach_task_self(), &sa, &ssz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&si0, &sc0, &so0);
                 if (so0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), so0);
+                uint32_t shPreObj = 0;
+                KPQueryRegionTopObjID((vm_address_t)shProbeOut[0], &shPreObj, NULL);
                 uint32_t lastRef = si0.ref_count;
                 for (uint32_t sel = 0; sel <= 55; sel++) {
                     if (sel == 12 || sel == 28) continue;
@@ -720,14 +748,16 @@
                         mach_port_t so2 = MACH_PORT_NULL;
                         kern_return_t q2 = vm_region_64(mach_task_self(), &sa2, &ssz2, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&si2, &sc2, &so2);
                         if (so2 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), so2);
-                        BOOL exact = (q2 == KERN_SUCCESS && sa2 == (vm_address_t)shProbeOut[0]);
+                        uint32_t shCurObj = 0;
+                        BOOL sameObj = KPQueryRegionTopObjID((vm_address_t)shProbeOut[0], &shCurObj, NULL) && (shCurObj == shPreObj);
+                        BOOL exact = (q2 == KERN_SUCCESS && sa2 == (vm_address_t)shProbeOut[0] && sameObj);
                         [shmemSelHits addObject:[NSString stringWithFormat:@"%u(f1=0x%x,i1=0x%x,f2=0x%x,i2=0x%x,ex=%d,ref=%u->%u,vm=0x%x)",
                                                  sel, rFull1, rIdx1, rFull2, rIdx2, (int)exact,
                                                  (unsigned)lastRef, (unsigned)(exact ? si2.ref_count : 0), q2]];
                         if (exact) lastRef = si2.ref_count;
                     }
                 }
-                if (ssz && sa == (vm_address_t)shProbeOut[0]) vm_deallocate(mach_task_self(), sa, ssz);
+                if (ssz && sa == (vm_address_t)shProbeOut[0]) KPDeallocateIfSameObj(sa, ssz, shPreObj);
             }
 
             NSString *closeSurv = @"skip";
@@ -794,7 +824,8 @@
                 vm_region_extended_info_data_t qiPre = {0}; mach_msg_type_number_t qc = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t qo = MACH_PORT_NULL;
                 kern_return_t qPreKr = vm_region_64(mach_task_self(), &qa, &qsz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&qiPre, &qc, &qo);
                 if (qo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qo);
-                BOOL preExact = (qPreKr == KERN_SUCCESS && qa == origVa);
+                uint32_t origObjPre = 0;
+                BOOL preExact = (qPreKr == KERN_SUCCESS && qa == origVa && KPQueryRegionTopObjID(origVa, &origObjPre, NULL));
 
                 mach_port_t mePort = MACH_PORT_NULL;
                 memory_object_size_t meSz = 0x4000;
@@ -802,10 +833,14 @@
                 vm_address_t mapVa = 0;
                 kern_return_t mapKr = (meKr == KERN_SUCCESS && mePort != MACH_PORT_NULL && vmMapFn) ?
                     vmMapFn(mach_task_self(), &mapVa, 0x4000, 0, VM_FLAGS_ANYWHERE, mePort, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+                uint32_t mapObjPre = 0;
+                if (mapKr == KERN_SUCCESS && mapVa) KPQueryRegionTopObjID(mapVa, &mapObjPre, NULL);
                 uint8_t mapB0Pre = (mapKr == KERN_SUCCESS && mapVa) ? ((volatile uint8_t *)(uintptr_t)mapVa)[0] : 0;
 
                 vm_address_t remVa = 0; vm_prot_t remCur = 0, remMax = 0;
                 kern_return_t remKr = vm_remap(mach_task_self(), &remVa, 0x4000, 0, VM_FLAGS_ANYWHERE, mach_task_self(), origVa, FALSE, &remCur, &remMax, VM_INHERIT_NONE);
+                uint32_t remObjPre = 0;
+                if (remKr == KERN_SUCCESS && remVa) KPQueryRegionTopObjID(remVa, &remObjPre, NULL);
                 uint8_t remB0Pre = (remKr == KERN_SUCCESS && remVa) ? ((volatile uint8_t *)(uintptr_t)remVa)[0] : 0;
 
                 qa = origVa; qsz = 0; qc = VM_REGION_EXTENDED_INFO_COUNT; qo = MACH_PORT_NULL;
@@ -818,7 +853,9 @@
                 vm_region_extended_info_data_t qiPost1 = {0};
                 kern_return_t qPost1Kr = vm_region_64(mach_task_self(), &qa, &qsz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&qiPost1, &qc, &qo);
                 if (qo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qo);
-                BOOL postExact = (qPost1Kr == KERN_SUCCESS && qa == origVa);
+                uint32_t origObjPost = 0;
+                BOOL postExact = (qPost1Kr == KERN_SUCCESS && qa == origVa &&
+                                  KPQueryRegionTopObjID(origVa, &origObjPost, NULL) && origObjPost == origObjPre);
 
                 uint8_t mapB0Post = 0, remB0Post = 0;
                 uint32_t mapRefPost = 0, remRefPost = 0;
@@ -827,7 +864,9 @@
                     vm_address_t ma2 = mapVa; vm_size_t msz2 = 0; vm_region_extended_info_data_t mi2 = {0}; mach_msg_type_number_t mc2 = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t mo2 = MACH_PORT_NULL;
                     kern_return_t mk2 = vm_region_64(mach_task_self(), &ma2, &msz2, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&mi2, &mc2, &mo2);
                     if (mo2 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mo2);
-                    mapExactPost = (mk2 == KERN_SUCCESS && ma2 == mapVa);
+                    uint32_t mapObjPost = 0;
+                    mapExactPost = (mk2 == KERN_SUCCESS && ma2 == mapVa &&
+                                    KPQueryRegionTopObjID(mapVa, &mapObjPost, NULL) && mapObjPost == mapObjPre);
                     mapRefPost = mi2.ref_count;
                     if (mapExactPost && (mi2.protection & VM_PROT_READ)) mapB0Post = ((volatile uint8_t *)(uintptr_t)mapVa)[0];
                     if (mapExactPost && (mi2.protection & VM_PROT_WRITE)) ((volatile uint8_t *)(uintptr_t)mapVa)[1] = 0x5B;
@@ -836,7 +875,9 @@
                     vm_address_t ra2 = remVa; vm_size_t rsz2 = 0; vm_region_extended_info_data_t ri2 = {0}; mach_msg_type_number_t rc2 = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t ro2 = MACH_PORT_NULL;
                     kern_return_t rk2 = vm_region_64(mach_task_self(), &ra2, &rsz2, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&ri2, &rc2, &ro2);
                     if (ro2 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro2);
-                    remExactPost = (rk2 == KERN_SUCCESS && ra2 == remVa);
+                    uint32_t remObjPost = 0;
+                    remExactPost = (rk2 == KERN_SUCCESS && ra2 == remVa &&
+                                    KPQueryRegionTopObjID(remVa, &remObjPost, NULL) && remObjPost == remObjPre);
                     remRefPost = ri2.ref_count;
                     if (remExactPost && (ri2.protection & VM_PROT_READ)) remB0Post = ((volatile uint8_t *)(uintptr_t)remVa)[0];
                 }
@@ -846,9 +887,11 @@
                 uint64_t l12ReOut[2] = {0}; size_t l12ReSz = sizeof(l12ReOut);
                 kern_return_t l12ReKr = io->callMethod(gpuConn, 12, l12Args, 2, NULL, 0, NULL, NULL, l12ReOut, &l12ReSz);
                 if (l12ReKr == KERN_SUCCESS && l12ReOut[0]) {
+                    uint32_t reObjPre = 0;
+                    KPQueryRegionTopObjID((vm_address_t)l12ReOut[0], &reObjPre, NULL);
                     uint64_t reHi = l12ReOut[1] >> 32;
                     io->callMethod(gpuConn, 13, &reHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
-                    vm_deallocate(mach_task_self(), (vm_address_t)l12ReOut[0], 0x4000);
+                    KPDeallocateIfSameObj((vm_address_t)l12ReOut[0], 0x4000, reObjPre);
                 }
 
                 [report appendFormat:@"  IOGPU sel13 lifecycle: h=0x%llx(hi=0x%llx) pre=(ex=%d,ref=%u) me=0x%x/map=0x%x(b0=0x%02x) rem=0x%x(b0=0x%02x) midRef=%u | s13=(0x%x,dup=0x%x) postVa=(ex=%d,ref=%u) postAlias=(mapEx=%d,ref=%u,b0=0x%02x | remEx=%d,ref=%u,b0=0x%02x,b1=0x%02x) reuseHi=0x%llx(kr=0x%x)\n",
@@ -859,16 +902,18 @@
                  (int)remExactPost, (unsigned)remRefPost, remB0Post, mapB1FromRem,
                  l12ReKr == KERN_SUCCESS ? (l12ReOut[1] >> 32) : 0ULL, l12ReKr];
 
-                if (mapExactPost && mapVa) vm_deallocate(mach_task_self(), mapVa, 0x4000);
-                if (remExactPost && remVa) vm_deallocate(mach_task_self(), remVa, 0x4000);
+                if (mapExactPost && mapVa) KPDeallocateIfSameObj(mapVa, 0x4000, mapObjPre);
+                if (remExactPost && remVa) KPDeallocateIfSameObj(remVa, 0x4000, remObjPre);
                 if (mePort != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mePort);
-                if (postExact) vm_deallocate(mach_task_self(), origVa, 0x4000);
+                if (postExact) KPDeallocateIfSameObj(origVa, 0x4000, origObjPre);
             }
 
             // Test sel[12] RO (arg1=2) max_protection, vm_protect(RW) and mem_entry(RW), plus sel[28]->sel[41]/sel[34]
             uint64_t roArgs[2] = { 0x4000, 2 }, roOut[2] = {0}; size_t roSz = sizeof(roOut);
             kern_return_t roKr = io->callMethod(gpuConn, 12, roArgs, 2, NULL, 0, NULL, NULL, roOut, &roSz);
             if (roKr == KERN_SUCCESS && roOut[0]) {
+                uint32_t roObjPre = 0;
+                KPQueryRegionTopObjID((vm_address_t)roOut[0], &roObjPre, NULL);
                 vm_address_t rba = (vm_address_t)roOut[0]; vm_size_t rbs = 0;
                 vm_region_basic_info_data_64_t rbi = {0}; mach_msg_type_number_t rbc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t rbo = MACH_PORT_NULL;
                 vm_region_64(mach_task_self(), &rba, &rbs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&rbi, &rbc, &rbo);
@@ -879,7 +924,7 @@
                 if (roMe != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), roMe);
                 uint64_t roHi = roOut[1] >> 32;
                 io->callMethod(gpuConn, 13, &roHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
-                vm_deallocate(mach_task_self(), (vm_address_t)roOut[0], 0x4000);
+                KPDeallocateIfSameObj((vm_address_t)roOut[0], 0x4000, roObjPre);
                 [report appendFormat:@"  IOGPU sel12(RO arg1=2): prot=0x%x/0x%x vm_protect_rw=0x%x me_rw=0x%x\n",
                  rbi.protection, rbi.max_protection, vpRw, roMeRw];
             }
