@@ -1585,6 +1585,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 (kern_return_t)0xe00002c7, (kern_return_t)0xe00002c7, (kern_return_t)0xe00002c7,
                 (kern_return_t)0xe00002c7, (kern_return_t)0xe00002c7, (kern_return_t)0xe00002c7
             };
+            uint32_t agxNqSt[6] = { 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU };
             uint64_t nqM0 = 0, nqM1 = 0, nqM2 = 0;
             uint64_t nqQ0 = 0, nqQ1 = 0, nqQ2 = 0;
             NSMutableArray<NSString *> *c2Res = [NSMutableArray array];
@@ -1634,7 +1635,6 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                             nqM0 = nqp[0]; nqM1 = nqp[1]; nqM2 = nqp[2];
                         }
                         // 2) AGX cmd_id=0x10000 across cmd_types {0, 1, 2, 3, 6, 7} (fresh cq per type so 0x106 doesn't poison later submits)
-                        uint32_t agxNqSt[6] = { 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU };
                         if (subHitSz > 0) {
                             const uint32_t agxTypes[6] = { 0U, 1U, 2U, 3U, 6U, 7U };
                             const uint32_t agxDataBytes[6] = { 0x40U, 0x9a8U, 0x488U, 0x268U, 0x40U, 0x40U };
