@@ -1735,21 +1735,21 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
 
         const char *isaKeySyms[] = {
             "kIOSurfaceAcceleratorSymmetricTransformKey",
-            "kIOSurfaceAcceleratorTransformKey",
             "kIOSurfaceAcceleratorDitherControl",
-            "kIOSurfaceAcceleratorSharpness",
+            "kIOSurfaceAcceleratorSharpener",
             "kIOSurfaceAcceleratorForceMaxSpeedKey",
-            "kIOSurfaceAcceleratorOptDoubleBuffered",
-            "kIOSurfaceAcceleratorHistogramBinModeKey",
-            "kIOSurfaceAcceleratorHistogramMaxBinCountKey",
-            "kIOSurfaceAcceleratorHistogramOffsetXKey",
-            "kIOSurfaceAcceleratorHistogramOffsetYKey",
-            "kIOSurfaceAcceleratorHistogramWidthKey",
-            "kIOSurfaceAcceleratorHistogramHeightKey",
+            "kIOSurfaceAcceleratorHistogramBinMode",
+            "kIOSurfaceAcceleratorHistogramOffsetX",
+            "kIOSurfaceAcceleratorHistogramOffsetY",
+            "kIOSurfaceAcceleratorHistogramWidth",
+            "kIOSurfaceAcceleratorHistogramHeight",
             "kIOSurfaceAcceleratorBorderFillX",
             "kIOSurfaceAcceleratorBorderFillY",
-            "kIOSurfaceAcceleratorDisablePseudoplanarOutput",
-            "kIOSurfaceAcceleratorAlphaOverride"
+            "kIOSurfaceAcceleratorDisablePseudoLinearScaling",
+            "kIOSurfaceAcceleratorAlphaOverride",
+            "kIOSurfaceAcceleratorUnwireSurfaceKey",
+            "kIOSurfaceAcceleratorZeroFill",
+            "kIOSurfaceAcceleratorSkipAsyncCallback"
         };
         NSMutableArray<NSString *> *isaKeysFound = [NSMutableArray array];
         NSMutableDictionary *isaOpts = [NSMutableDictionary dictionary];

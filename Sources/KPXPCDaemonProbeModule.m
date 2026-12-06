@@ -2279,13 +2279,27 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                             SEL storeCkSel = NSSelectorFromString(@"storeImportCookieData:forVolumeURL:error:");
                             SEL delCkSel = NSSelectorFromString(@"deleteImportCookieDataForVolumeAtURL:");
                             if (mgr3 && [mgr3 respondsToSelector:storeCkSel]) {
-                                NSError *ckErr = nil;
-                                NSData *ckData = [@"kp5_cookie_v27" dataUsingEncoding:NSUTF8StringEncoding];
-                                BOOL ckOk = ((BOOL (*)(id, SEL, NSData *, NSURL *, NSError **))[mgr3 methodForSelector:storeCkSel])(
-                                    mgr3, storeCkSel, ckData, xpcURL, &ckErr);
-                                [report appendFormat:@"  GS storeImportCookie: ok=%d err=%@\n", (int)ckOk, ckErr ? ckErr.localizedDescription : @"none"];
-                                if (ckOk && [mgr3 respondsToSelector:delCkSel]) {
-                                    ((void (*)(id, SEL, NSURL *))[mgr3 methodForSelector:delCkSel])(mgr3, delCkSel, xpcURL);
+                                Method storeCkM = class_getInstanceMethod([mgr3 class], storeCkSel);
+                                Method delCkM = [mgr3 respondsToSelector:delCkSel] ? class_getInstanceMethod([mgr3 class], delCkSel) : NULL;
+                                const char *storeEnc = storeCkM ? method_getTypeEncoding(storeCkM) : "none";
+                                const char *delEnc = delCkM ? method_getTypeEncoding(delCkM) : "none";
+                                [report appendFormat:@"  GS importCookieSigs: store=(%s) del=(%s)\n", storeEnc ?: "none", delEnc ?: "none"];
+                                if (storeEnc && (storeEnc[0] == 'B' || storeEnc[0] == 'c')) {
+                                    NSMethodSignature *ckSig = [mgr3 methodSignatureForSelector:storeCkSel];
+                                    const char *a2t = (ckSig.numberOfArguments > 2) ? [ckSig getArgumentTypeAtIndex:2] : "?";
+                                    const char *a3t = (ckSig.numberOfArguments > 3) ? [ckSig getArgumentTypeAtIndex:3] : "?";
+                                    const char *a4t = (ckSig.numberOfArguments > 4) ? [ckSig getArgumentTypeAtIndex:4] : "?";
+                                    [report appendFormat:@"  GS storeImportCookie args: (%s,%s,%s) argc=%lu\n",
+                                     a2t, a3t, a4t, (unsigned long)ckSig.numberOfArguments];
+                                    if (ckSig.numberOfArguments == 5 && a2t[0] == '@' && a3t[0] == '@' && a4t[0] == '^') {
+                                        NSData *ckData = [@"kp5_cookie_v28" dataUsingEncoding:NSUTF8StringEncoding];
+                                        BOOL ckOk = ((BOOL (*)(id, SEL, NSData *, NSURL *, NSError **))objc_msgSend)(
+                                            mgr3, storeCkSel, ckData, xpcURL, NULL);
+                                        [report appendFormat:@"  GS storeImportCookie: ok=%d\n", (int)ckOk];
+                                        if (ckOk && delCkM) {
+                                            ((void (*)(id, SEL, NSURL *))objc_msgSend)(mgr3, delCkSel, xpcURL);
+                                        }
+                                    }
                                 }
                             }
                         }
