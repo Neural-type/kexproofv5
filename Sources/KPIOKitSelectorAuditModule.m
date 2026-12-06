@@ -6,6 +6,23 @@
 #import <dlfcn.h>
 #import <mach/mach.h>
 
+static BOOL KPSafeReadU8(vm_address_t addr, vm_size_t offset, uint8_t *outVal) {
+    if (!addr || !outVal) return NO;
+    uint8_t val = 0;
+    vm_size_t got = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), addr + offset, 1, (vm_address_t)&val, &got);
+    if (kr == KERN_SUCCESS && got == 1) {
+        *outVal = val;
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL KPSafeWriteU8(vm_address_t addr, vm_size_t offset, uint8_t val) {
+    if (!addr) return NO;
+    return vm_write(mach_task_self(), addr + offset, (vm_offset_t)&val, 1) == KERN_SUCCESS;
+}
+
 static BOOL KPQueryRegionTopObjID(vm_address_t addr, uint32_t *outObjID, vm_size_t *outSize) {
     if (!addr) return NO;
     vm_address_t qa = addr;
@@ -631,15 +648,17 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                         uint8_t *surfPtr = (uint8_t *)IOSurfaceGetBaseAddress(liveSurf);
                         uint8_t origS0 = surfPtr ? surfPtr[0] : 0;
                         uint8_t origS1 = surfPtr ? surfPtr[1] : 0;
-                        volatile uint8_t *gpuPtr = (volatile uint8_t *)(uintptr_t)s12Out[0];
-                        uint8_t preG0 = gpuPtr[0];
+                        vm_address_t gpuAddr = (vm_address_t)s12Out[0];
+                        uint8_t preG0 = 0;
+                        KPSafeReadU8(gpuAddr, 0, &preG0);
                         if (surfPtr) surfPtr[0] = 0xA7;
-                        uint8_t postG0 = gpuPtr[0];
+                        uint8_t postG0 = 0;
+                        KPSafeReadU8(gpuAddr, 0, &postG0);
                         uint8_t postS1 = origS1;
                         if (rInfo.protection & VM_PROT_WRITE) {
-                            gpuPtr[1] = 0x5C;
+                            KPSafeWriteU8(gpuAddr, 1, 0x5C);
                             postS1 = surfPtr ? surfPtr[1] : 0;
-                            gpuPtr[1] = 0;
+                            KPSafeWriteU8(gpuAddr, 1, 0);
                         }
                         if (surfPtr) {
                             surfPtr[0] = origS0;
@@ -700,7 +719,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     vm_region_64(mach_task_self(), &ma, &msz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&miPre, &mc, &mObj);
                     if (mObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mObj);
                     if ((miPre.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE)) {
-                        ((volatile uint8_t *)(uintptr_t)mo[0])[0] = 0x5E;
+                        KPSafeWriteU8((vm_address_t)mo[0], 0, 0x5E);
                     }
                     ma = (vm_address_t)mo[0]; msz = 0; mc = VM_REGION_EXTENDED_INFO_COUNT; mObj = MACH_PORT_NULL;
                     vm_region_64(mach_task_self(), &ma, &msz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&miPost, &mc, &mObj);
@@ -797,7 +816,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 kern_return_t cKr = io->callMethod(gpuConn2, 12, cArgs, 2, NULL, 0, NULL, NULL, cOut, &cOutSz);
                 uint32_t preCloseRef = 0, preCloseObj = 0;
                 if (cKr == KERN_SUCCESS && cOut[0]) {
-                    ((volatile uint8_t *)(uintptr_t)cOut[0])[0] = 0xC2;
+                    KPSafeWriteU8((vm_address_t)cOut[0], 0, 0xC2);
                     vm_address_t pa = (vm_address_t)cOut[0]; vm_size_t psz = 0;
                     vm_region_extended_info_data_t pi = {0}; mach_msg_type_number_t pc = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t po = MACH_PORT_NULL;
                     vm_region_64(mach_task_self(), &pa, &psz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&pi, &pc, &po);
@@ -817,8 +836,10 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     mach_port_t co = MACH_PORT_NULL;
                     kern_return_t qk = vm_region_64(mach_task_self(), &ca, &csz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&ci, &cc, &co);
                     if (co != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), co);
-                    uint8_t b0 = (qk == KERN_SUCCESS && ca == (vm_address_t)cOut[0] && (ci.protection & VM_PROT_READ)) ?
-                        ((volatile uint8_t *)(uintptr_t)cOut[0])[0] : 0;
+                    uint8_t b0 = 0;
+                    if (qk == KERN_SUCCESS && ca == (vm_address_t)cOut[0] && (ci.protection & VM_PROT_READ)) {
+                        KPSafeReadU8((vm_address_t)cOut[0], 0, &b0);
+                    }
                     closeSurv = [NSString stringWithFormat:@"kr=0x%x(addr=0x%llx,sz=0x%llx,ref=%u->%u,obj=0x%x,res=%u,b0=0x%02x)",
                                  qk, (unsigned long long)ca, (unsigned long long)csz,
                                  (unsigned)preCloseRef, (unsigned)ci.ref_count, (unsigned)preCloseObj,
@@ -842,13 +863,14 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             typedef kern_return_t (*KPSel13VmMapFn)(vm_map_t, vm_address_t *, vm_size_t, vm_address_t, int, mach_port_t, vm_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
             KPSel13MakeMemEntryFn makeEntryFn = (KPSel13MakeMemEntryFn)dlsym(RTLD_DEFAULT, "mach_make_memory_entry_64");
             KPSel13VmMapFn vmMapFn = (KPSel13VmMapFn)dlsym(RTLD_DEFAULT, "vm_map");
+            [KPLog.shared append:@"[iokit.selectors] IOGPU sel13 lifecycle start"];
             uint64_t l12Args[2] = { 0x4000, 0 }, l12Out[2] = {0}; size_t l12Sz = sizeof(l12Out);
             kern_return_t l12Kr = io->callMethod(gpuConn, 12, l12Args, 2, NULL, 0, NULL, NULL, l12Out, &l12Sz);
             if (l12Kr == KERN_SUCCESS && l12Out[0] != 0) {
                 uint64_t shId = l12Out[1];
                 uint64_t shHi = shId >> 32;
                 vm_address_t origVa = (vm_address_t)l12Out[0];
-                ((volatile uint8_t *)(uintptr_t)origVa)[0] = 0xA5;
+                KPSafeWriteU8(origVa, 0, 0xA5);
 
                 vm_address_t qa = origVa; vm_size_t qsz = 0;
                 vm_region_extended_info_data_t qiPre = {0}; mach_msg_type_number_t qc = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t qo = MACH_PORT_NULL;
@@ -865,13 +887,15 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     vmMapFn(mach_task_self(), &mapVa, 0x4000, 0, VM_FLAGS_ANYWHERE, mePort, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
                 uint32_t mapObjPre = 0;
                 if (mapKr == KERN_SUCCESS && mapVa) KPQueryRegionTopObjID(mapVa, &mapObjPre, NULL);
-                uint8_t mapB0Pre = (mapKr == KERN_SUCCESS && mapVa) ? ((volatile uint8_t *)(uintptr_t)mapVa)[0] : 0;
+                uint8_t mapB0Pre = 0;
+                if (mapKr == KERN_SUCCESS && mapVa) KPSafeReadU8(mapVa, 0, &mapB0Pre);
 
                 vm_address_t remVa = 0; vm_prot_t remCur = 0, remMax = 0;
                 kern_return_t remKr = vm_remap(mach_task_self(), &remVa, 0x4000, 0, VM_FLAGS_ANYWHERE, mach_task_self(), origVa, FALSE, &remCur, &remMax, VM_INHERIT_NONE);
                 uint32_t remObjPre = 0;
                 if (remKr == KERN_SUCCESS && remVa) KPQueryRegionTopObjID(remVa, &remObjPre, NULL);
-                uint8_t remB0Pre = (remKr == KERN_SUCCESS && remVa) ? ((volatile uint8_t *)(uintptr_t)remVa)[0] : 0;
+                uint8_t remB0Pre = 0;
+                if (remKr == KERN_SUCCESS && remVa) KPSafeReadU8(remVa, 0, &remB0Pre);
 
                 qa = origVa; qsz = 0; qc = VM_REGION_EXTENDED_INFO_COUNT; qo = MACH_PORT_NULL;
                 vm_region_extended_info_data_t qiMid = {0};
@@ -898,8 +922,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     mapExactPost = (mk2 == KERN_SUCCESS && ma2 == mapVa &&
                                     KPQueryRegionTopObjID(mapVa, &mapObjPost, NULL) && mapObjPost == mapObjPre);
                     mapRefPost = mi2.ref_count;
-                    if (mapExactPost && (mi2.protection & VM_PROT_READ)) mapB0Post = ((volatile uint8_t *)(uintptr_t)mapVa)[0];
-                    if (mapExactPost && (mi2.protection & VM_PROT_WRITE)) ((volatile uint8_t *)(uintptr_t)mapVa)[1] = 0x5B;
+                    if (mapExactPost && (mi2.protection & VM_PROT_READ)) KPSafeReadU8(mapVa, 0, &mapB0Post);
+                    if (mapExactPost && (mi2.protection & VM_PROT_WRITE)) KPSafeWriteU8(mapVa, 1, 0x5B);
                 }
                 if (remKr == KERN_SUCCESS && remVa) {
                     vm_address_t ra2 = remVa; vm_size_t rsz2 = 0; vm_region_extended_info_data_t ri2 = {0}; mach_msg_type_number_t rc2 = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t ro2 = MACH_PORT_NULL;
@@ -909,9 +933,10 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     remExactPost = (rk2 == KERN_SUCCESS && ra2 == remVa &&
                                     KPQueryRegionTopObjID(remVa, &remObjPost, NULL) && remObjPost == remObjPre);
                     remRefPost = ri2.ref_count;
-                    if (remExactPost && (ri2.protection & VM_PROT_READ)) remB0Post = ((volatile uint8_t *)(uintptr_t)remVa)[0];
+                    if (remExactPost && (ri2.protection & VM_PROT_READ)) KPSafeReadU8(remVa, 0, &remB0Post);
                 }
-                uint8_t mapB1FromRem = (remExactPost && (remCur & VM_PROT_READ)) ? ((volatile uint8_t *)(uintptr_t)remVa)[1] : 0;
+                uint8_t mapB1FromRem = 0;
+                if (remExactPost && (remCur & VM_PROT_READ)) KPSafeReadU8(remVa, 1, &mapB1FromRem);
 
                 kern_return_t r13_2 = io->callMethod(gpuConn, 13, &shHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
                 uint64_t l12ReOut[2] = {0}; size_t l12ReSz = sizeof(l12ReOut);
@@ -930,14 +955,28 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                         reSameMap = (reObjPre == mapObjPre);
                         reSameRem = (reObjPre == remObjPre);
                         if (rqi.protection & VM_PROT_READ) {
-                            reB0 = ((volatile uint8_t *)(uintptr_t)reVa)[0];
-                            reB1 = ((volatile uint8_t *)(uintptr_t)reVa)[1];
+                            KPSafeReadU8(reVa, 0, &reB0);
+                            KPSafeReadU8(reVa, 1, &reB1);
                         }
                         if (rqi.protection & VM_PROT_WRITE) {
-                            ((volatile uint8_t *)(uintptr_t)reVa)[2] = 0xD4;
+                            KPSafeWriteU8(reVa, 2, 0xD4);
                         }
-                        if (mapExactPost && mapVa) mapB2FromRe = ((volatile uint8_t *)(uintptr_t)mapVa)[2];
-                        if (remExactPost && remVa) remB2FromRe = ((volatile uint8_t *)(uintptr_t)remVa)[2];
+                        if (mapExactPost && mapVa) {
+                            uint32_t curMapObj = 0;
+                            if (KPQueryRegionTopObjID(mapVa, &curMapObj, NULL) && curMapObj == mapObjPre) {
+                                KPSafeReadU8(mapVa, 2, &mapB2FromRe);
+                            } else {
+                                mapExactPost = NO;
+                            }
+                        }
+                        if (remExactPost && remVa) {
+                            uint32_t curRemObj = 0;
+                            if (KPQueryRegionTopObjID(remVa, &curRemObj, NULL) && curRemObj == remObjPre) {
+                                KPSafeReadU8(remVa, 2, &remB2FromRe);
+                            } else {
+                                remExactPost = NO;
+                            }
+                        }
                     }
                     uint64_t reHi = l12ReOut[1] >> 32;
                     io->callMethod(gpuConn, 13, &reHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
@@ -977,13 +1016,14 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 io->serviceClose(gpuConnCross);
             }
 
+            [KPLog.shared append:@"[iokit.selectors] IOGPU closeAlias start"];
             kp_io_connect_t c1Conn = 0;
             if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &c1Conn) == KERN_SUCCESS && c1Conn) {
                 uint64_t c1Args[2] = { 0x4000, 0 }, c1Out[2] = {0}; size_t c1Sz = sizeof(c1Out);
                 if (io->callMethod(c1Conn, 12, c1Args, 2, NULL, 0, NULL, NULL, c1Out, &c1Sz) == KERN_SUCCESS && c1Out[0]) {
                     vm_address_t c1Va = (vm_address_t)c1Out[0];
                     uint64_t c1Hi = c1Out[1] >> 32;
-                    ((volatile uint8_t *)(uintptr_t)c1Va)[0] = 0x3C;
+                    KPSafeWriteU8(c1Va, 0, 0x3C);
                     uint32_t c1ObjPre = 0; KPQueryRegionTopObjID(c1Va, &c1ObjPre, NULL);
                     mach_port_t c1Me = MACH_PORT_NULL; memory_object_size_t c1MeSz = 0x4000;
                     kern_return_t c1MeKr = makeEntryFn ? makeEntryFn(mach_task_self(), &c1MeSz, (memory_object_offset_t)c1Va, VM_PROT_READ | VM_PROT_WRITE, &c1Me, MACH_PORT_NULL) : KERN_INVALID_ARGUMENT;
@@ -995,11 +1035,12 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     io->serviceClose(c1Conn);
 
                     uint32_t c1ObjPost = 0; BOOL c1Alive = (KPQueryRegionTopObjID(c1Va, &c1ObjPost, NULL) && c1ObjPost == c1ObjPre);
-                    uint8_t c1AlB0 = (c1AlKr == KERN_SUCCESS && c1Al) ? ((volatile uint8_t *)(uintptr_t)c1Al)[0] : 0;
+                    uint8_t c1AlB0 = 0;
+                    if (c1AlKr == KERN_SUCCESS && c1Al) KPSafeReadU8(c1Al, 0, &c1AlB0);
                     uint8_t c1AlB1 = 0;
                     if (c1Alive) {
-                        ((volatile uint8_t *)(uintptr_t)c1Va)[1] = 0x7E;
-                        if (c1AlKr == KERN_SUCCESS && c1Al) c1AlB1 = ((volatile uint8_t *)(uintptr_t)c1Al)[1];
+                        KPSafeWriteU8(c1Va, 1, 0x7E);
+                        if (c1AlKr == KERN_SUCCESS && c1Al) KPSafeReadU8(c1Al, 1, &c1AlB1);
                     }
                     kp_io_connect_t c2Conn = 0;
                     uint64_t c2Hi = 0; uint32_t c2Obj = 0; uint8_t c2B0 = 0;
@@ -1008,7 +1049,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                         if (io->callMethod(c2Conn, 12, c1Args, 2, NULL, 0, NULL, NULL, c2Out, &c2Sz) == KERN_SUCCESS && c2Out[0]) {
                             c2Hi = c2Out[1] >> 32;
                             KPQueryRegionTopObjID((vm_address_t)c2Out[0], &c2Obj, NULL);
-                            c2B0 = ((volatile uint8_t *)(uintptr_t)c2Out[0])[0];
+                            KPSafeReadU8((vm_address_t)c2Out[0], 0, &c2B0);
                             io->callMethod(c2Conn, 13, &c2Hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
                             KPDeallocateIfSameObj((vm_address_t)c2Out[0], 0x4000, c2Obj);
                         }
