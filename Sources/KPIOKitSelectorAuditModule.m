@@ -2498,51 +2498,60 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     free(diagBuf);
                 }
 
-                // sel=7 (8B): { uint64 ptrHistBuf } -> GetHistogram (before/after histogram-enabled transfer)
+                // sel=7 (8B): { uint64 ptrHistBuf } -> GetHistogram after a HistogramBinMode=1 TransferSurface
+                IOSurfaceRef hDst = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+                kern_return_t hXfer = (kern_return_t)0xe00002bd;
+                if (hDst) {
+                    hXfer = fTransfer(accel, liveSurf, hDst, (__bridge CFDictionaryRef)@{
+                        @"HistogramBinMode": @1,
+                        @"HistogramOffsetX": @0,
+                        @"HistogramOffsetY": @0,
+                        @"HistogramWidth": @32,
+                        @"HistogramHeight": @32
+                    }, NULL, NULL, NULL);
+                    CFRelease(hDst);
+                }
                 uint8_t *histBuf = (uint8_t *)calloc(1, 16384);
                 kern_return_t s7Kr = (kern_return_t)0xe00002bd;
                 NSUInteger histNz = 0;
+                uint32_t histW0 = 0, histW1 = 0;
                 if (histBuf) {
                     uint64_t histPtr = (uint64_t)(uintptr_t)histBuf;
                     s7Kr = io->callMethod(m2C5, 7, NULL, 0, &histPtr, sizeof(histPtr), NULL, NULL, NULL, NULL);
                     for (size_t hi = 0; hi < 16384; hi++) {
                         if (histBuf[hi] != 0) histNz++;
                     }
+                    memcpy(&histW0, histBuf, 4);
+                    memcpy(&histW1, histBuf + 4, 4);
                     free(histBuf);
                 }
 
                 // sel=4 (32B): SetCustomFilter { f0, hTaps, hPhases, mode, vTaps, vPhases, coeffPtr }
-                // Probe tap/phase combinations for H16P hardware capabilities + caps[0..48]
+                // Sweep hTaps/vTaps (1..12) x phases (4,8,16,32) to locate H16P hardware tap/phase caps
                 typedef struct {
                     uint32_t f0; uint32_t hTaps; uint32_t hPhases;
                     uint32_t mode; uint32_t vTaps; uint32_t vPhases;
                     uint64_t coeffPtr;
                 } KPM2Filter32;
-                int16_t *coeffBuf = (int16_t *)calloc(4096, sizeof(int16_t));
+                int16_t *coeffBuf = (int16_t *)calloc(8192, sizeof(int16_t));
                 NSMutableArray<NSString *> *s4Res = [NSMutableArray array];
                 kern_return_t s4Kr = (kern_return_t)0xe00002bd;
                 if (coeffBuf) {
-                    for (size_t ci = 0; ci < 4096; ci++) coeffBuf[ci] = 0x100;
-                    const uint32_t tapPairs[][4] = {
-                        { 9, 32, 9, 32 },
-                        { 6, 32, 6, 32 },
-                        { 6, 16, 6, 16 },
-                        { 8, 32, 8, 32 },
-                        { 8, 16, 8, 16 },
-                        { 9, 16, 9, 16 },
-                        { 5, 16, 5, 16 },
-                        { 4, 16, 4, 16 }
-                    };
-                    for (size_t ti = 0; ti < sizeof(tapPairs) / sizeof(tapPairs[0]); ti++) {
-                        KPM2Filter32 f32 = {
-                            1, tapPairs[ti][0], tapPairs[ti][1],
-                            1, tapPairs[ti][2], tapPairs[ti][3],
-                            (uint64_t)(uintptr_t)coeffBuf
-                        };
-                        kern_return_t tr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
-                        if (ti == 0) s4Kr = tr;
-                        if (tr != (kern_return_t)0xe00002c2) {
-                            [s4Res addObject:[NSString stringWithFormat:@"%u,%u=0x%x", tapPairs[ti][0], tapPairs[ti][1], tr]];
+                    for (size_t ci = 0; ci < 8192; ci++) coeffBuf[ci] = 0x100;
+                    const uint32_t phases[] = { 4, 8, 16, 32 };
+                    for (uint32_t taps = 1; taps <= 12; taps++) {
+                        for (size_t pi = 0; pi < sizeof(phases) / sizeof(phases[0]); pi++) {
+                            uint32_t ph = phases[pi];
+                            KPM2Filter32 f32 = {
+                                1, taps, ph,
+                                1, taps, ph,
+                                (uint64_t)(uintptr_t)coeffBuf
+                            };
+                            kern_return_t tr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
+                            if (taps == 9 && ph == 32) s4Kr = tr;
+                            if (tr != (kern_return_t)0xe00002c2) {
+                                [s4Res addObject:[NSString stringWithFormat:@"%u,%u=0x%x", taps, ph, tr]];
+                            }
                         }
                     }
                     free(coeffBuf);
@@ -2572,12 +2581,12 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
                 if (dstComm) CFRelease(dstComm);
 
-                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(0x%x,nz=%lu) s4=(def=0x%x,hits=[%@]) commEx=[%@]\n",
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@]) commEx=[%@]\n",
                  [capsNz componentsJoinedByString:@","],
                  (unsigned)s10Kr, (unsigned)s10OobKr,
                  (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
                  (unsigned)s8Kr, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],
-                 (unsigned)s7Kr, (unsigned long)histNz,
+                 (unsigned)hXfer, (unsigned)s7Kr, (unsigned long)histNz, histW0, histW1,
                  (unsigned)s4Kr, s4Res.count ? [s4Res componentsJoinedByString:@","] : @"none",
                  [commApiExtra componentsJoinedByString:@","]];
                 io->serviceClose(m2C5);
