@@ -1633,11 +1633,32 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                             const uint64_t *nqp = (const uint64_t *)(uintptr_t)nqOut[0];
                             nqM0 = nqp[0]; nqM1 = nqp[1]; nqM2 = nqp[2];
                         }
-                        // 2) AGX cmd_id=0x10000 across cmd_types {0, 1, 2, 3, 6, 7} (desc+0x9c=8B slice before payload)
+                        // 2) AGX cmd_id=0x10000 across cmd_types {0, 1, 2, 3, 6, 7} (fresh cq per type so 0x106 doesn't poison later submits)
+                        uint32_t agxNqSt[6] = { 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU };
                         if (subHitSz > 0) {
                             const uint32_t agxTypes[6] = { 0U, 1U, 2U, 3U, 6U, 7U };
                             const uint32_t agxDataBytes[6] = { 0x40U, 0x9a8U, 0x488U, 0x268U, 0x40U, 0x40U };
+                            uint8_t *cqTmpIn = (uint8_t *)calloc(1, cqHitSz ? cqHitSz : 0x408);
                             for (int ai = 0; ai < 6; ai++) {
+                                uint32_t qIdTmp = cqId;
+                                BOOL createdTmp = NO;
+                                if (cqTmpIn && cqHitSz >= 0x408) {
+                                    uint8_t cqTmpOut[16] = {0};
+                                    size_t cqTmpOutSz = sizeof(cqTmpOut);
+                                    if (io->callMethod(gpuConn, 6, NULL, 0, cqTmpIn, cqHitSz, NULL, NULL, cqTmpOut, &cqTmpOutSz) == KERN_SUCCESS) {
+                                        uint32_t qNew = 0;
+                                        memcpy(&qNew, cqTmpOut, 4);
+                                        if (qNew != 0) {
+                                            qIdTmp = qNew;
+                                            createdTmp = YES;
+                                            if (nqKr == KERN_SUCCESS && nqId != 0) {
+                                                uint64_t snqTmp[2] = { (uint64_t)qIdTmp, (uint64_t)nqId };
+                                                io->callMethod(gpuConn, 24, snqTmp, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                                            }
+                                        }
+                                    }
+                                }
+                                uint32_t prevTail = (nqKr == KERN_SUCCESS && nqOut[0]) ? ((const uint32_t *)(uintptr_t)nqOut[0])[2] : 0;
                                 memset((void *)(uintptr_t)cmdShm[0], 0, 0x1000);
                                 uint32_t sliceBytes = 8U;
                                 uint32_t dataBytes = agxDataBytes[ai];
@@ -1655,20 +1676,53 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 kSeg[7] = kEnd;
                                 kSeg[8] = 0;
                                 memcpy(cbIn + 16, &kEnd, 4);
-                                uint64_t sc25b[4] = { (uint64_t)cqId, 0, 1, (uint64_t)subHitSz };
+                                uint64_t sc25b[4] = { (uint64_t)qIdTmp, 0, 1, (uint64_t)subHitSz };
                                 uint32_t oc25b = 1;
                                 uint64_t out25b = 0;
                                 subAgxKr[ai] = io->callMethod(gpuConn, 25, sc25b, 4, cbIn, subHitSz, &out25b, &oc25b, NULL, NULL);
                                 usleep(3000);
+                                if (nqKr == KERN_SUCCESS && nqOut[0]) {
+                                    const uint8_t *nqb = (const uint8_t *)(uintptr_t)nqOut[0];
+                                    uint32_t newTail = ((const uint32_t *)nqb)[2];
+                                    // IODataQueueMemory header is 0x0cB (queueSize, head, tail); entries are 4B size + 0x28B data
+                                    if (newTail > prevTail && (0x0cU + prevTail + 0x2cU) <= 0x1000U) {
+                                        size_t off = 0x0cU + prevTail;
+                                        memcpy(&agxNqSt[ai], nqb + off + 4 + 0x18, 4);
+                                    }
+                                }
+                                if (createdTmp) {
+                                    uint64_t delTmp = (uint64_t)qIdTmp;
+                                    io->callMethod(gpuConn, 7, &delTmp, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                                }
                             }
+                            if (cqTmpIn) free(cqTmpIn);
                         }
-                        // 3) AGX cmd_type=2 (0x488B, w3=0) and cmd_type=3 (0x268B, w3=1) fn#425 probes with IODataQueue status decode
+                        // 3) AGX cmd_type=2 (0x488B, w3=0) and cmd_type=3 (0x268B, w3=1) fn#425 probes (fresh cq per test + 0x0c IODataQueue decode)
                         if (subHitSz > 0) {
                             const char *c2Names[8] = {
                                 "c2_cnt1", "c2_max1", "c2_oob10e", "c2_hi15",
                                 "c3_cnt1", "c3_oob10e", "c3_wrap2c", "c3_wrap30"
                             };
+                            uint8_t *cqTmpIn = (uint8_t *)calloc(1, cqHitSz ? cqHitSz : 0x408);
                             for (int ci = 0; ci < 8; ci++) {
+                                uint32_t qIdTmp = cqId;
+                                BOOL createdTmp = NO;
+                                if (cqTmpIn && cqHitSz >= 0x408) {
+                                    uint8_t cqTmpOut[16] = {0};
+                                    size_t cqTmpOutSz = sizeof(cqTmpOut);
+                                    if (io->callMethod(gpuConn, 6, NULL, 0, cqTmpIn, cqHitSz, NULL, NULL, cqTmpOut, &cqTmpOutSz) == KERN_SUCCESS) {
+                                        uint32_t qNew = 0;
+                                        memcpy(&qNew, cqTmpOut, 4);
+                                        if (qNew != 0) {
+                                            qIdTmp = qNew;
+                                            createdTmp = YES;
+                                            if (nqKr == KERN_SUCCESS && nqId != 0) {
+                                                uint64_t snqTmp[2] = { (uint64_t)qIdTmp, (uint64_t)nqId };
+                                                io->callMethod(gpuConn, 24, snqTmp, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                                            }
+                                        }
+                                    }
+                                }
                                 memset((void *)(uintptr_t)cmdShm[0], 0, 0x1000);
                                 uint32_t prevTail = 0;
                                 if (nqKr == KERN_SUCCESS && nqOut[0]) {
@@ -1724,32 +1778,37 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 kSeg[7] = kEnd;
                                 kSeg[8] = 0;
                                 memcpy(cbIn + 16, &kEnd, 4);
-                                uint64_t sc25c[4] = { (uint64_t)cqId, 0, 1, (uint64_t)subHitSz };
+                                uint64_t sc25c[4] = { (uint64_t)qIdTmp, 0, 1, (uint64_t)subHitSz };
                                 uint32_t oc25c = 1;
                                 uint64_t out25c = 0;
                                 kern_return_t r2c = io->callMethod(gpuConn, 25, sc25c, 4, cbIn, subHitSz, &out25c, &oc25c, NULL, NULL);
                                 usleep(3000);
                                 uint32_t newTail = 0;
-                                uint32_t nqSt = 0xffffffffU, nqSz = 0;
+                                uint32_t nqSt0 = 0xffffffffU, nqSt1 = 0xffffffffU, nqSz0 = 0;
                                 uint64_t nqPos = 0;
                                 if (nqKr == KERN_SUCCESS && nqOut[0]) {
                                     const uint8_t *nqb = (const uint8_t *)(uintptr_t)nqOut[0];
                                     const uint32_t *nq32 = (const uint32_t *)nqb;
                                     nqPos = ((const uint64_t *)nqb)[1];
                                     newTail = nq32[2];
-                                    // IODataQueueMemory header is 0x18B; each IODataQueueEntry is 4B size + 0x28B data (status at data+0x18)
-                                    if (newTail > prevTail && newTail >= 0x2cU && (0x18U + newTail) <= 0x1000U) {
-                                        uint32_t delta = newTail - prevTail;
-                                        size_t off = (delta >= 0x2cU) ? (0x18U + newTail - 0x2cU) : (0x18U + prevTail);
-                                        if (off + 0x2cU <= 0x1000U) {
-                                            memcpy(&nqSz, nqb + off, 4);
-                                            memcpy(&nqSt, nqb + off + 4 + 0x18, 4);
+                                    // IODataQueueMemory header is 0x0cB (queueSize, head, tail); each IODataQueueEntry is 4B size + 0x28B data
+                                    if (newTail > prevTail && (0x0cU + prevTail + 0x2cU) <= 0x1000U) {
+                                        size_t off0 = 0x0cU + prevTail;
+                                        memcpy(&nqSz0, nqb + off0, 4);
+                                        memcpy(&nqSt0, nqb + off0 + 4 + 0x18, 4);
+                                        if ((newTail - prevTail) >= 0x58U && (off0 + 0x58U) <= 0x1000U) {
+                                            memcpy(&nqSt1, nqb + off0 + 0x2cU + 4 + 0x18, 4);
                                         }
                                     }
                                 }
-                                [c2Res addObject:[NSString stringWithFormat:@"%s=0x%x(st=0x%x,sz=0x%x,nq=0x%llx)",
-                                                  c2Names[ci], r2c, nqSt, nqSz, nqPos]];
+                                if (createdTmp) {
+                                    uint64_t delTmp = (uint64_t)qIdTmp;
+                                    io->callMethod(gpuConn, 7, &delTmp, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                                }
+                                [c2Res addObject:[NSString stringWithFormat:@"%s=0x%x(st=0x%x/0x%x,sz=0x%x,tail=0x%x,nq=0x%llx)",
+                                                  c2Names[ci], r2c, nqSt0, nqSt1, nqSz0, newTail, nqPos]];
                             }
+                            if (cqTmpIn) free(cqTmpIn);
                         }
                         free(cbIn);
                     }
@@ -1774,11 +1833,12 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 uint64_t delSc = (uint64_t)cqId;
                 io->callMethod(gpuConn, 7, &delSc, 1, NULL, 0, NULL, NULL, NULL, NULL);
             }
-            [report appendFormat:@"  IOGPU deep: getters=[s2=0x%x(w=%x,%x,%x),s3=0x%x(0x%llx),s4=0x%x,s5=0x%x,s16=0x%x(0x%llx),s17=0x%x(0x%x),s21=0x%x] sel6(sz=%u,kr=0x%x,qid=%u,shm=0x%llx) sel14(kr=0x%x,nq=%u,shm=0x%llx) sel24=0x%x sel8(t=0x%x,in=%u,out=%u,kr=0x%x,rid=%u) sel25(sz=%u,kr=0x%x,out=0x%llx,agx=[0:%x,1:%x,2:%x,3:%x,6:%x,7:%x],nqM=[0x%llx,0x%llx,0x%llx],nq=[0x%llx,0x%llx,0x%llx])\n",
+            [report appendFormat:@"  IOGPU deep: getters=[s2=0x%x(w=%x,%x,%x),s3=0x%x(0x%llx),s4=0x%x,s5=0x%x,s16=0x%x(0x%llx),s17=0x%x(0x%x),s21=0x%x] sel6(sz=%u,kr=0x%x,qid=%u,shm=0x%llx) sel14(kr=0x%x,nq=%u,shm=0x%llx) sel24=0x%x sel8(t=0x%x,in=%u,out=%u,kr=0x%x,rid=%u) sel25(sz=%u,kr=0x%x,out=0x%llx,agx=[0:%x(0x%x),1:%x(0x%x),2:%x(0x%x),3:%x(0x%x),6:%x(0x%x),7:%x(0x%x)],nqM=[0x%llx,0x%llx,0x%llx],nq=[0x%llx,0x%llx,0x%llx])\n",
              gk2, g2w0, g2w1, g2w2, gk3, gOut3, gk4, gk5, gk16, gOut16, gk17, gOut17, gk21,
              cqHitSz, cqKr, cqId, cqShm, nqKr, nqId, nqOut[0], setNqKr,
              resTypeHit, resHitInSz, resHitOutSz, resKr, resId, subHitSz, subKr, subOutSc,
-             subAgxKr[0], subAgxKr[1], subAgxKr[2], subAgxKr[3], subAgxKr[4], subAgxKr[5],
+             subAgxKr[0], agxNqSt[0], subAgxKr[1], agxNqSt[1], subAgxKr[2], agxNqSt[2],
+             subAgxKr[3], agxNqSt[3], subAgxKr[4], agxNqSt[4], subAgxKr[5], agxNqSt[5],
              nqM0, nqM1, nqM2, nqQ0, nqQ1, nqQ2];
             if (c2Res.count > 0) {
                 [report appendFormat:@"  IOGPU cmd_type2: [%@]\n", [c2Res componentsJoinedByString:@", "]];
