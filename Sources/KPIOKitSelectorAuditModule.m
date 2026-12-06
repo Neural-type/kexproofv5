@@ -1482,6 +1482,117 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             [report appendFormat:@"  IOGPU t=1 combos(tokKr=0x%x): sel42(sh=0x%x,tk=0x%x) sel32(hi=0x%x) sel33(hi=0x%x) sel34(idx=0x%x,tk=0x%x) sel8(96=0x%x,104=0x%x) sel54(1=0x%x,2=0x%x)\n",
              pTokKr, k42_sh, k42_tk, k32_sh, k33_sh, k34_idx, k34_tok, k8_96, k8_104, k54_1, k54_2];
         }
+        // IOGPUDeviceUserClient::sMethods deep queue/resource/submit pipeline (27.0.1->27.2 processKernelCommand/performMappings)
+        {
+            uint8_t gOut2[536] = {0}, gOut4[32] = {0}, gOut5[16] = {0}, gOut21[48] = {0};
+            uint64_t gOut3 = 0, gOut16 = 0; uint32_t gOut17 = 0;
+            size_t gs2 = sizeof(gOut2), gs3 = sizeof(gOut3), gs4 = sizeof(gOut4), gs5 = sizeof(gOut5), gs16 = sizeof(gOut16), gs17 = sizeof(gOut17), gs21 = sizeof(gOut21);
+            kern_return_t gk2 = io->callMethod(gpuConn, 2, NULL, 0, NULL, 0, NULL, NULL, gOut2, &gs2);
+            kern_return_t gk3 = io->callMethod(gpuConn, 3, NULL, 0, NULL, 0, NULL, NULL, &gOut3, &gs3);
+            kern_return_t gk4 = io->callMethod(gpuConn, 4, NULL, 0, NULL, 0, NULL, NULL, gOut4, &gs4);
+            kern_return_t gk5 = io->callMethod(gpuConn, 5, NULL, 0, NULL, 0, NULL, NULL, gOut5, &gs5);
+            kern_return_t gk16 = io->callMethod(gpuConn, 16, NULL, 0, NULL, 0, NULL, NULL, &gOut16, &gs16);
+            kern_return_t gk17 = io->callMethod(gpuConn, 17, NULL, 0, NULL, 0, NULL, NULL, &gOut17, &gs17);
+            kern_return_t gk21 = io->callMethod(gpuConn, 21, NULL, 0, NULL, 0, NULL, NULL, gOut21, &gs21);
+            uint32_t g2w0 = 0, g2w1 = 0, g2w2 = 0;
+            memcpy(&g2w0, gOut2, 4); memcpy(&g2w1, gOut2 + 4, 4); memcpy(&g2w2, gOut2 + 8, 4);
+
+            // Sweep sel[6] (s_new_command_queue): stIn >= 0x408, stOut=16
+            uint8_t *cqIn = (uint8_t *)calloc(1, 0x700);
+            uint8_t cqOut[16] = {0};
+            uint32_t cqHitSz = 0, cqId = 0;
+            kern_return_t cqKr = (kern_return_t)0xe00002c2;
+            uint64_t cqShm = 0;
+            if (cqIn) {
+                for (size_t qsz = 0x408; qsz <= 0x600; qsz += 8) {
+                    memset(cqOut, 0, sizeof(cqOut));
+                    size_t cqOutSz = sizeof(cqOut);
+                    kern_return_t r = io->callMethod(gpuConn, 6, NULL, 0, cqIn, qsz, NULL, NULL, cqOut, &cqOutSz);
+                    if (r != (kern_return_t)0xe00002c2 && r != (kern_return_t)0xe00002c7) {
+                        cqHitSz = (uint32_t)qsz;
+                        cqKr = r;
+                        memcpy(&cqId, cqOut, 4);
+                        memcpy(&cqShm, cqOut + 8, 8);
+                        break;
+                    }
+                }
+                free(cqIn);
+            }
+
+            // Sweep sel[8] (s_new_resource): stIn 88..256, stOut=4096
+            uint8_t *resIn = (uint8_t *)calloc(1, 256);
+            uint8_t *resOut = (uint8_t *)calloc(1, 4096);
+            uint32_t resHitInSz = 0, resHitOutSz = 0, resId = 0;
+            kern_return_t resKr = (kern_return_t)0xe00002be;
+            if (resIn && resOut) {
+                // flags=0 (anonymous/CPU-accessible GPU buffer), size=16384 at +0x48 and +0x50
+                uint64_t rSzVal = 16384;
+                memcpy(resIn + 0x48, &rSzVal, 8);
+                memcpy(resIn + 0x50, &rSzVal, 8);
+                for (size_t rsz = 88; rsz <= 256; rsz += 8) {
+                    size_t ro = 4096;
+                    kern_return_t r = io->callMethod(gpuConn, 8, NULL, 0, resIn, rsz, NULL, NULL, resOut, &ro);
+                    if (r != (kern_return_t)0xe00002c2 && r != (kern_return_t)0xe00002be && r != (kern_return_t)0xe00002c7) {
+                        resHitInSz = (uint32_t)rsz;
+                        resHitOutSz = (uint32_t)ro;
+                        resKr = r;
+                        memcpy(&resId, resOut + 0x28, 4);
+                        break;
+                    }
+                }
+            }
+            if (resIn) free(resIn);
+            if (resOut) free(resOut);
+
+            // If sel[6] created a queue, allocate cmdShm + segShm via sel[12] and sweep sel[25] (s_submit_command_buffers)
+            uint32_t subHitSz = 0;
+            kern_return_t subKr = (kern_return_t)0xe00002c7;
+            uint64_t subOutSc = 0;
+            if (cqKr == KERN_SUCCESS && cqId != 0) {
+                uint64_t sArgs[2] = { 0x4000, 0 };
+                uint64_t cmdShm[2] = {0}, segShm[2] = {0};
+                size_t cmdSz = sizeof(cmdShm), segSz = sizeof(segShm);
+                kern_return_t c1 = io->callMethod(gpuConn, 12, sArgs, 2, NULL, 0, NULL, NULL, cmdShm, &cmdSz);
+                kern_return_t c2 = io->callMethod(gpuConn, 12, sArgs, 2, NULL, 0, NULL, NULL, segShm, &segSz);
+                if (c1 == KERN_SUCCESS && c2 == KERN_SUCCESS && cmdShm[0] && segShm[0]) {
+                    uint32_t *kCmd = (uint32_t *)(uintptr_t)cmdShm[0];
+                    // Command 0: cmd_id=14 (4B payload => 12B total) with invalid/small payload to exercise processKernelCommand safely
+                    kCmd[0] = 14; kCmd[1] = 12; kCmd[2] = 0;
+                    uint8_t *cbIn = (uint8_t *)calloc(1, 512);
+                    if (cbIn) {
+                        uint32_t cmdShmId = (uint32_t)(cmdShm[1] >> 32);
+                        uint32_t segShmId = (uint32_t)(segShm[1] >> 32);
+                        memcpy(cbIn + 0, &cmdShmId, 4);
+                        memcpy(cbIn + 4, &segShmId, 4);
+                        uint32_t kEnd = 12;
+                        memcpy(cbIn + 16, &kEnd, 4);
+                        for (size_t cbs = 0x18; cbs <= 0x120; cbs += 8) {
+                            uint64_t sc25[4] = { (uint64_t)cqId, 0, 1, (uint64_t)cbs };
+                            uint32_t oc25 = 1;
+                            uint64_t out25 = 0;
+                            kern_return_t sr = io->callMethod(gpuConn, 25, sc25, 4, cbIn, cbs, &out25, &oc25, NULL, NULL);
+                            if (sr != (kern_return_t)0xe00002c2 && sr != (kern_return_t)0xe00002c7) {
+                                subHitSz = (uint32_t)cbs;
+                                subKr = sr;
+                                subOutSc = out25;
+                                break;
+                            }
+                        }
+                        free(cbIn);
+                    }
+                    uint32_t o1 = 0, o2 = 0;
+                    KPQueryRegionTopObjID((vm_address_t)cmdShm[0], &o1, NULL);
+                    KPQueryRegionTopObjID((vm_address_t)segShm[0], &o2, NULL);
+                    KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)cmdShm[0], cmdShm[1], 0x4000, o1);
+                    KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)segShm[0], segShm[1], 0x4000, o2);
+                }
+                uint64_t delSc = (uint64_t)cqId;
+                io->callMethod(gpuConn, 7, &delSc, 1, NULL, 0, NULL, NULL, NULL, NULL);
+            }
+            [report appendFormat:@"  IOGPU deep: getters=[s2=0x%x(w=%x,%x,%x),s3=0x%x(0x%llx),s4=0x%x,s5=0x%x,s16=0x%x(0x%llx),s17=0x%x(0x%x),s21=0x%x] sel6(sz=%u,kr=0x%x,qid=%u,shm=0x%llx) sel8(in=%u,out=%u,kr=0x%x,rid=%u) sel25(sz=%u,kr=0x%x,out=0x%llx)\n",
+             gk2, g2w0, g2w1, g2w2, gk3, gOut3, gk4, gk5, gk16, gOut16, gk17, gOut17, gk21,
+             cqHitSz, cqKr, cqId, cqShm, resHitInSz, resHitOutSz, resKr, resId, subHitSz, subKr, subOutSc];
+        }
         if (pTokKr == KERN_SUCCESS && pTok[0]) {
             io->callMethod(gpuConn, 41, &pTok[0], 1, NULL, 0, NULL, NULL, NULL, NULL);
         }
@@ -1736,10 +1847,26 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         }
         NSMutableArray<NSString *> *hidHits = [NSMutableArray array];
         for (uint32_t sel = 0; sel <= 15; sel++) {
-            uint64_t in1 = 0, out1[2] = {0}; uint32_t oc = 2;
-            kern_return_t hr = io->callMethod(hidC, sel, &in1, 1, NULL, 0, out1, &oc, NULL, NULL);
-            if (hr != (kern_return_t)0xe00002c7 && hr != (kern_return_t)0xe00002c2) {
-                [hidHits addObject:[NSString stringWithFormat:@"%u=0x%x(oc=%u,v=0x%llx)", sel, hr, oc, out1[0]]];
+            BOOL hit = NO;
+            for (uint32_t scCnt = 1; scCnt <= 4 && !hit; scCnt++) {
+                uint64_t inSc[4] = {0}, outSc[4] = {0}; uint32_t oc = 4;
+                kern_return_t hr = io->callMethod(hidC, sel, inSc, scCnt, NULL, 0, outSc, &oc, NULL, NULL);
+                if (hr != (kern_return_t)0xe00002c7 && hr != (kern_return_t)0xe00002c2) {
+                    [hidHits addObject:[NSString stringWithFormat:@"%u(%usc)=0x%x(oc=%u,v=0x%llx)", sel, scCnt, hr, oc, outSc[0]]];
+                    hit = YES;
+                }
+            }
+            if (!hit) {
+                uint8_t hIn[128] = {0}, hOut[256] = {0};
+                size_t hStSzs[] = { 8, 16, 24, 32, 64, 128 };
+                for (size_t hi = 0; hi < sizeof(hStSzs) / sizeof(hStSzs[0]) && !hit; hi++) {
+                    size_t ho = sizeof(hOut);
+                    kern_return_t hr = io->callMethod(hidC, sel, NULL, 0, hIn, hStSzs[hi], NULL, NULL, hOut, &ho);
+                    if (hr != (kern_return_t)0xe00002c7 && hr != (kern_return_t)0xe00002c2) {
+                        [hidHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(ost=%zu)", sel, hStSzs[hi], hr, ho]];
+                        hit = YES;
+                    }
+                }
             }
         }
         [report appendFormat:@"  IOHID t=2 map=[%@] sel(0..15)=[%@]\n",
@@ -2526,11 +2653,26 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     free(histBuf);
                 }
 
-                // sel=4 (32B): SetCustomFilter { f0, hTaps, hPhases, mode, vTaps, vPhases, coeffPtr }
-                // sMethods[4] (0xfffffff007f99f60): flags=3 (kIOUCScalarIStructI), stIn=32, scIn=0; sweep asymmetric (hTaps,hPhases)x(vTaps,vPhases)
+                // sel=1 (stIn=432) and sel=6 (stIn=4008, u32[0]<=1000, u8[4004]!=0) exact sizes from sMethods
+                uint8_t *s1In432 = (uint8_t *)calloc(1, 432);
+                kern_return_t s1Kr = (kern_return_t)0xe00002bd;
+                if (s1In432) {
+                    s1Kr = io->callMethod(m2C5, 1, NULL, 0, s1In432, 432, NULL, NULL, NULL, NULL);
+                    free(s1In432);
+                }
+                uint8_t *s6In4008 = (uint8_t *)calloc(1, 4008);
+                kern_return_t s6Kr = (kern_return_t)0xe00002bd;
+                if (s6In4008) {
+                    s6In4008[4004] = 1;
+                    s6Kr = io->callMethod(m2C5, 6, NULL, 0, s6In4008, 4008, NULL, NULL, NULL, NULL);
+                    free(s6In4008);
+                }
+
+                // sel=4 (32B): SetCustomFilter { vRatio(0), vTaps(4), vPhases(8), hRatio(12), hTaps(16), hPhases(20), coeffPtr(24) }
+                // Sweep taps={2..12} x phases={4,8,16,32,64} (symmetric first, then asymmetric over {4,5,6,8,9}x{8,16,32,64})
                 typedef struct {
-                    uint32_t f0; uint32_t hTaps; uint32_t hPhases;
-                    uint32_t mode; uint32_t vTaps; uint32_t vPhases;
+                    uint32_t vRatio; uint32_t vTaps; uint32_t vPhases;
+                    uint32_t hRatio; uint32_t hTaps; uint32_t hPhases;
                     uint64_t coeffPtr;
                 } KPM2Filter32;
                 vm_address_t coeffAddr = 0;
@@ -2539,23 +2681,30 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 if (vm_allocate(mach_task_self(), &coeffAddr, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && coeffAddr) {
                     int16_t *coeffBuf = (int16_t *)(uintptr_t)coeffAddr;
                     for (size_t ci = 0; ci < 32768; ci++) coeffBuf[ci] = 0x100;
-                    const uint32_t tapsList[] = { 4, 8, 9 };
-                    const uint32_t phases[] = { 16, 32 };
-                    for (size_t hti = 0; hti < sizeof(tapsList) / sizeof(tapsList[0]); hti++) {
-                        for (size_t hpi = 0; hpi < sizeof(phases) / sizeof(phases[0]); hpi++) {
-                            for (size_t vti = 0; vti < sizeof(tapsList) / sizeof(tapsList[0]); vti++) {
-                                for (size_t vpi = 0; vpi < sizeof(phases) / sizeof(phases[0]); vpi++) {
-                                    uint32_t ht = tapsList[hti], hp = phases[hpi];
-                                    uint32_t vt = tapsList[vti], vp = phases[vpi];
-                                    KPM2Filter32 f32 = {
-                                        1, ht, hp,
-                                        1, vt, vp,
-                                        (uint64_t)coeffAddr
-                                    };
-                                    kern_return_t tr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
-                                    if (ht == 9 && hp == 32 && vt == 9 && vp == 32) s4Kr = tr;
-                                    if (tr != (kern_return_t)0xe00002c2 && s4Res.count < 8) {
-                                        [s4Res addObject:[NSString stringWithFormat:@"%ux%u/%ux%u=0x%x", ht, hp, vt, vp, tr]];
+                    const uint32_t symTaps[] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 };
+                    const uint32_t symPhases[] = { 4, 8, 16, 32, 64 };
+                    for (size_t ti = 0; ti < sizeof(symTaps) / sizeof(symTaps[0]); ti++) {
+                        for (size_t pi = 0; pi < sizeof(symPhases) / sizeof(symPhases[0]); pi++) {
+                            KPM2Filter32 f32 = { 1, symTaps[ti], symPhases[pi], 1, symTaps[ti], symPhases[pi], (uint64_t)coeffAddr };
+                            kern_return_t tr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
+                            if (symTaps[ti] == 9 && symPhases[pi] == 32) s4Kr = tr;
+                            if (tr != (kern_return_t)0xe00002c2 && s4Res.count < 8) {
+                                [s4Res addObject:[NSString stringWithFormat:@"sym(%ux%u)=0x%x", symTaps[ti], symPhases[pi], tr]];
+                            }
+                        }
+                    }
+                    if (s4Res.count == 0) {
+                        const uint32_t aTaps[] = { 4, 5, 6, 8, 9 };
+                        const uint32_t aPhases[] = { 8, 16, 32, 64 };
+                        for (size_t hti = 0; hti < sizeof(aTaps) / sizeof(aTaps[0]) && s4Res.count < 8; hti++) {
+                            for (size_t hpi = 0; hpi < sizeof(aPhases) / sizeof(aPhases[0]) && s4Res.count < 8; hpi++) {
+                                for (size_t vti = 0; vti < sizeof(aTaps) / sizeof(aTaps[0]) && s4Res.count < 8; vti++) {
+                                    for (size_t vpi = 0; vpi < sizeof(aPhases) / sizeof(aPhases[0]) && s4Res.count < 8; vpi++) {
+                                        KPM2Filter32 f32 = { 1, aTaps[vti], aPhases[vpi], 1, aTaps[hti], aPhases[hpi], (uint64_t)coeffAddr };
+                                        kern_return_t tr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
+                                        if (tr != (kern_return_t)0xe00002c2) {
+                                            [s4Res addObject:[NSString stringWithFormat:@"v(%ux%u)/h(%ux%u)=0x%x", aTaps[vti], aPhases[vpi], aTaps[hti], aPhases[hpi], tr]];
+                                        }
                                     }
                                 }
                             }
@@ -2588,8 +2737,9 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
                 if (dstComm) CFRelease(dstComm);
 
-                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@]) commEx=[%@]\n",
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432)=0x%x s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@]) commEx=[%@]\n",
                  [capsNz componentsJoinedByString:@","],
+                 (unsigned)s1Kr, (unsigned)s6Kr,
                  (unsigned)s10Kr, (unsigned)s10OobKr,
                  (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
                  (unsigned)s8Kr, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],

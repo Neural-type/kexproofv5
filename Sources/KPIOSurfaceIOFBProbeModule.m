@@ -382,6 +382,18 @@
                         kern_return_t remKr = io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
                         kern_return_t rem2Kr = io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
 
+                        // Also re-check sel[32] on srConn itself (where lu4=0x0 succeeded)
+                        uint64_t shVaAfterLu = 0; uint32_t shCntAfterLu = 1;
+                        kern_return_t kShAfterLu = io->callMethod(srConn, 32, NULL, 0, NULL, 0, &shVaAfterLu, &shCntAfterLu, NULL, NULL);
+                        NSUInteger nzConn1 = 0; uint64_t slotConn1 = 0;
+                        if (kShAfterLu == KERN_SUCCESS && shVaAfterLu) {
+                            const uint64_t *p1 = (const uint64_t *)(uintptr_t)shVaAfterLu;
+                            for (NSUInteger si = 0; si < 2048; si++) {
+                                if (p1[si] != 0) nzConn1++;
+                            }
+                            if (realSid < 2048) slotConn1 = p1[realSid];
+                        }
+
                         // Safe post-close lifecycle check on isolated srConnB with fresh probeSurfB (bind -> register -> close -> probe)
                         kp_io_connect_t srConnB = 0;
                         kern_return_t bLuKr = KERN_FAILURE, bAddKr = KERN_FAILURE, bCloseKr = KERN_FAILURE, cAddKr = KERN_FAILURE;
@@ -409,9 +421,10 @@
                         }
                         if (probeSurfB) CFRelease(probeSurfB);
 
-                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x closeB=(lu=0x%x,add=0x%x,cls=0x%x,post=0x%x)\n",
+                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) closeB=(lu=0x%x,add=0x%x,cls=0x%x,post=0x%x)\n",
                          luKr, nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, (unsigned)firstMsgSz,
-                         rxQ[0], rxQ[1], rxQ[2], rxQ[3], remKr, rem2Kr, bLuKr, bAddKr, bCloseKr, cAddKr];
+                         rxQ[0], rxQ[1], rxQ[2], rxQ[3], remKr, rem2Kr, kShAfterLu, (unsigned long)nzConn1, slotConn1,
+                         bLuKr, bAddKr, bCloseKr, cAddKr];
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_SEND, -1);
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_RECEIVE, -1);
                     } else if (wakePort != MACH_PORT_NULL) {
@@ -419,18 +432,20 @@
                     }
                     if (luOut) free(luOut);
                 }
-                // Check sel[32] shared page after sel=4 lookup_surface + useCount on a dedicated connection and fresh surface
+                // Check sel[32] shared page after sel=4 lookup_surface + useCount on a dedicated connection and global fresh surface
                 kp_io_connect_t srConn32 = 0;
-                IOSurfaceRef surf32 = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+                NSMutableDictionary *gProps = [props mutableCopy];
+                gProps[@"IOSurfaceIsGlobal"] = @YES;
+                IOSurfaceRef surf32 = IOSurfaceCreate((__bridge CFDictionaryRef)gProps);
                 uint32_t sid32 = surf32 ? IOSurfaceGetID(surf32) : realSid;
                 if (io->serviceOpen(srSvc, mach_task_self(), 0, &srConn32) == KERN_SUCCESS && srConn32) {
                     uint64_t luIn32 = (uint64_t)sid32;
                     uint8_t *luOut32 = (uint8_t *)calloc(1, 0xc68);
                     size_t luSz32 = 0xc68;
+                    kern_return_t kLu32 = luOut32 ? io->callMethod(srConn32, 4, &luIn32, 1, NULL, 0, NULL, NULL, luOut32, &luSz32) : (kern_return_t)0xe00002bd;
                     uint64_t shVa32 = 0;
                     uint32_t shCnt32 = 1;
                     kern_return_t kSh32 = io->callMethod(srConn32, 32, NULL, 0, NULL, 0, &shVa32, &shCnt32, NULL, NULL);
-                    kern_return_t kLu32 = luOut32 ? io->callMethod(srConn32, 4, &luIn32, 1, NULL, 0, NULL, NULL, luOut32, &luSz32) : (kern_return_t)0xe00002bd;
                     uint64_t ucSc32[2] = { (uint64_t)sid32, 0 };
                     uint32_t lk32Seed = 0;
                     if (surf32) IOSurfaceLock(surf32, 0, &lk32Seed);
