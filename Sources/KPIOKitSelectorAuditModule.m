@@ -1666,7 +1666,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 uint32_t totalBytes = 8U + 0xc0U + sliceBytes + dataBytes;
                                 uint32_t *ac = (uint32_t *)(uintptr_t)cmdShm[0];
                                 ac[0] = 0x10000U;
-                                ac[1] = 0U;
+                                ac[1] = totalBytes;
                                 uint8_t *desc = (uint8_t *)(uintptr_t)(cmdShm[0] + 8);
                                 memcpy(desc + 0x9c, &sliceBytes, 4);
                                 memcpy(desc + 0xa0, &ctype, 4);
@@ -1735,7 +1735,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 uint32_t totalBytes = 8U + 0xc0U + sliceBytes + dataBytes;
                                 uint32_t *ac = (uint32_t *)(uintptr_t)cmdShm[0];
                                 ac[0] = 0x10000U;
-                                ac[1] = 0U;
+                                ac[1] = totalBytes;
                                 uint8_t *desc = (uint8_t *)(uintptr_t)(cmdShm[0] + 8);
                                 memcpy(desc + 0x9c, &sliceBytes, 4);
                                 memcpy(desc + 0xa0, &ctype, 4);
