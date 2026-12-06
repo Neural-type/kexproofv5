@@ -720,10 +720,11 @@
                         mach_port_t so2 = MACH_PORT_NULL;
                         kern_return_t q2 = vm_region_64(mach_task_self(), &sa2, &ssz2, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&si2, &sc2, &so2);
                         if (so2 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), so2);
-                        [shmemSelHits addObject:[NSString stringWithFormat:@"%u(f1=0x%x,i1=0x%x,f2=0x%x,i2=0x%x,ref=%u->%u,vm=0x%x)",
-                                                 sel, rFull1, rIdx1, rFull2, rIdx2,
-                                                 (unsigned)lastRef, (unsigned)si2.ref_count, q2]];
-                        lastRef = si2.ref_count;
+                        BOOL exact = (q2 == KERN_SUCCESS && sa2 == (vm_address_t)shProbeOut[0]);
+                        [shmemSelHits addObject:[NSString stringWithFormat:@"%u(f1=0x%x,i1=0x%x,f2=0x%x,i2=0x%x,ex=%d,ref=%u->%u,vm=0x%x)",
+                                                 sel, rFull1, rIdx1, rFull2, rIdx2, (int)exact,
+                                                 (unsigned)lastRef, (unsigned)(exact ? si2.ref_count : 0), q2]];
+                        if (exact) lastRef = si2.ref_count;
                     }
                 }
                 if (ssz && sa == (vm_address_t)shProbeOut[0]) vm_deallocate(mach_task_self(), sa, ssz);
@@ -775,6 +776,123 @@
              [s12Flags componentsJoinedByString:@"; "]];
             [report appendFormat:@"  IOGPU shmem sel(0..55): [%@]\n",
              shmemSelHits.count ? [shmemSelHits componentsJoinedByString:@"; "] : @"none"];
+
+            // Deep lifecycle probe for IOGPU sel[12] + sel[13]: alias survival across release & slot reuse
+            typedef kern_return_t (*KPSel13MakeMemEntryFn)(vm_map_t, memory_object_size_t *, memory_object_offset_t, vm_prot_t, mach_port_t *, mach_port_t);
+            typedef kern_return_t (*KPSel13VmMapFn)(vm_map_t, vm_address_t *, vm_size_t, vm_address_t, int, mach_port_t, vm_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
+            KPSel13MakeMemEntryFn makeEntryFn = (KPSel13MakeMemEntryFn)dlsym(RTLD_DEFAULT, "mach_make_memory_entry_64");
+            KPSel13VmMapFn vmMapFn = (KPSel13VmMapFn)dlsym(RTLD_DEFAULT, "vm_map");
+            uint64_t l12Args[2] = { 0x4000, 0 }, l12Out[2] = {0}; size_t l12Sz = sizeof(l12Out);
+            kern_return_t l12Kr = io->callMethod(gpuConn, 12, l12Args, 2, NULL, 0, NULL, NULL, l12Out, &l12Sz);
+            if (l12Kr == KERN_SUCCESS && l12Out[0] != 0) {
+                uint64_t shId = l12Out[1];
+                uint64_t shHi = shId >> 32;
+                vm_address_t origVa = (vm_address_t)l12Out[0];
+                ((volatile uint8_t *)(uintptr_t)origVa)[0] = 0xA5;
+
+                vm_address_t qa = origVa; vm_size_t qsz = 0;
+                vm_region_extended_info_data_t qiPre = {0}; mach_msg_type_number_t qc = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t qo = MACH_PORT_NULL;
+                kern_return_t qPreKr = vm_region_64(mach_task_self(), &qa, &qsz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&qiPre, &qc, &qo);
+                if (qo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qo);
+                BOOL preExact = (qPreKr == KERN_SUCCESS && qa == origVa);
+
+                mach_port_t mePort = MACH_PORT_NULL;
+                memory_object_size_t meSz = 0x4000;
+                kern_return_t meKr = makeEntryFn ? makeEntryFn(mach_task_self(), &meSz, (memory_object_offset_t)origVa, VM_PROT_READ | VM_PROT_WRITE, &mePort, MACH_PORT_NULL) : KERN_INVALID_ARGUMENT;
+                vm_address_t mapVa = 0;
+                kern_return_t mapKr = (meKr == KERN_SUCCESS && mePort != MACH_PORT_NULL && vmMapFn) ?
+                    vmMapFn(mach_task_self(), &mapVa, 0x4000, 0, VM_FLAGS_ANYWHERE, mePort, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+                uint8_t mapB0Pre = (mapKr == KERN_SUCCESS && mapVa) ? ((volatile uint8_t *)(uintptr_t)mapVa)[0] : 0;
+
+                vm_address_t remVa = 0; vm_prot_t remCur = 0, remMax = 0;
+                kern_return_t remKr = vm_remap(mach_task_self(), &remVa, 0x4000, 0, VM_FLAGS_ANYWHERE, mach_task_self(), origVa, FALSE, &remCur, &remMax, VM_INHERIT_NONE);
+                uint8_t remB0Pre = (remKr == KERN_SUCCESS && remVa) ? ((volatile uint8_t *)(uintptr_t)remVa)[0] : 0;
+
+                qa = origVa; qsz = 0; qc = VM_REGION_EXTENDED_INFO_COUNT; qo = MACH_PORT_NULL;
+                vm_region_extended_info_data_t qiMid = {0};
+                vm_region_64(mach_task_self(), &qa, &qsz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&qiMid, &qc, &qo);
+                if (qo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qo);
+
+                kern_return_t r13_1 = io->callMethod(gpuConn, 13, &shHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                qa = origVa; qsz = 0; qc = VM_REGION_EXTENDED_INFO_COUNT; qo = MACH_PORT_NULL;
+                vm_region_extended_info_data_t qiPost1 = {0};
+                kern_return_t qPost1Kr = vm_region_64(mach_task_self(), &qa, &qsz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&qiPost1, &qc, &qo);
+                if (qo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qo);
+                BOOL postExact = (qPost1Kr == KERN_SUCCESS && qa == origVa);
+
+                uint8_t mapB0Post = 0, remB0Post = 0;
+                uint32_t mapRefPost = 0, remRefPost = 0;
+                BOOL mapExactPost = NO, remExactPost = NO;
+                if (mapKr == KERN_SUCCESS && mapVa) {
+                    vm_address_t ma2 = mapVa; vm_size_t msz2 = 0; vm_region_extended_info_data_t mi2 = {0}; mach_msg_type_number_t mc2 = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t mo2 = MACH_PORT_NULL;
+                    kern_return_t mk2 = vm_region_64(mach_task_self(), &ma2, &msz2, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&mi2, &mc2, &mo2);
+                    if (mo2 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mo2);
+                    mapExactPost = (mk2 == KERN_SUCCESS && ma2 == mapVa);
+                    mapRefPost = mi2.ref_count;
+                    if (mapExactPost && (mi2.protection & VM_PROT_READ)) mapB0Post = ((volatile uint8_t *)(uintptr_t)mapVa)[0];
+                    if (mapExactPost && (mi2.protection & VM_PROT_WRITE)) ((volatile uint8_t *)(uintptr_t)mapVa)[1] = 0x5B;
+                }
+                if (remKr == KERN_SUCCESS && remVa) {
+                    vm_address_t ra2 = remVa; vm_size_t rsz2 = 0; vm_region_extended_info_data_t ri2 = {0}; mach_msg_type_number_t rc2 = VM_REGION_EXTENDED_INFO_COUNT; mach_port_t ro2 = MACH_PORT_NULL;
+                    kern_return_t rk2 = vm_region_64(mach_task_self(), &ra2, &rsz2, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&ri2, &rc2, &ro2);
+                    if (ro2 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro2);
+                    remExactPost = (rk2 == KERN_SUCCESS && ra2 == remVa);
+                    remRefPost = ri2.ref_count;
+                    if (remExactPost && (ri2.protection & VM_PROT_READ)) remB0Post = ((volatile uint8_t *)(uintptr_t)remVa)[0];
+                }
+                uint8_t mapB1FromRem = (remExactPost && (remCur & VM_PROT_READ)) ? ((volatile uint8_t *)(uintptr_t)remVa)[1] : 0;
+
+                kern_return_t r13_2 = io->callMethod(gpuConn, 13, &shHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                uint64_t l12ReOut[2] = {0}; size_t l12ReSz = sizeof(l12ReOut);
+                kern_return_t l12ReKr = io->callMethod(gpuConn, 12, l12Args, 2, NULL, 0, NULL, NULL, l12ReOut, &l12ReSz);
+                if (l12ReKr == KERN_SUCCESS && l12ReOut[0]) {
+                    uint64_t reHi = l12ReOut[1] >> 32;
+                    io->callMethod(gpuConn, 13, &reHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                    vm_deallocate(mach_task_self(), (vm_address_t)l12ReOut[0], 0x4000);
+                }
+
+                [report appendFormat:@"  IOGPU sel13 lifecycle: h=0x%llx(hi=0x%llx) pre=(ex=%d,ref=%u) me=0x%x/map=0x%x(b0=0x%02x) rem=0x%x(b0=0x%02x) midRef=%u | s13=(0x%x,dup=0x%x) postVa=(ex=%d,ref=%u) postAlias=(mapEx=%d,ref=%u,b0=0x%02x | remEx=%d,ref=%u,b0=0x%02x,b1=0x%02x) reuseHi=0x%llx(kr=0x%x)\n",
+                 shId, shHi, (int)preExact, (unsigned)qiPre.ref_count,
+                 meKr, mapKr, mapB0Pre, remKr, remB0Pre, (unsigned)qiMid.ref_count,
+                 r13_1, r13_2, (int)postExact, (unsigned)(postExact ? qiPost1.ref_count : 0),
+                 (int)mapExactPost, (unsigned)mapRefPost, mapB0Post,
+                 (int)remExactPost, (unsigned)remRefPost, remB0Post, mapB1FromRem,
+                 l12ReKr == KERN_SUCCESS ? (l12ReOut[1] >> 32) : 0ULL, l12ReKr];
+
+                if (mapExactPost && mapVa) vm_deallocate(mach_task_self(), mapVa, 0x4000);
+                if (remExactPost && remVa) vm_deallocate(mach_task_self(), remVa, 0x4000);
+                if (mePort != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mePort);
+                if (postExact) vm_deallocate(mach_task_self(), origVa, 0x4000);
+            }
+
+            // Test sel[12] RO (arg1=2) max_protection, vm_protect(RW) and mem_entry(RW), plus sel[28]->sel[41]/sel[34]
+            uint64_t roArgs[2] = { 0x4000, 2 }, roOut[2] = {0}; size_t roSz = sizeof(roOut);
+            kern_return_t roKr = io->callMethod(gpuConn, 12, roArgs, 2, NULL, 0, NULL, NULL, roOut, &roSz);
+            if (roKr == KERN_SUCCESS && roOut[0]) {
+                vm_address_t rba = (vm_address_t)roOut[0]; vm_size_t rbs = 0;
+                vm_region_basic_info_data_64_t rbi = {0}; mach_msg_type_number_t rbc = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t rbo = MACH_PORT_NULL;
+                vm_region_64(mach_task_self(), &rba, &rbs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&rbi, &rbc, &rbo);
+                if (rbo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), rbo);
+                kern_return_t vpRw = vm_protect(mach_task_self(), (vm_address_t)roOut[0], 0x4000, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+                mach_port_t roMe = MACH_PORT_NULL; memory_object_size_t roMeSz = 0x4000;
+                kern_return_t roMeRw = makeEntryFn ? makeEntryFn(mach_task_self(), &roMeSz, (memory_object_offset_t)roOut[0], VM_PROT_READ | VM_PROT_WRITE, &roMe, MACH_PORT_NULL) : KERN_INVALID_ARGUMENT;
+                if (roMe != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), roMe);
+                uint64_t roHi = roOut[1] >> 32;
+                io->callMethod(gpuConn, 13, &roHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                vm_deallocate(mach_task_self(), (vm_address_t)roOut[0], 0x4000);
+                [report appendFormat:@"  IOGPU sel12(RO arg1=2): prot=0x%x/0x%x vm_protect_rw=0x%x me_rw=0x%x\n",
+                 rbi.protection, rbi.max_protection, vpRw, roMeRw];
+            }
+            uint64_t tok28In = 1, tok28Out[2] = {0}; uint32_t tok28Cnt = 2;
+            kern_return_t t28Kr = io->callMethod(gpuConn, 28, &tok28In, 1, NULL, 0, tok28Out, &tok28Cnt, NULL, NULL);
+            if (t28Kr == KERN_SUCCESS) {
+                uint64_t tId = tok28Out[1];
+                kern_return_t k34 = io->callMethod(gpuConn, 34, &tId, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                kern_return_t k41 = io->callMethod(gpuConn, 41, &tId, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                kern_return_t k41b = io->callMethod(gpuConn, 41, &tId, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                [report appendFormat:@"  IOGPU sel28->34/41: tok=[0x%llx,0x%llx] s34=0x%x s41=(0x%x,dup=0x%x)\n",
+                 tok28Out[0], tId, k34, k41, k41b];
+            }
         }
 
         NSMutableArray<NSString *> *gpuUcHits = [NSMutableArray array];
