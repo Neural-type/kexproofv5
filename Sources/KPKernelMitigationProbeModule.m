@@ -983,6 +983,33 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                  rKr, rdRemap, outByteRemap, mcRemap[0], mcRemap[1],
                  seMk, seMap, rdEnt, outByteEnt, mcEnt[0], mcEnt[1]];
 
+                // Phase 2C.2: MAP_MEM_VM_COPY (0x200000) + RW MAP_PRIVATE + ftruncate(0) copy-fault boundary
+                mach_port_t vmCopyEnt = MACH_PORT_NULL;
+                memory_object_size_t vmCopySz = ps * 2;
+                kern_return_t vmCopyMk = (makeEntryFn && privMap != MAP_FAILED) ?
+                    makeEntryFn(mach_task_self(), &vmCopySz, (memory_object_offset_t)(uintptr_t)privMap,
+                                VM_PROT_READ | 0x200000 /* MAP_MEM_VM_COPY */, &vmCopyEnt, MACH_PORT_NULL) : KERN_INVALID_ARGUMENT;
+                vm_address_t vmCopyAddrF = 0, vmCopyAddrT = 0;
+                kern_return_t vmCopyMapF = (vmMapFn && vmCopyEnt != MACH_PORT_NULL) ?
+                    vmMapFn(mach_task_self(), &vmCopyAddrF, ps * 2, 0, VM_FLAGS_ANYWHERE, vmCopyEnt, 0, FALSE,
+                            VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+                kern_return_t vmCopyMapT = (vmMapFn && vmCopyEnt != MACH_PORT_NULL) ?
+                    vmMapFn(mach_task_self(), &vmCopyAddrT, ps * 2, 0, VM_FLAGS_ANYWHERE, vmCopyEnt, 0, TRUE,
+                            VM_PROT_READ, VM_PROT_READ, VM_INHERIT_COPY) : KERN_INVALID_ARGUMENT;
+                int trunc0Rc = ftruncate(sfd, 0);
+                uint8_t vcByteF = 0, vcByteT = 0, remAfter0 = 0;
+                kern_return_t vcRdF = (vmCopyMapF == KERN_SUCCESS && vmCopyAddrF) ?
+                    vm_read_overwrite(mach_task_self(), vmCopyAddrF + ps, 1, (vm_address_t)&vcByteF, &gotSz) : KERN_INVALID_ARGUMENT;
+                kern_return_t vcRdT = (vmCopyMapT == KERN_SUCCESS && vmCopyAddrT) ?
+                    vm_read_overwrite(mach_task_self(), vmCopyAddrT + ps, 1, (vm_address_t)&vcByteT, &gotSz) : KERN_INVALID_ARGUMENT;
+                kern_return_t remRd0 = (rKr == KERN_SUCCESS && remapCopy) ?
+                    vm_read_overwrite(mach_task_self(), remapCopy + ps, 1, (vm_address_t)&remAfter0, &gotSz) : KERN_INVALID_ARGUMENT;
+                [report appendFormat:@"  fileSnapVmCopy(trunc0=%d): mk=0x%x mapF=(0x%x,rd=0x%x:0x%02x) mapT=(0x%x,rd=0x%x:0x%02x) rem0=(rd=0x%x:0x%02x)\n",
+                 trunc0Rc, vmCopyMk, vmCopyMapF, vcRdF, vcByteF, vmCopyMapT, vcRdT, vcByteT, remRd0, remAfter0];
+                if (vmCopyAddrT) vm_deallocate(mach_task_self(), vmCopyAddrT, ps * 2);
+                if (vmCopyAddrF) vm_deallocate(mach_task_self(), vmCopyAddrF, ps * 2);
+                if (vmCopyEnt != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), vmCopyEnt);
+
                 if (seAddr) vm_deallocate(mach_task_self(), seAddr, ps * 2);
                 if (snapEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), snapEntry);
                 if (remapCopy) vm_deallocate(mach_task_self(), remapCopy, ps * 2);

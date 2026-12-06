@@ -1327,10 +1327,23 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             uint64_t args54_1 = (uint64_t)liveSid;
             out54Cnt = 2;
             kern_return_t k54_1 = io->callMethod(gpuConn, 54, &args54_1, 1, NULL, 0, out54, &out54Cnt, NULL, NULL);
+            uint64_t out34[2] = {0}; uint32_t out34Cnt = 1;
+            kern_return_t k34_idx = (pTokKr == KERN_SUCCESS) ? io->callMethod(gpuConn, 34, &pTok[0], 1, NULL, 0, out34, &out34Cnt, NULL, NULL) : (kern_return_t)0xe00002c7;
+            out34Cnt = 1;
+            kern_return_t k34_tok = (pTokKr == KERN_SUCCESS) ? io->callMethod(gpuConn, 34, &pTok[1], 1, NULL, 0, out34, &out34Cnt, NULL, NULL) : (kern_return_t)0xe00002c7;
+            uint8_t st8In[104] = {0}, st8Out[128] = {0};
+            memcpy(st8In, &pTok[1], sizeof(uint64_t));
+            memcpy(st8In + 8, &pShOut[1], sizeof(uint64_t));
+            uint32_t sid32v = liveSid;
+            memcpy(st8In + 16, &sid32v, sizeof(sid32v));
+            size_t st8OutSz = sizeof(st8Out);
+            kern_return_t k8_96 = io->callMethod(gpuConn, 8, NULL, 0, st8In, 96, NULL, NULL, st8Out, &st8OutSz);
+            st8OutSz = sizeof(st8Out);
+            kern_return_t k8_104 = io->callMethod(gpuConn, 8, NULL, 0, st8In, 104, NULL, NULL, st8Out, &st8OutSz);
             uint32_t pShObj = 0; KPQueryRegionTopObjID((vm_address_t)pShOut[0], &pShObj, NULL);
             KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)pShOut[0], pShOut[1], 0x4000, pShObj);
-            [report appendFormat:@"  IOGPU t=1 combos(tokKr=0x%x): sel42(sh=0x%x,tk=0x%x) sel32(hi=0x%x) sel33(hi=0x%x) sel54(1=0x%x,2=0x%x)\n",
-             pTokKr, k42_sh, k42_tk, k32_sh, k33_sh, k54_1, k54_2];
+            [report appendFormat:@"  IOGPU t=1 combos(tokKr=0x%x): sel42(sh=0x%x,tk=0x%x) sel32(hi=0x%x) sel33(hi=0x%x) sel34(idx=0x%x,tk=0x%x) sel8(96=0x%x,104=0x%x) sel54(1=0x%x,2=0x%x)\n",
+             pTokKr, k42_sh, k42_tk, k32_sh, k33_sh, k34_idx, k34_tok, k8_96, k8_104, k54_1, k54_2];
         }
         if (pTokKr == KERN_SUCCESS && pTok[0]) {
             io->callMethod(gpuConn, 41, &pTok[0], 1, NULL, 0, NULL, NULL, NULL, NULL);
@@ -1918,6 +1931,13 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             IOSurfaceRef nv12Surf = IOSurfaceCreate((__bridge CFDictionaryRef)nv12Props);
             kern_return_t nv12ToBgraKr = (nv12Surf && dstBgra) ? fTransfer(accel, nv12Surf, dstBgra, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
             kern_return_t bgraToNv12Kr = (nv12Surf && dstBgra) ? fTransfer(accel, liveSurf, nv12Surf, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            kern_return_t trNv12Kr = (nv12Surf && dstBgra && fTransform) ? fTransform(accel, nv12Surf, dstBgra, (__bridge CFDictionaryRef)isaOpts, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            // Probe planar boundary with tight plane size and extra options (DisablePseudoLinearScaling / AlphaOverride)
+            NSMutableDictionary *scaleOpts = [NSMutableDictionary dictionary];
+            if (isaKeyMap[@"DisablePseudoLinearScaling"]) scaleOpts[isaKeyMap[@"DisablePseudoLinearScaling"]] = @1;
+            if (isaKeyMap[@"AlphaOverride"]) scaleOpts[isaKeyMap[@"AlphaOverride"]] = @255;
+            if (isaKeyMap[@"SkipAsyncCallback"]) scaleOpts[isaKeyMap[@"SkipAsyncCallback"]] = @1;
+            kern_return_t scaleOptKr = (dstBgra && fTransform) ? fTransform(accel, liveSurf, dstBgra, (__bridge CFDictionaryRef)scaleOpts, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
             if (nv12Surf) CFRelease(nv12Surf);
             if (dstBgra) CFRelease(dstBgra);
 
@@ -1926,9 +1946,24 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             kern_return_t cOptKr = fCreate ? fCreate(kCFAllocatorDefault, (__bridge CFDictionaryRef)isaOpts, &accelOpt) : (kern_return_t)0xe00002c7;
             if (accelOpt) CFRelease(accelOpt);
 
-            [report appendFormat:@"  IOSurfaceAccelerator ext: transform=0x%x hist=(ok:0x%x,oob:0x%x) extraOpts=0x%x nv12=(toBgra:0x%x,fromBgra:0x%x) createOpt=0x%x\n",
+            // Probe AppleM2ScalerCSCDriver sel[7] & sel[9] using accId from IOSurfaceAcceleratorGetID
+            kern_return_t m2Acc7 = (kern_return_t)0xe00002c7, m2Acc9 = (kern_return_t)0xe00002c7;
+            CFMutableDictionaryRef m2M2 = io->matching("AppleM2ScalerCSCDriver");
+            kp_io_service_t m2S2 = m2M2 ? io->getMatchingService(0, m2M2) : 0;
+            kp_io_connect_t m2C2 = 0;
+            if (m2S2 && io->serviceOpen(m2S2, mach_task_self(), 0, &m2C2) == KERN_SUCCESS && m2C2) {
+                uint64_t a7 = accId ? accId : 1ULL;
+                m2Acc7 = io->callMethod(m2C2, 7, NULL, 0, &a7, sizeof(a7), NULL, NULL, NULL, NULL);
+                uint64_t a9[2] = { accId ? accId : 1ULL, (uint64_t)liveSid };
+                m2Acc9 = io->callMethod(m2C2, 9, NULL, 0, a9, sizeof(a9), NULL, NULL, NULL, NULL);
+                io->serviceClose(m2C2);
+            }
+            if (m2S2) io->objectRelease(m2S2);
+
+            [report appendFormat:@"  IOSurfaceAccelerator ext: transform=0x%x hist=(ok:0x%x,oob:0x%x) extraOpts=0x%x nv12=(toBgra:0x%x,fromBgra:0x%x,tr:0x%x) scaleOpt=0x%x createOpt=0x%x m2Acc=(s7:0x%x,s9:0x%x)\n",
              (unsigned)trKr, (unsigned)histKr, (unsigned)histOobKr, (unsigned)extraKr,
-             (unsigned)nv12ToBgraKr, (unsigned)bgraToNv12Kr, (unsigned)cOptKr];
+             (unsigned)nv12ToBgraKr, (unsigned)bgraToNv12Kr, (unsigned)trNv12Kr,
+             (unsigned)scaleOptKr, (unsigned)cOptKr, (unsigned)m2Acc7, (unsigned)m2Acc9];
         }
         if (accel) CFRelease(accel);
     } else {
