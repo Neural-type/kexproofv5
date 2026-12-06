@@ -90,9 +90,21 @@
         IOSurfaceRef alias = IOSurfaceLookup(sid);
         kern_return_t aLock1 = IOSurfaceLock(surface, 0, &nestSeed1);
         kern_return_t aLock2 = alias ? IOSurfaceLock(alias, kIOSurfaceLockReadOnly, &nestSeed2) : KERN_INVALID_ARGUMENT;
+        uint32_t volOld = 0, nvOld = 0;
+        kern_return_t pVolLocked = IOSurfaceSetPurgeable(surface, kIOSurfacePurgeableVolatile, &volOld);
+        kern_return_t pNvLocked = IOSurfaceSetPurgeable(surface, kIOSurfacePurgeableNonVolatile, &nvOld);
         if (aLock2 == KERN_SUCCESS && alias) IOSurfaceUnlock(alias, kIOSurfaceLockReadOnly, &nestSeed2);
         if (aLock1 == KERN_SUCCESS) IOSurfaceUnlock(surface, 0, &nestSeed1);
         if (alias) CFRelease(alias);
+
+        mach_port_t mp2 = IOSurfaceCreateMachPort(surface);
+        IOSurfaceRef mpAlias = (mp2 != MACH_PORT_NULL) ? IOSurfaceLookupFromMachPort(mp2) : NULL;
+        kern_return_t mpLock1 = IOSurfaceLock(surface, 0, &nestSeed1);
+        kern_return_t mpLock2 = mpAlias ? IOSurfaceLock(mpAlias, 0, &nestSeed2) : KERN_INVALID_ARGUMENT;
+        if (mpLock2 == KERN_SUCCESS && mpAlias) IOSurfaceUnlock(mpAlias, 0, &nestSeed2);
+        if (mpLock1 == KERN_SUCCESS) IOSurfaceUnlock(surface, 0, &nestSeed1);
+        if (mpAlias) CFRelease(mpAlias);
+        if (mp2 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mp2);
 
         __block int32_t lockErrs = 0;
         __block int32_t unlockErrs = 0;
@@ -121,7 +133,9 @@
         int32_t ucPostRace = IOSurfaceGetUseCount(surface);
 
         [report appendFormat:@"  nested(RO->RW): ro=0x%x rw=0x%x purgeWhileLocked=0x%x\n", n1, n2, pLocked];
-        [report appendFormat:@"  crossHandle(RW->lookupRO): rw=0x%x aliasRo=0x%x\n", aLock1, aLock2];
+        [report appendFormat:@"  crossHandle(RW->lookupRO): rw=0x%x aliasRo=0x%x purgeVol=0x%x(old=%u) purgeNv=0x%x(old=%u)\n",
+         aLock1, aLock2, pVolLocked, volOld, pNvLocked, nvOld];
+        [report appendFormat:@"  machPortAlias(RW->RW): rw1=0x%x rw2=0x%x\n", mpLock1, mpLock2];
         [report appendFormat:@"  concurrent2x200: lockErr=%d unlockErr=%d seed=%u->%u useCount=%d->%d\n",
          lockErrs, unlockErrs, seedPreRace, seedPostRace, ucPreRace, ucPostRace];
 
@@ -184,6 +198,28 @@
             }
         }
         io->objectRelease(svc);
+    }
+
+    [report appendString:@"\n--- Phase 2B: IOMobileFramebuffer Open/Close Lifecycle (CVE-2026-112459) ---\n"];
+    CFMutableDictionaryRef iofbMatch = io->matching("IOMobileFramebuffer");
+    kp_io_service_t iofbSvc = iofbMatch ? io->getMatchingService(0, iofbMatch) : 0;
+    if (iofbSvc) {
+        for (uint32_t t = 0; t <= 2; t++) {
+            int okCnt = 0;
+            kern_return_t lastErr = KERN_SUCCESS;
+            for (int i = 0; i < 50; i++) {
+                kp_io_connect_t c = 0;
+                kern_return_t okr = io->serviceOpen(iofbSvc, mach_task_self(), t, &c);
+                if (okr == KERN_SUCCESS && c != 0) {
+                    okCnt++;
+                    io->serviceClose(c);
+                } else {
+                    lastErr = okr;
+                }
+            }
+            [report appendFormat:@"  IOMobileFramebuffer type=%u cycle50: ok=%d/50 lastErr=0x%x\n", t, okCnt, lastErr];
+        }
+        io->objectRelease(iofbSvc);
     }
 
     [report appendString:@"\nVERDICT: IOSURFACE_IOFB_AUDITED\n"];

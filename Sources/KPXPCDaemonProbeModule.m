@@ -2,6 +2,7 @@
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 
 @interface NSObject (KPNSXPCShim)
 + (id)interfaceWithProtocol:(Protocol *)protocol;
@@ -234,12 +235,109 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     }
 
     void *gs = dlopen("/System/Library/PrivateFrameworks/GenerationalStorage.framework/GenerationalStorage", RTLD_LAZY);
+    Class gsMgrCls = NSClassFromString(@"GSStorageManager");
     [report appendFormat:@"  GenerationalStorage.framework: %s (GSStorageManager=%p)\n",
-     gs ? "LOADED" : "UNAVAILABLE", (__bridge void *)NSClassFromString(@"GSStorageManager")];
+     gs ? "LOADED" : "UNAVAILABLE", (__bridge void *)gsMgrCls];
+
+    if (gs) {
+        const char *gsPath = gsMgrCls ? class_getImageName(gsMgrCls) : "/System/Library/PrivateFrameworks/GenerationalStorage.framework/GenerationalStorage";
+        unsigned int clsCount = 0;
+        const char **clsNames = gsPath ? objc_copyClassNamesForImage(gsPath, &clsCount) : NULL;
+        if (clsNames) {
+            NSMutableArray<NSString *> *clsArr = [NSMutableArray array];
+            for (unsigned int i = 0; i < clsCount && i < 24; i++) {
+                [clsArr addObject:[NSString stringWithUTF8String:clsNames[i]]];
+            }
+            free(clsNames);
+            [report appendFormat:@"  GS classes(%u): [%@]\n", clsCount, [clsArr componentsJoinedByString:@", "]];
+        }
+
+        unsigned int protoCount = 0;
+        Protocol * __unsafe_unretained *protos = objc_copyProtocolList(&protoCount);
+        NSMutableArray<NSString *> *gsProtos = [NSMutableArray array];
+        if (protos) {
+            for (unsigned int i = 0; i < protoCount && gsProtos.count < 20; i++) {
+                const char *pn = protocol_getName(protos[i]);
+                if (pn && (strncmp(pn, "GS", 2) == 0 || strstr(pn, "GSDaemon") != NULL || strstr(pn, "Revision") != NULL)) {
+                    [gsProtos addObject:[NSString stringWithUTF8String:pn]];
+                }
+            }
+            free(protos);
+        }
+        [report appendFormat:@"  GS protocols(%lu): [%@]\n",
+         (unsigned long)gsProtos.count, [gsProtos componentsJoinedByString:@", "]];
+
+        if (gsMgrCls) {
+            unsigned int mCnt = 0;
+            Method *methods = class_copyMethodList(gsMgrCls, &mCnt);
+            NSMutableArray<NSString *> *mNames = [NSMutableArray array];
+            if (methods) {
+                for (unsigned int i = 0; i < mCnt && i < 20; i++) {
+                    [mNames addObject:NSStringFromSelector(method_getName(methods[i]))];
+                }
+                free(methods);
+            }
+            [report appendFormat:@"  GSStorageManager methods(%u): [%@]\n", mCnt, [mNames componentsJoinedByString:@", "]];
+
+            SEL mgrSel = NSSelectorFromString(@"manager");
+            id mgr = nil;
+            if ([gsMgrCls respondsToSelector:mgrSel]) {
+                id (*fn)(id, SEL) = (id (*)(id, SEL))[gsMgrCls methodForSelector:mgrSel];
+                mgr = fn(gsMgrCls, mgrSel);
+            }
+            NSURL *probeFile = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"kp5_gs_probe.txt"]];
+            [@"gs_probe" writeToURL:probeFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+            SEL supSel = NSSelectorFromString(@"isGenerationalStorageSupportedAtURL:error:");
+            if (mgr && [mgr respondsToSelector:supSel]) {
+                NSError *supErr = nil;
+                BOOL (*sfn)(id, SEL, NSURL *, NSError **) = (BOOL (*)(id, SEL, NSURL *, NSError **))[mgr methodForSelector:supSel];
+                BOOL supported = sfn(mgr, supSel, probeFile, &supErr);
+                [report appendFormat:@"  GS supportedAtTmpURL=%@ err=%@\n",
+                 supported ? @"YES" : @"NO", supErr ? supErr.localizedDescription : @"none"];
+            }
+            SEL permSel = NSSelectorFromString(@"permanentStorageForItemAtURL:allocateIfNone:error:");
+            if (mgr && [mgr respondsToSelector:permSel]) {
+                NSError *permErr = nil;
+                id (*pfn)(id, SEL, NSURL *, BOOL, NSError **) = (id (*)(id, SEL, NSURL *, BOOL, NSError **))[mgr methodForSelector:permSel];
+                id store = pfn(mgr, permSel, probeFile, NO, &permErr);
+                [report appendFormat:@"  GS permanentStorage(alloc=NO)=%@ err=%@\n",
+                 store ? [store description] : @"nil", permErr ? permErr.localizedDescription : @"none"];
+            }
+            [[NSFileManager defaultManager] removeItemAtURL:probeFile error:nil];
+        }
+    }
+
+    void *cmCreate = dlsym(RTLD_DEFAULT, "container_query_create");
+    void *cmGetSingle = dlsym(RTLD_DEFAULT, "container_query_get_single_result");
+    [report appendFormat:@"  libsystem_containermanager: create=%p getSingle=%p\n", cmCreate, cmGetSingle];
+
+    Class mcmAppCls = NSClassFromString(@"MCMAppDataContainer");
+    if (mcmAppCls) {
+        unsigned int mcCnt = 0;
+        Method *mcMethods = class_copyMethodList(object_getClass(mcmAppCls), &mcCnt);
+        NSMutableArray<NSString *> *mcNames = [NSMutableArray array];
+        if (mcMethods) {
+            for (unsigned int i = 0; i < mcCnt && i < 12; i++) {
+                [mcNames addObject:NSStringFromSelector(method_getName(mcMethods[i]))];
+            }
+            free(mcMethods);
+        }
+        [report appendFormat:@"  MCMAppDataContainer+(%u): [%@]\n", mcCnt, [mcNames componentsJoinedByString:@", "]];
+        SEL selfSel = NSSelectorFromString(@"containerWithIdentifier:error:");
+        if ([mcmAppCls respondsToSelector:selfSel]) {
+            NSError *mcmErr = nil;
+            id (*mfn)(id, SEL, NSString *, NSError **) =
+                (id (*)(id, SEL, NSString *, NSError **))[mcmAppCls methodForSelector:selfSel];
+            id cObj = mfn(mcmAppCls, selfSel, @"com.stealth.kexproofv5.ZK3K3TZ6JR", &mcmErr);
+            [report appendFormat:@"  MCMAppDataContainer(self): obj=%@ err=%@\n",
+             cObj ? [cObj description] : @"nil", mcmErr ? mcmErr.localizedDescription : @"none"];
+        }
+    }
 
     Class nxCls = NSClassFromString(@"NSXPCConnection");
     Class ifaceCls = NSClassFromString(@"NSXPCInterface");
-    Protocol *gsProto = NSProtocolFromString(@"GSDaemonProtocol");
+    Protocol *gsProto = NSProtocolFromString(@"GSDaemonProtocol") ?: NSProtocolFromString(@"GSDaemonProxySync");
     if (nxCls && ifaceCls) {
         for (NSNumber *opt in @[@0, @4096 /* NSXPCConnectionPrivileged */]) {
             id nx = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:opt.unsignedIntegerValue];

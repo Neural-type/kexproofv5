@@ -84,6 +84,7 @@
     NSString *ucCls = KPCopyIOObjectClassName(io, conn) ?: @"<unknown>";
 
     NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *byRet = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *shapeHits = [NSMutableArray array];
     uint32_t unsupportedCount = 0;
     uint8_t outStructBuf[4095];
 
@@ -100,6 +101,25 @@
         if (kr == (kern_return_t)0xe00002c7) {
             unsupportedCount++;
             continue;
+        }
+        if (kr == (kern_return_t)0xe00002c2) {
+            // Probe safe zero-input getter shapes to see if selector returns KERN_SUCCESS.
+            struct { uint32_t sc; size_t st; } shapes[] = {
+                { 0, 0 }, { 1, 0 }, { 2, 0 }, { 4, 0 }, { 0, 64 }, { 0, 4096 }
+            };
+            uint8_t smallStruct[4096];
+            for (size_t si = 0; si < sizeof(shapes) / sizeof(shapes[0]); si++) {
+                uint64_t sOut[4] = {0};
+                uint32_t sCnt = shapes[si].sc;
+                size_t stCnt = shapes[si].st;
+                kern_return_t gkr = io->callMethod(conn, sel, NULL, 0, NULL, 0,
+                                                   sCnt ? sOut : NULL, sCnt ? &sCnt : NULL,
+                                                   stCnt ? smallStruct : NULL, stCnt ? &stCnt : NULL);
+                if (gkr == KERN_SUCCESS) {
+                    [shapeHits addObject:[NSString stringWithFormat:@"%u(sc=%u,st=%zu)", sel, sCnt, stCnt]];
+                    break;
+                }
+            }
         }
         NSNumber *key = @(kr);
         NSMutableArray<NSString *> *arr = byRet[key];
@@ -119,8 +139,11 @@
 
     NSMutableString *line = [NSMutableString string];
     [line appendFormat:@"  %-24s t=%u svcCls=%@ ucCls=%@ %@\n",
-     serviceName, ucType, svcCls, ucCls, propSummary];
+     serviceName, ucType, svcCls, ucCls.length ? ucCls : @"<empty>", propSummary];
     [line appendFormat:@"    probe(0..%u): unsupported(0x2c7)=%u", maxSel, unsupportedCount];
+    if (shapeHits.count > 0) {
+        [line appendFormat:@" getter_0x0=[%@]", [shapeHits componentsJoinedByString:@","]];
+    }
     NSArray<NSNumber *> *retKeys = [[byRet allKeys] sortedArrayUsingSelector:@selector(compare:)];
     if (retKeys.count == 0) {
         [line appendString:@" non_2c7=none\n"];
@@ -147,15 +170,15 @@
     }
 
     struct { const char *svc; uint32_t ucType; uint32_t maxSel; } targets[] = {
-        { "IOSurfaceRoot", 0, 63 },
-        { "IOMobileFramebuffer", 0, 63 },
-        { "IOMobileFramebuffer", 1, 31 },
-        { "IOMobileFramebuffer", 2, 31 },
-        { "IOHIDEventService", 2, 63 },
+        { "IOSurfaceRoot", 0, 127 },
+        { "IOMobileFramebuffer", 0, 127 },
+        { "IOMobileFramebuffer", 1, 63 },
+        { "IOMobileFramebuffer", 2, 63 },
+        { "IOHIDEventService", 2, 127 },
         { "IOGPU", 1, 63 },
         { "AGXAccelerator", 1, 63 },
         { "AppleM2ScalerCSCDriver", 0, 31 },
-        { "AppleJPEGDriver", 0, 31 }
+        { "AppleJPEGDriver", 0, 127 }
     };
 
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {

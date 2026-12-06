@@ -120,6 +120,23 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             mkr = vmMapFn(mach_task_self(), &mappedCow, 16384, 0, VM_FLAGS_ANYWHERE,
                           memEntry, 0, TRUE, VM_PROT_READ, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY);
         }
+
+        memory_object_size_t rwSz = 16384;
+        mach_port_t rwEntry = MACH_PORT_NULL;
+        kern_return_t rwMekr = makeEntryFn(mach_task_self(), &rwSz, (memory_object_offset_t)(uintptr_t)sBase,
+                                           VM_PROT_READ | VM_PROT_WRITE, &rwEntry, MACH_PORT_NULL);
+        vm_address_t rwMappedCow = 0;
+        kern_return_t rwMkr = KERN_FAILURE;
+        if (rwMekr == KERN_SUCCESS && rwEntry != MACH_PORT_NULL) {
+            rwMkr = vmMapFn(mach_task_self(), &rwMappedCow, 16384, 0, VM_FLAGS_ANYWHERE,
+                            rwEntry, 0, TRUE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY);
+        }
+
+        memory_object_size_t cpSz = 16384;
+        mach_port_t cpEntry = MACH_PORT_NULL;
+        kern_return_t cpMekr = makeEntryFn(mach_task_self(), &cpSz, (memory_object_offset_t)(uintptr_t)sBase,
+                                           VM_PROT_READ | 0x200000 /* MAP_MEM_VM_COPY */, &cpEntry, MACH_PORT_NULL);
+
         vm_address_t extRemap = 0;
         vm_prot_t eCur = 0, eMax = 0;
         kern_return_t erkr = vm_remap(mach_task_self(), &extRemap, 16384, 0, VM_FLAGS_ANYWHERE,
@@ -135,13 +152,41 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                                           (vm_region_info_t)&extInfo, &extCnt, &qObj);
         if (qObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qObj);
 
-        [report appendFormat:@"  surfEntry: make=0x%x(sz=%llu) mapCow=0x%x extRemap=0x%x(cur=0x%x max=0x%x)\n",
-         mekr, (unsigned long long)entrySz, mkr, erkr, eCur, eMax];
-        [report appendFormat:@"  regionExt: kr=0x%x share_mode=%u ref_count=%u pages_res=%u prot=0x%x\n",
-         qekr, (unsigned)extInfo.share_mode, (unsigned)extInfo.ref_count,
+        uint8_t preRemapByte = 0, postRemapByte = 0, postSurfByte = 0;
+        vm_region_extended_info_data_t postExtInfo = {0};
+        if (erkr == KERN_SUCCESS && extRemap != 0 && (eCur & VM_PROT_WRITE)) {
+            preRemapByte = ((volatile uint8_t *)extRemap)[0];
+            ((volatile uint8_t *)extRemap)[0] = 0x77;
+            postRemapByte = ((volatile uint8_t *)extRemap)[0];
+            IOSurfaceLock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+            postSurfByte = ((volatile uint8_t *)sBase)[0];
+            IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+
+            vm_address_t pqAddr = extRemap;
+            vm_size_t pqSz = 0;
+            mach_msg_type_number_t pqCnt = VM_REGION_EXTENDED_INFO_COUNT;
+            mach_port_t pqObj = MACH_PORT_NULL;
+            vm_region_64(mach_task_self(), &pqAddr, &pqSz, VM_REGION_EXTENDED_INFO,
+                         (vm_region_info_t)&postExtInfo, &pqCnt, &pqObj);
+            if (pqObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), pqObj);
+        }
+
+        [report appendFormat:@"  surfEntry(RO): make=0x%x(sz=%llu) mapCow=0x%x\n",
+         mekr, (unsigned long long)entrySz, mkr];
+        [report appendFormat:@"  surfEntry(RW): make=0x%x mapCow=0x%x | make(VM_COPY)=0x%x\n",
+         rwMekr, rwMkr, cpMekr];
+        [report appendFormat:@"  extRemap(copy=1): kr=0x%x(cur=0x%x max=0x%x) regionExt=0x%x(sm=%u ref=%u res=%u prot=0x%x)\n",
+         erkr, eCur, eMax, qekr, (unsigned)extInfo.share_mode, (unsigned)extInfo.ref_count,
          (unsigned)extInfo.pages_resident, (unsigned)extInfo.protection];
+        [report appendFormat:@"  extWriteTest: pre=0x%02x postRemap=0x%02x postSurf=0x%02x (%s) postSm=%u ref=%u\n",
+         preRemapByte, postRemapByte, postSurfByte,
+         (postSurfByte == 0x42) ? "COW_ISOLATED" : ((postSurfByte == 0x77) ? "SHARED_MUTATION" : "OTHER"),
+         (unsigned)postExtInfo.share_mode, (unsigned)postExtInfo.ref_count];
 
         if (extRemap) vm_deallocate(mach_task_self(), extRemap, 16384);
+        if (rwMappedCow) vm_deallocate(mach_task_self(), rwMappedCow, 16384);
+        if (rwEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), rwEntry);
+        if (cpEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), cpEntry);
         if (mappedCow) vm_deallocate(mach_task_self(), mappedCow, 16384);
         if (memEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), memEntry);
         CFRelease(surf);
