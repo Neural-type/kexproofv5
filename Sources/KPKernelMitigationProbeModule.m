@@ -870,6 +870,47 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
         if (mappedCow) vm_deallocate(mach_task_self(), mappedCow, 16384);
         if (memEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), memEntry);
         CFRelease(surf);
+
+        // Multi-page (64 KiB) IOSurface + MAP_MEM_VM_SHARE + partial-page VM_BEHAVIOR_DONTNEED/CAN_REUSE boundary check
+        NSDictionary *mpProps = @{
+            (__bridge NSString *)kIOSurfaceWidth: @128,
+            (__bridge NSString *)kIOSurfaceHeight: @128,
+            (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+            (__bridge NSString *)kIOSurfaceAllocSize: @(65536)
+        };
+        IOSurfaceRef mpSurf = IOSurfaceCreate((__bridge CFDictionaryRef)mpProps);
+        if (mpSurf) {
+            void *mpBase = IOSurfaceGetBaseAddress(mpSurf);
+            if (mpBase) {
+                ((volatile uint8_t *)mpBase)[0] = 0x11;
+                ((volatile uint8_t *)mpBase)[16384] = 0x22;
+                ((volatile uint8_t *)mpBase)[32768] = 0x33;
+                ((volatile uint8_t *)mpBase)[49152] = 0x44;
+            }
+            memory_object_size_t mpShSz = 65536;
+            mach_port_t mpShEntry = MACH_PORT_NULL;
+            kern_return_t mpMk = makeEntryFn(mach_task_self(), &mpShSz, (memory_object_offset_t)(uintptr_t)mpBase,
+                                             VM_PROT_READ | VM_PROT_WRITE | 0x400000, &mpShEntry, MACH_PORT_NULL);
+            vm_address_t mpShAddr = 0;
+            kern_return_t mpMap = (mpShEntry != MACH_PORT_NULL) ?
+                vmMapFn(mach_task_self(), &mpShAddr, 65536, 0, VM_FLAGS_ANYWHERE, mpShEntry, 0, FALSE,
+                        VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+            kern_return_t mpDn = (mpMap == KERN_SUCCESS && mpShAddr) ?
+                vm_behavior_set(mach_task_self(), mpShAddr + 16384, 16384, VM_BEHAVIOR_DONTNEED) : KERN_INVALID_ARGUMENT;
+            kern_return_t mpCan = (mpMap == KERN_SUCCESS && mpShAddr) ?
+                vm_behavior_set(mach_task_self(), mpShAddr + 32768, 16384, VM_BEHAVIOR_CAN_REUSE) : KERN_INVALID_ARGUMENT;
+            uint8_t mcVec[4] = {0xff, 0xff, 0xff, 0xff};
+            if (mcFn && mpMap == KERN_SUCCESS && mpShAddr) mcFn((const void *)mpShAddr, 65536, (char *)mcVec);
+            uint8_t p0 = (mpMap == KERN_SUCCESS && mpShAddr) ? ((volatile uint8_t *)mpShAddr)[0] : 0;
+            uint8_t p1 = (mpMap == KERN_SUCCESS && mpShAddr) ? ((volatile uint8_t *)mpShAddr)[16384] : 0;
+            uint8_t p2 = (mpMap == KERN_SUCCESS && mpShAddr) ? ((volatile uint8_t *)mpShAddr)[32768] : 0;
+            uint8_t p3 = (mpMap == KERN_SUCCESS && mpShAddr) ? ((volatile uint8_t *)mpShAddr)[49152] : 0;
+            [report appendFormat:@"  multiPage64k: mk=0x%x map=0x%x dn=0x%x can=0x%x mc=[%02x,%02x,%02x,%02x] bytes=[%02x,%02x,%02x,%02x]\n",
+             mpMk, mpMap, mpDn, mpCan, mcVec[0], mcVec[1], mcVec[2], mcVec[3], p0, p1, p2, p3];
+            if (mpShAddr) vm_deallocate(mach_task_self(), mpShAddr, 65536);
+            if (mpShEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mpShEntry);
+            CFRelease(mpSurf);
+        }
     } else {
         if (surf) CFRelease(surf);
         [report appendFormat:@"  external-object CoW probe skipped (surf=%p makeEntry=%p vmMap=%p)\n",

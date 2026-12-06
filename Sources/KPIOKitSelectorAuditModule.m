@@ -966,6 +966,11 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
 
                     uint32_t c1ObjPost = 0; BOOL c1Alive = (KPQueryRegionTopObjID(c1Va, &c1ObjPost, NULL) && c1ObjPost == c1ObjPre);
                     uint8_t c1AlB0 = (c1AlKr == KERN_SUCCESS && c1Al) ? ((volatile uint8_t *)(uintptr_t)c1Al)[0] : 0;
+                    uint8_t c1AlB1 = 0;
+                    if (c1Alive) {
+                        ((volatile uint8_t *)(uintptr_t)c1Va)[1] = 0x7E;
+                        if (c1AlKr == KERN_SUCCESS && c1Al) c1AlB1 = ((volatile uint8_t *)(uintptr_t)c1Al)[1];
+                    }
                     kp_io_connect_t c2Conn = 0;
                     uint64_t c2Hi = 0; uint32_t c2Obj = 0; uint8_t c2B0 = 0;
                     if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &c2Conn) == KERN_SUCCESS && c2Conn) {
@@ -979,8 +984,8 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
                         }
                         io->serviceClose(c2Conn);
                     }
-                    [report appendFormat:@"  IOGPU closeAlias: c1Hi=0x%llx c1Alive=%d alKr=0x%x(b0=0x%02x) -> c2Hi=0x%llx(sameObj=%d,b0=0x%02x)\n",
-                     c1Hi, (int)c1Alive, c1AlKr, c1AlB0, c2Hi, (int)(c2Obj && c2Obj == c1ObjPre), c2B0];
+                    [report appendFormat:@"  IOGPU closeAlias: c1Hi=0x%llx c1Alive=%d alKr=0x%x(b0=0x%02x,b1=0x%02x) -> c2Hi=0x%llx(sameObj=%d,b0=0x%02x)\n",
+                     c1Hi, (int)c1Alive, c1AlKr, c1AlB0, c1AlB1, c2Hi, (int)(c2Obj && c2Obj == c1ObjPre), c2B0];
                     if (c1AlKr == KERN_SUCCESS && c1Al) KPDeallocateIfSameObj(c1Al, 0x4000, c1AlObj);
                     if (c1Me != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), c1Me);
                     if (c1Alive) KPDeallocateIfSameObj(c1Va, 0x4000, c1ObjPre);
@@ -1026,6 +1031,40 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
                 [report appendFormat:@"  IOGPU sel28->34/41: tok=[0x%llx,0x%llx] next=0x%x[0x%llx,0x%llx] s34=(id=0x%x,ix=0x%x) s41=(id=0x%x,ix=0x%x,2sc=0x%x) s32=0x%x s33=0x%x\n",
                  tIdx, tId, t28b, tok28Next[0], tok28Next[1], k34_id, k34_ix, k41_id, k41_ix, k41_2, k32_t, k33_t];
             }
+
+            // Test sel[28] slot recycling across sel[41](idx) vs sel[41](tok), double-sel[41], out-of-range, and crossConn
+            uint64_t cycA[2] = {0}, cycB[2] = {0}, cycC[2] = {0};
+            uint32_t cycACnt = 2, cycBCnt = 2, cycCCnt = 2;
+            kern_return_t caKr = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, cycA, &cycACnt, NULL, NULL);
+            kern_return_t r41Idx1 = (caKr == KERN_SUCCESS) ? io->callMethod(gpuConn, 41, &cycA[0], 1, NULL, 0, NULL, NULL, NULL, NULL) : 0xe00002c2;
+            kern_return_t r41Idx2 = (caKr == KERN_SUCCESS) ? io->callMethod(gpuConn, 41, &cycA[0], 1, NULL, 0, NULL, NULL, NULL, NULL) : 0xe00002c2;
+            kern_return_t cbKr = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, cycB, &cycBCnt, NULL, NULL);
+            kern_return_t r41Tok1 = (cbKr == KERN_SUCCESS) ? io->callMethod(gpuConn, 41, &cycB[1], 1, NULL, 0, NULL, NULL, NULL, NULL) : 0xe00002c2;
+            kern_return_t r41Tok2 = (cbKr == KERN_SUCCESS) ? io->callMethod(gpuConn, 41, &cycB[1], 1, NULL, 0, NULL, NULL, NULL, NULL) : 0xe00002c2;
+            kern_return_t ccKr = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, cycC, &cycCCnt, NULL, NULL);
+            uint64_t oobIdx = 0xffffULL;
+            kern_return_t r41Oob = io->callMethod(gpuConn, 41, &oobIdx, 1, NULL, 0, NULL, NULL, NULL, NULL);
+            kp_io_connect_t gpuConn41 = 0;
+            kern_return_t r41Cross = 0xe00002c2;
+            if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &gpuConn41) == KERN_SUCCESS && gpuConn41) {
+                r41Cross = io->callMethod(gpuConn41, 41, &cycC[0], 1, NULL, 0, NULL, NULL, NULL, NULL);
+                io->serviceClose(gpuConn41);
+            }
+            // Also check sel[34] with shmem handle & liveSid
+            uint64_t s12ExArgs[2] = { 0x4000, 0 }, s12ExOut[2] = {0}; size_t s12ExSz = sizeof(s12ExOut);
+            kern_return_t s12ExKr = io->callMethod(gpuConn, 12, s12ExArgs, 2, NULL, 0, NULL, NULL, s12ExOut, &s12ExSz);
+            kern_return_t k34_sh = (s12ExKr == KERN_SUCCESS) ? io->callMethod(gpuConn, 34, &s12ExOut[1], 1, NULL, 0, NULL, NULL, NULL, NULL) : 0xe00002c2;
+            uint64_t s34Hi = (s12ExOut[1] >> 32);
+            kern_return_t k34_hi = (s12ExKr == KERN_SUCCESS) ? io->callMethod(gpuConn, 34, &s34Hi, 1, NULL, 0, NULL, NULL, NULL, NULL) : 0xe00002c2;
+            uint64_t s34Sid = (uint64_t)liveSid;
+            kern_return_t k34_sid = io->callMethod(gpuConn, 34, &s34Sid, 1, NULL, 0, NULL, NULL, NULL, NULL);
+            if (s12ExKr == KERN_SUCCESS && s12ExOut[0]) {
+                uint32_t exObj = 0; KPQueryRegionTopObjID((vm_address_t)s12ExOut[0], &exObj, NULL);
+                io->callMethod(gpuConn, 13, &s34Hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                KPDeallocateIfSameObj((vm_address_t)s12ExOut[0], 0x4000, exObj);
+            }
+            [report appendFormat:@"  IOGPU sel28/41 cycle: a=[0x%llx,0x%llx]->41idx(0x%x,0x%x) b=[0x%llx,0x%llx]->41tok(0x%x,0x%x) c=[0x%llx,0x%llx] oob=0x%x cross=0x%x | sel34(sh=0x%x,hi=0x%x,sid=0x%x)\n",
+             cycA[0], cycA[1], r41Idx1, r41Idx2, cycB[0], cycB[1], r41Tok1, r41Tok2, cycC[0], cycC[1], r41Oob, r41Cross, k34_sh, k34_hi, k34_sid];
         }
 
         NSMutableArray<NSString *> *gpuUcHits = [NSMutableArray array];
@@ -1316,6 +1355,80 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
         io->serviceClose(fbConn);
     }
     if (fbSvc) io->objectRelease(fbSvc);
+
+    // 2B) IOMobileFramebuffer t=1, t=2 mapMemory + scalar-only selector comparison (0..63)
+    for (uint32_t fbt = 1; fbt <= 2; fbt++) {
+        CFMutableDictionaryRef fbM2 = io->matching("IOMobileFramebuffer");
+        kp_io_service_t fbS2 = fbM2 ? io->getMatchingService(0, fbM2) : 0;
+        kp_io_connect_t fbC2 = 0;
+        if (fbS2 && io->serviceOpen(fbS2, mach_task_self(), fbt, &fbC2) == KERN_SUCCESS && fbC2) {
+            NSMutableArray<NSString *> *maps = [NSMutableArray array];
+            if (io->mapMemory) {
+                for (uint32_t mt = 0; mt <= 8; mt++) {
+                    mach_vm_address_t ma = 0; mach_vm_size_t ms = 0;
+                    kern_return_t mkr = io->mapMemory(fbC2, mt, mach_task_self(), &ma, &ms, 1);
+                    if (mkr == KERN_SUCCESS && ma) {
+                        [maps addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mt, (unsigned long long)ma, (unsigned long long)ms]];
+                        if (io->unmapMemory) io->unmapMemory(fbC2, mt, mach_task_self(), ma);
+                    } else if (mkr != (kern_return_t)0xe00002c7 && mkr != (kern_return_t)0xe00002c2) {
+                        [maps addObject:[NSString stringWithFormat:@"t%u=0x%x", mt, mkr]];
+                    }
+                }
+            }
+            NSMutableArray<NSString *> *scHits = [NSMutableArray array];
+            uint64_t fbSc2[2] = { 0, 0 };
+            for (uint32_t sel = 0; sel <= 63; sel++) {
+                uint64_t o2[2] = {0}; uint32_t oc2 = 2;
+                kern_return_t r1 = io->callMethod(fbC2, sel, fbSc2, 1, NULL, 0, o2, &oc2, NULL, NULL);
+                if (r1 != (kern_return_t)0xe00002c7 && r1 != (kern_return_t)0xe00002c2) {
+                    [scHits addObject:[NSString stringWithFormat:@"%u(1sc)=0x%x", sel, r1]];
+                    continue;
+                }
+                kern_return_t r2 = io->callMethod(fbC2, sel, fbSc2, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                if (r2 != (kern_return_t)0xe00002c7 && r2 != (kern_return_t)0xe00002c2) {
+                    [scHits addObject:[NSString stringWithFormat:@"%u(2sc)=0x%x", sel, r2]];
+                }
+            }
+            [report appendFormat:@"  IOFB t=%u map=[%@] scalarHits=[%@]\n",
+             fbt, maps.count ? [maps componentsJoinedByString:@","] : @"none",
+             scHits.count ? [scHits componentsJoinedByString:@","] : @"none"];
+            io->serviceClose(fbC2);
+        }
+        if (fbS2) io->objectRelease(fbS2);
+    }
+
+    // 2C) IOHIDEventService t=2 (AppleARMPMUPowerSensor) mapMemory + scalar probes (0..15)
+    CFMutableDictionaryRef hidM = io->matching("IOHIDEventService");
+    kp_io_service_t hidS = hidM ? io->getMatchingService(0, hidM) : 0;
+    kp_io_connect_t hidC = 0;
+    if (hidS && io->serviceOpen(hidS, mach_task_self(), 2, &hidC) == KERN_SUCCESS && hidC) {
+        NSMutableArray<NSString *> *hidMaps = [NSMutableArray array];
+        if (io->mapMemory) {
+            for (uint32_t mt = 0; mt <= 4; mt++) {
+                mach_vm_address_t ma = 0; mach_vm_size_t ms = 0;
+                kern_return_t mkr = io->mapMemory(hidC, mt, mach_task_self(), &ma, &ms, 1);
+                if (mkr == KERN_SUCCESS && ma) {
+                    [hidMaps addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mt, (unsigned long long)ma, (unsigned long long)ms]];
+                    if (io->unmapMemory) io->unmapMemory(hidC, mt, mach_task_self(), ma);
+                } else if (mkr != (kern_return_t)0xe00002c7 && mkr != (kern_return_t)0xe00002c2) {
+                    [hidMaps addObject:[NSString stringWithFormat:@"t%u=0x%x", mt, mkr]];
+                }
+            }
+        }
+        NSMutableArray<NSString *> *hidHits = [NSMutableArray array];
+        for (uint32_t sel = 0; sel <= 15; sel++) {
+            uint64_t in1 = 0, out1[2] = {0}; uint32_t oc = 2;
+            kern_return_t hr = io->callMethod(hidC, sel, &in1, 1, NULL, 0, out1, &oc, NULL, NULL);
+            if (hr != (kern_return_t)0xe00002c7 && hr != (kern_return_t)0xe00002c2) {
+                [hidHits addObject:[NSString stringWithFormat:@"%u=0x%x(oc=%u,v=0x%llx)", sel, hr, oc, out1[0]]];
+            }
+        }
+        [report appendFormat:@"  IOHID t=2 map=[%@] sel(0..15)=[%@]\n",
+         hidMaps.count ? [hidMaps componentsJoinedByString:@","] : @"none",
+         hidHits.count ? [hidHits componentsJoinedByString:@","] : @"none"];
+        io->serviceClose(hidC);
+    }
+    if (hidS) io->objectRelease(hidS);
 
     // 3) AppleM2ScalerCSCDriver t=0 sel[5] + rich sweep + mapMemory
     CFMutableDictionaryRef m2Match = io->matching("AppleM2ScalerCSCDriver");
