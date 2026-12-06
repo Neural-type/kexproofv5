@@ -324,16 +324,17 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
 
         // Probe FigNSXPCConnection & FigXPCRemoteClient symbol provenance
         void *cmFw2 = dlopen("/System/Library/Frameworks/CoreMedia.framework/CoreMedia", RTLD_LAZY);
+        void *mtFw2 = dlopen("/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox", RTLD_LAZY);
         void *figRcSym = cmFw2 ? dlsym(cmFw2, "FigXPCRemoteClientCreate") : NULL;
-        void *figBsSym = cmFw2 ? dlsym(cmFw2, "FigByteStreamCreateRemote") : NULL;
+        void *figBsSym = (cmFw2 ? dlsym(cmFw2, "FigByteStreamCreateRemote") : NULL) ?: (mtFw2 ? dlsym(mtFw2, "FigByteStreamCreateRemote") : NULL);
         Dl_info rcInfo = {0}, bsInfo = {0};
         if (figRcSym) dladdr(figRcSym, &rcInfo);
         if (figBsSym) dladdr(figBsSym, &bsInfo);
-        [report appendFormat:@"  CoreMedia FigXPC dladdr: rc=%s(%p) bs=%s(%p)\n",
+        [report appendFormat:@"  CoreMedia FigXPC dladdr: rc=%s(%p) bs=%s(%p) mt=%p\n",
          rcInfo.dli_fname ? strrchr(rcInfo.dli_fname, '/') ? strrchr(rcInfo.dli_fname, '/') + 1 : rcInfo.dli_fname : "none",
          figRcSym,
          bsInfo.dli_fname ? strrchr(bsInfo.dli_fname, '/') ? strrchr(bsInfo.dli_fname, '/') + 1 : bsInfo.dli_fname : "none",
-         figBsSym];
+         figBsSym, mtFw2];
         Class fnxCls = NSClassFromString(@"FigNSXPCConnection");
         if (fnxCls && [fnxCls instancesRespondToSelector:@selector(initWithMachServiceName:options:)]) {
             id fnx = [(id)[fnxCls alloc] initWithMachServiceName:@"com.apple.coremedia.mediaplaybackd.bytestream.xpc" options:0];
@@ -2111,17 +2112,27 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     if (hExt >= 0 && sr6) sr6(hExt);
                                 }
 
-                                // Isolated mergeAdditionInfoValueInStorage tests (NSDictionary / NSString / NSData)
+                                // Isolated mergeAdditionInfoValueInStorage tests (binPlist / xmlPlist / dict / str)
                                 if (mergeMd.name != NULL && mergeMd.types != NULL) {
                                     NSMethodSignature *mSig = [NSMethodSignature signatureWithObjCTypes:mergeMd.types];
                                     const char *mValType = (mSig.numberOfArguments > 5) ? [mSig getArgumentTypeAtIndex:5] : "?";
                                     if (mValType[0] == '@') {
+                                        NSDictionary *sampleDict = @{ @"kp_meta": @"v31", @"kp_num": @1 };
+                                        NSData *binPlist = [NSPropertyListSerialization dataWithPropertyList:sampleDict
+                                                                                                     format:NSPropertyListBinaryFormat_v1_0
+                                                                                                    options:0
+                                                                                                      error:nil] ?: [NSData data];
+                                        NSData *xmlPlist = [NSPropertyListSerialization dataWithPropertyList:sampleDict
+                                                                                                     format:NSPropertyListXMLFormat_v1_0
+                                                                                                    options:0
+                                                                                                      error:nil] ?: [NSData data];
                                         NSArray<id> *mInputs = @[
-                                            @{ @"kp_meta": @"v30" },
-                                            @"kp_meta_str",
-                                            [@"kp_meta_data" dataUsingEncoding:NSUTF8StringEncoding]
+                                            binPlist,
+                                            xmlPlist,
+                                            @{ @"kp_meta": @"v31" },
+                                            @"kp_meta_str"
                                         ];
-                                        NSArray<NSString *> *mLabels = @[@"dict", @"str", @"data"];
+                                        NSArray<NSString *> *mLabels = @[@"binPlist", @"xmlPlist", @"dict", @"str"];
                                         for (NSUInteger mi = 0; mi < mInputs.count; mi++) {
                                             id nxMrg = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
                                             [nxMrg setRemoteObjectInterface:openIface];
@@ -2166,7 +2177,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
 
                                 // Cross-docID getFileIdForDocumentId:onDevice:reply: probe
                                 if (protocol_getMethodDescription(gsProto, getFidSel, YES, YES).name != NULL && fhStatRc == 0) {
-                                    uint64_t probeDids[] = { 1ULL, 2ULL, 10ULL, (xpcDocId > 1 ? xpcDocId - 1 : 1ULL), xpcDocId };
+                                    uint64_t probeDids[] = { 1ULL, 2ULL, 3ULL, 5ULL, 10ULL, 11ULL, (xpcDocId > 1 ? xpcDocId - 1 : 1ULL), xpcDocId };
                                     NSMutableArray<NSString *> *fidArr = [NSMutableArray array];
                                     for (size_t fi = 0; fi < sizeof(probeDids) / sizeof(probeDids[0]); fi++) {
                                         __block NSString *fOut = @"WAIT";
@@ -2418,17 +2429,29 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                         NSError *repE = nil;
                                         BOOL repOk = ((BOOL (*)(id, SEL, id, NSDictionary *, id *, NSError **))objc_msgSend)(
                                             xpcStore, repAddSel2, dirAdd, nil, &presOut, &repE);
-                                        struct stat repSt = {0}, symSt = {0};
+                                        NSURL *curDocURL = [xpcStore respondsToSelector:@selector(documentURL)] ?
+                                            ((NSURL *(*)(id, SEL))objc_msgSend)(xpcStore, @selector(documentURL)) : nil;
+                                        NSString *noExtPath = [xpcProbePath stringByDeletingPathExtension];
+                                        NSString *checkRoot = (curDocURL.path.length > 0) ? curDocURL.path : noExtPath;
+                                        struct stat repSt = {0}, noExtSt = {0}, symSt = {0};
                                         int repLs = lstat(xpcProbePath.fileSystemRepresentation, &repSt);
-                                        NSString *repSymP = [xpcProbePath stringByAppendingPathComponent:@"sym_hosts"];
-                                        int symLs = lstat(repSymP.fileSystemRepresentation, &symSt);
+                                        int noExtLs = checkRoot ? lstat(checkRoot.fileSystemRepresentation, &noExtSt) : -1;
+                                        NSString *repSymP = checkRoot ? [checkRoot stringByAppendingPathComponent:@"sym_hosts"] : nil;
+                                        int symLs = repSymP ? lstat(repSymP.fileSystemRepresentation, &symSt) : -1;
                                         char repRl[128] = {0};
-                                        ssize_t repRlLen = readlink(repSymP.fileSystemRepresentation, repRl, sizeof(repRl) - 1);
+                                        ssize_t repRlLen = repSymP ? readlink(repSymP.fileSystemRepresentation, repRl, sizeof(repRl) - 1) : -1;
                                         if (repRlLen >= 0) repRl[repRlLen] = '\0';
-                                        [report appendFormat:@"  GS replaceWithStgDirSym: ok=%d err=%@ docLs=%d(m=0%o) symLs=%d(m=0%o,rl=%s)\n",
+                                        int symOpen = repSymP ? open(repSymP.fileSystemRepresentation, O_RDONLY) : -1;
+                                        int symOpenErr = (symOpen >= 0) ? 0 : errno;
+                                        if (symOpen >= 0) close(symOpen);
+                                        [report appendFormat:@"  GS replaceWithStgDirSym: ok=%d err=%@ docLs=%d(m=0%o) curDoc=%@(ls=%d,m=0%o) symLs=%d(m=0%o,rl=%s,open=%d)\n",
                                          (int)repOk, repE ? repE.localizedDescription : @"none",
-                                         repLs, (unsigned)repSt.st_mode, symLs, (unsigned)symSt.st_mode,
-                                         repRlLen >= 0 ? repRl : "err"];
+                                         repLs, (unsigned)repSt.st_mode,
+                                         checkRoot.lastPathComponent ?: @"nil", noExtLs, (unsigned)noExtSt.st_mode,
+                                         symLs, (unsigned)symSt.st_mode, repRlLen >= 0 ? repRl : "err", symOpenErr];
+                                        if (noExtLs == 0 && checkRoot && ![checkRoot isEqualToString:xpcProbePath]) {
+                                            [[NSFileManager defaultManager] removeItemAtPath:checkRoot error:nil];
+                                        }
                                     }
                                 }
                                 SEL rmNsSel2 = NSSelectorFromString(@"removeAllAdditionsForNamespaces:completionHandler:");

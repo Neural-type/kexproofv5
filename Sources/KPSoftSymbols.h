@@ -22,6 +22,9 @@ typedef kern_return_t (*KPIOConnectCallMethodFn)(kp_io_connect_t connection, uin
 typedef kern_return_t (*KPIOConnectMapMemoryFn)(kp_io_connect_t connect, uint32_t memoryType, task_port_t intoTask, mach_vm_address_t *atAddress, mach_vm_size_t *ofSize, uint32_t options);
 typedef kern_return_t (*KPIOConnectUnmapMemoryFn)(kp_io_connect_t connect, uint32_t memoryType, task_port_t fromTask, mach_vm_address_t atAddress);
 typedef kern_return_t (*KPIOConnectAddClientFn)(kp_io_connect_t connect, kp_io_connect_t client);
+typedef kern_return_t (*KPIOConnectSetCFPropertiesFn)(kp_io_connect_t connect, CFTypeRef properties);
+typedef kern_return_t (*KPIOConnectSetCFPropertyFn)(kp_io_connect_t connect, CFStringRef propertyName, CFTypeRef property);
+typedef kern_return_t (*KPIORegistryEntrySetCFPropertiesFn)(kp_io_object_t entry, CFTypeRef properties);
 typedef kern_return_t (*KPIORegistryEntryGetChildIteratorFn)(kp_io_object_t entry, const char *plane, kp_io_object_t *iterator);
 typedef kp_io_object_t (*KPIOIteratorNextFn)(kp_io_object_t iterator);
 
@@ -39,6 +42,9 @@ typedef struct {
     KPIOConnectMapMemoryFn mapMemory;
     KPIOConnectUnmapMemoryFn unmapMemory;
     KPIOConnectAddClientFn addClient;
+    KPIOConnectSetCFPropertiesFn setCFProperties;
+    KPIOConnectSetCFPropertyFn setCFProperty;
+    KPIORegistryEntrySetCFPropertiesFn regSetCFProperties;
     KPIORegistryEntryGetChildIteratorFn getChildIterator;
     KPIOIteratorNextFn iteratorNext;
 } KPIOKitAPI;
@@ -63,6 +69,9 @@ static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
         api.unmapMemory = (KPIOConnectUnmapMemoryFn)dlsym(h, "IOConnectUnmapMemory64");
         if (!api.unmapMemory) api.unmapMemory = (KPIOConnectUnmapMemoryFn)dlsym(h, "IOConnectUnmapMemory");
         api.addClient = (KPIOConnectAddClientFn)dlsym(h, "IOConnectAddClient");
+        api.setCFProperties = (KPIOConnectSetCFPropertiesFn)dlsym(h, "IOConnectSetCFProperties");
+        api.setCFProperty = (KPIOConnectSetCFPropertyFn)dlsym(h, "IOConnectSetCFProperty");
+        api.regSetCFProperties = (KPIORegistryEntrySetCFPropertiesFn)dlsym(h, "IORegistryEntrySetCFProperties");
         api.getChildIterator = (KPIORegistryEntryGetChildIteratorFn)dlsym(h, "IORegistryEntryGetChildIterator");
         api.iteratorNext = (KPIOIteratorNextFn)dlsym(h, "IOIteratorNext");
         api.ready = (api.matching && api.getMatchingService && api.serviceOpen && api.serviceClose && api.objectRelease);

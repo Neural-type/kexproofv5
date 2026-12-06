@@ -1289,6 +1289,17 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         [report appendFormat:@"  Metal(dev=%@ queue=%d ev=%d ioTex=%d cmd=%d(st=%ld)) postSel28=0x%x[0x%llx,0x%llx] post32=0x%x post42=0x%x postMap16=[%@]\n",
          mtlDev ? NSStringFromClass([mtlDev class]) : @"nil", mtlQ != nil, mtlEv != nil, mtlTex != nil, cmdDone, (long)cmdStatus,
          k28c, g28c[0], g28c[1], m32kr, m42kr, postMtlMaps.count ? [postMtlMaps componentsJoinedByString:@","] : @"none"];
+
+        // Inspect IOGPU registry properties & IOConnectSetCFProperties boundary
+        NSDictionary *gpuPropTest = @{ @"kp_gpu_probe": @1 };
+        kern_return_t gpuSetConnKr = io->setCFProperties ? io->setCFProperties(gpuConn, (__bridge CFDictionaryRef)gpuPropTest) : (kern_return_t)0xe00002c7;
+        kern_return_t gpuSetSvcKr = io->regSetCFProperties ? io->regSetCFProperties(gpuSvc, (__bridge CFDictionaryRef)gpuPropTest) : (kern_return_t)0xe00002c7;
+        CFMutableDictionaryRef gpuPropsRef = NULL;
+        kern_return_t gpuGetPropsKr = io->createCFProperties ? io->createCFProperties(gpuSvc, &gpuPropsRef, kCFAllocatorDefault, 0) : (kern_return_t)0xe00002c7;
+        NSUInteger gpuPropsCnt = gpuPropsRef ? [(__bridge NSDictionary *)gpuPropsRef count] : 0;
+        if (gpuPropsRef) CFRelease(gpuPropsRef);
+        [report appendFormat:@"  IOGPU props: get=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x\n",
+         gpuGetPropsKr, (unsigned long)gpuPropsCnt, gpuSetConnKr, gpuSetSvcKr];
         mtlBuf = nil;
         mtlTex = nil;
         mtlEv = nil;
@@ -1964,6 +1975,97 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
              (unsigned)trKr, (unsigned)histKr, (unsigned)histOobKr, (unsigned)extraKr,
              (unsigned)nv12ToBgraKr, (unsigned)bgraToNv12Kr, (unsigned)trNv12Kr,
              (unsigned)scaleOptKr, (unsigned)cOptKr, (unsigned)m2Acc7, (unsigned)m2Acc9];
+
+            // Probe GetDiag / SetProperties / GetHistogram / BlitSurface / TransferSurfaceWithSwap & M2Scaler setCFProperties
+            typedef kern_return_t (*KPISASetPropsFn)(CFTypeRef, CFDictionaryRef);
+            typedef kern_return_t (*KPISAGetDiagFn)(CFTypeRef, void *, size_t *);
+            typedef kern_return_t (*KPISAGetHistFn)(CFTypeRef, IOSurfaceRef, void *, size_t *, CFDictionaryRef);
+            typedef kern_return_t (*KPISABlitFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *);
+            typedef kern_return_t (*KPISASwapFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *, void *);
+            KPISASetPropsFn fSetProps = (KPISASetPropsFn)dlsym(isaFw, "IOSurfaceAcceleratorSetProperties");
+            KPISAGetDiagFn fGetDiag = (KPISAGetDiagFn)dlsym(isaFw, "IOSurfaceAcceleratorGetDiag");
+            KPISAGetHistFn fGetHist = (KPISAGetHistFn)dlsym(isaFw, "IOSurfaceAcceleratorGetHistogram");
+            KPISABlitFn fBlit = (KPISABlitFn)dlsym(isaFw, "IOSurfaceAcceleratorBlitSurface");
+            KPISASwapFn fSwap = (KPISASwapFn)dlsym(isaFw, "IOSurfaceAcceleratorTransferSurfaceWithSwap");
+
+            kern_return_t setPropsKr = fSetProps ? fSetProps(accel, (__bridge CFDictionaryRef)isaOpts) : (kern_return_t)0xe00002c7;
+            uint8_t diagBuf[1024] = {0}; size_t diagSz = sizeof(diagBuf);
+            kern_return_t diagKr = fGetDiag ? fGetDiag(accel, diagBuf, &diagSz) : (kern_return_t)0xe00002c7;
+            uint32_t diagDw0 = 0, diagDw1 = 0;
+            memcpy(&diagDw0, diagBuf, 4); memcpy(&diagDw1, diagBuf + 4, 4);
+
+            uint32_t histBins[256] = {0}; size_t histSz = sizeof(histBins);
+            kern_return_t getHistKr = fGetHist ? fGetHist(accel, liveSurf, histBins, &histSz, (__bridge CFDictionaryRef)histOpts) : (kern_return_t)0xe00002c7;
+
+            IOSurfaceRef dstBlit = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+            kern_return_t blitKr = (dstBlit && fBlit) ? fBlit(accel, liveSurf, dstBlit, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            kern_return_t swapKr = (dstBlit && fSwap) ? fSwap(accel, liveSurf, dstBlit, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+
+            // Histogram bin count boundary (27.3b1 diff target: bin count exceeds maximum)
+            NSMutableArray<NSString *> *binRes = [NSMutableArray array];
+            if (dstBlit && isaKeyMap[@"HistogramBinMode"]) {
+                NSArray<NSNumber *> *binModes = @[@0, @2, @4, @256, @512];
+                for (NSNumber *bm in binModes) {
+                    NSMutableDictionary *bmOpts = [histOpts mutableCopy];
+                    bmOpts[isaKeyMap[@"HistogramBinMode"]] = bm;
+                    kern_return_t bkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)bmOpts, NULL, NULL, NULL);
+                    [binRes addObject:[NSString stringWithFormat:@"%d=0x%x", bm.intValue, (unsigned)bkr]];
+                }
+            }
+            if (dstBlit) CFRelease(dstBlit);
+
+            // Safe bounded 420v plane offset + stride probe inside 64 KiB backing
+            NSDictionary *nv12OffProps = @{
+                (__bridge NSString *)kIOSurfaceWidth: @64,
+                (__bridge NSString *)kIOSurfaceHeight: @64,
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                (__bridge NSString *)kIOSurfaceAllocSize: @65536,
+                @"IOSurfacePlaneInfo": @[
+                    @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @128, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @(128 * 64) },
+                    @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @128, @"IOSurfacePlaneOffset": @16384, @"IOSurfacePlaneSize": @(128 * 32) }
+                ]
+            };
+            IOSurfaceRef nv12OffSurf = IOSurfaceCreate((__bridge CFDictionaryRef)nv12OffProps);
+            IOSurfaceRef dstNvOff = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+            kern_return_t nv12OffKr = (nv12OffSurf && dstNvOff) ? fTransfer(accel, nv12OffSurf, dstNvOff, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            if (nv12OffSurf) CFRelease(nv12OffSurf);
+            if (dstNvOff) CFRelease(dstNvOff);
+
+            // M2Scaler IOConnectSetCFProperties / IORegistryEntrySetCFProperties / GetProperties + sel[7]/sel[9] 664B config probe
+            kern_return_t m2SetConnKr = (kern_return_t)0xe00002c7, m2SetSvcKr = (kern_return_t)0xe00002c7;
+            kern_return_t m2GetPropsKr = (kern_return_t)0xe00002c7;
+            NSUInteger m2PropsCnt = 0;
+            kern_return_t m2s7_664 = (kern_return_t)0xe00002c7, m2s9_664 = (kern_return_t)0xe00002c7;
+            CFMutableDictionaryRef m2M3 = io->matching("AppleM2ScalerCSCDriver");
+            kp_io_service_t m2S3 = m2M3 ? io->getMatchingService(0, m2M3) : 0;
+            if (m2S3) {
+                CFMutableDictionaryRef m2P = NULL;
+                m2GetPropsKr = io->createCFProperties ? io->createCFProperties(m2S3, &m2P, kCFAllocatorDefault, 0) : (kern_return_t)0xe00002c7;
+                if (m2P) {
+                    m2PropsCnt = [(__bridge NSDictionary *)m2P count];
+                    CFRelease(m2P);
+                }
+                NSDictionary *m2PropTest = @{ @"kp_m2_probe": @1 };
+                m2SetSvcKr = io->regSetCFProperties ? io->regSetCFProperties(m2S3, (__bridge CFDictionaryRef)m2PropTest) : (kern_return_t)0xe00002c7;
+                kp_io_connect_t m2C3 = 0;
+                if (io->serviceOpen(m2S3, mach_task_self(), 0, &m2C3) == KERN_SUCCESS && m2C3) {
+                    m2SetConnKr = io->setCFProperties ? io->setCFProperties(m2C3, (__bridge CFDictionaryRef)m2PropTest) : (kern_return_t)0xe00002c7;
+                    uint8_t m2Cfg[664] = {0}; size_t m2CfgSz = sizeof(m2Cfg);
+                    if (io->callMethod(m2C3, 11, NULL, 0, NULL, 0, NULL, NULL, m2Cfg, &m2CfgSz) == KERN_SUCCESS) {
+                        m2s7_664 = io->callMethod(m2C3, 7, NULL, 0, m2Cfg, m2CfgSz, NULL, NULL, NULL, NULL);
+                        m2s9_664 = io->callMethod(m2C3, 9, NULL, 0, m2Cfg, m2CfgSz, NULL, NULL, NULL, NULL);
+                    }
+                    io->serviceClose(m2C3);
+                }
+                io->objectRelease(m2S3);
+            }
+
+            [report appendFormat:@"  IOSurfaceAccelerator 27.3: setProps=0x%x diag=0x%x(sz=%zu,dw=[0x%x,0x%x]) getHist=0x%x(sz=%zu) blit=0x%x swap=0x%x bins=[%@] nv12Off=0x%x | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x\n",
+             (unsigned)setPropsKr, (unsigned)diagKr, diagSz, diagDw0, diagDw1,
+             (unsigned)getHistKr, histSz, (unsigned)blitKr, (unsigned)swapKr,
+             [binRes componentsJoinedByString:@","], (unsigned)nv12OffKr,
+             (unsigned)m2GetPropsKr, (unsigned long)m2PropsCnt, (unsigned)m2SetConnKr, (unsigned)m2SetSvcKr,
+             (unsigned)m2s7_664, (unsigned)m2s9_664];
         }
         if (accel) CFRelease(accel);
     } else {

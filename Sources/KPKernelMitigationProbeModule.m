@@ -1010,6 +1010,54 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                 if (vmCopyAddrF) vm_deallocate(mach_task_self(), vmCopyAddrF, ps * 2);
                 if (vmCopyEnt != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), vmCopyEnt);
 
+                // Phase 2C.3: F_NOCACHE + reopened O_RDONLY + pre/post ftruncate(0) fault boundary
+                NSString *snapPath2 = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_snap_nc_%d.bin", getpid()]];
+                int wfd2 = open(snapPath2.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                if (wfd2 >= 0) {
+                    fcntl(wfd2, F_NOCACHE, 1);
+                    ssize_t nw0 = write(wfd2, buf0, ps);
+                    ssize_t nw1 = write(wfd2, buf1, ps);
+                    fsync(wfd2);
+                    close(wfd2);
+                    int rfd2 = open(snapPath2.fileSystemRepresentation, O_RDONLY);
+                    int tfd2 = open(snapPath2.fileSystemRepresentation, O_RDWR);
+                    if (rfd2 >= 0 && tfd2 >= 0 && nw0 == (ssize_t)ps && nw1 == (ssize_t)ps) {
+                        fcntl(rfd2, F_NOCACHE, 1);
+                        void *ncPriv = mmap(NULL, ps * 2, PROT_READ, MAP_PRIVATE, rfd2, 0);
+                        uint8_t ncMcPre[2] = {0xff, 0xff};
+                        if (mcFn3 && ncPriv != MAP_FAILED) mcFn3(ncPriv, ps * 2, (char *)ncMcPre);
+                        vm_address_t ncRemPre = 0;
+                        vm_prot_t ncCur = 0, ncMax = 0;
+                        kern_return_t ncRemPreKr = (ncPriv != MAP_FAILED) ?
+                            vm_remap(mach_task_self(), &ncRemPre, ps * 2, 0, VM_FLAGS_ANYWHERE,
+                                     mach_task_self(), (vm_address_t)ncPriv, TRUE, &ncCur, &ncMax, VM_INHERIT_COPY) : KERN_INVALID_ARGUMENT;
+                        int ncTruncRc = ftruncate(tfd2, 0);
+                        uint8_t ncMcPost[2] = {0xff, 0xff};
+                        if (mcFn3 && ncPriv != MAP_FAILED) mcFn3(ncPriv, ps * 2, (char *)ncMcPost);
+                        vm_address_t ncRemPost = 0;
+                        vm_prot_t ncCur2 = 0, ncMax2 = 0;
+                        kern_return_t ncRemPostKr = (ncPriv != MAP_FAILED) ?
+                            vm_remap(mach_task_self(), &ncRemPost, ps * 2, 0, VM_FLAGS_ANYWHERE,
+                                     mach_task_self(), (vm_address_t)ncPriv, TRUE, &ncCur2, &ncMax2, VM_INHERIT_COPY) : KERN_INVALID_ARGUMENT;
+                        uint8_t bPriv1 = 0, bRemPre1 = 0, bRemPost1 = 0;
+                        kern_return_t rdNcPriv = (ncPriv != MAP_FAILED) ?
+                            vm_read_overwrite(mach_task_self(), (vm_address_t)ncPriv + ps, 1, (vm_address_t)&bPriv1, &gotSz) : KERN_INVALID_ARGUMENT;
+                        kern_return_t rdNcPre = (ncRemPreKr == KERN_SUCCESS && ncRemPre) ?
+                            vm_read_overwrite(mach_task_self(), ncRemPre + ps, 1, (vm_address_t)&bRemPre1, &gotSz) : KERN_INVALID_ARGUMENT;
+                        kern_return_t rdNcPost = (ncRemPostKr == KERN_SUCCESS && ncRemPost) ?
+                            vm_read_overwrite(mach_task_self(), ncRemPost + ps, 1, (vm_address_t)&bRemPost1, &gotSz) : KERN_INVALID_ARGUMENT;
+                        [report appendFormat:@"  fileSnapNoCache(trunc0=%d,mcPre=%02x,%02x,mcPost=%02x,%02x): priv=(0x%x:0x%02x) remPre=(0x%x,rd=0x%x:0x%02x) remPost=(0x%x,rd=0x%x:0x%02x)\n",
+                         ncTruncRc, ncMcPre[0], ncMcPre[1], ncMcPost[0], ncMcPost[1],
+                         rdNcPriv, bPriv1, ncRemPreKr, rdNcPre, bRemPre1, ncRemPostKr, rdNcPost, bRemPost1];
+                        if (ncRemPost) vm_deallocate(mach_task_self(), ncRemPost, ps * 2);
+                        if (ncRemPre) vm_deallocate(mach_task_self(), ncRemPre, ps * 2);
+                        if (ncPriv != MAP_FAILED) munmap(ncPriv, ps * 2);
+                    }
+                    if (rfd2 >= 0) close(rfd2);
+                    if (tfd2 >= 0) close(tfd2);
+                    unlink(snapPath2.fileSystemRepresentation);
+                }
+
                 if (seAddr) vm_deallocate(mach_task_self(), seAddr, ps * 2);
                 if (snapEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), snapEntry);
                 if (remapCopy) vm_deallocate(mach_task_self(), remapCopy, ps * 2);
