@@ -1,4 +1,5 @@
 #import "KPKernelMitigationProbeModule.h"
+#import "KPLog.h"
 #import <UIKit/UIKit.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <dlfcn.h>
@@ -1059,6 +1060,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                 }
 
                 // Phase 2C.4: Pure lazy fault beyond EOF (ftruncate(0) before any vm_remap or touch)
+                [KPLog.shared append:@"[kernel.mitigations] Phase 2C.4 fileSnapPureLazy start"];
                 NSString *snapPath3 = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_snap_lazy_%d.bin", getpid()]];
                 int wfd3 = open(snapPath3.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
                 if (wfd3 >= 0) {

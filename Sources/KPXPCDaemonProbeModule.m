@@ -1,4 +1,5 @@
 #import "KPXPCDaemonProbeModule.h"
+#import "KPLog.h"
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
 #import <Security/Security.h>
@@ -2233,6 +2234,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                              testRemoteId, docIdObj ?: @(xpcDocId), openRes, openNxSt];
 
                             // Isolated sessions with exact GSProtocol reply block signatures (list=5 args, get=4 args)
+                            [KPLog.shared append:@"[xpc.daemons] revisiond iso list/get start"];
                             for (NSString *subOp in @[@"list", @"get"]) {
                                 id nxSub = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
                                 [nxSub setRemoteObjectInterface:openIface];
@@ -2274,8 +2276,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                         dispatch_semaphore_wait(opSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
                                     } else if ([subOp isEqualToString:@"get"] && protocol_getMethodDescription(gsProto, getAddsSel, YES, YES).name != NULL) {
                                         void (^getBlk)(NSArray *, NSData *, NSData *, NSError *) = ^(NSArray *arr, NSData *gd1, NSData *gd2, NSError *e) {
-                                            subRes = [NSString stringWithFormat:@"cnt=%ld d1=%lu d2=%lu err=%@",
-                                                      arr ? (long)arr.count : -1L, (unsigned long)gd1.length, (unsigned long)gd2.length,
+                                            NSString *elemCls = (arr.count > 0 && arr.firstObject) ? NSStringFromClass([arr.firstObject class]) : @"none";
+                                            subRes = [NSString stringWithFormat:@"cnt=%ld(%@) d1=%lu d2=%lu err=%@",
+                                                      arr ? (long)arr.count : -1L, elemCls, (unsigned long)gd1.length, (unsigned long)gd2.length,
                                                       e ? e.localizedDescription : @"none"];
                                             dispatch_semaphore_signal(opSem);
                                         };
@@ -2291,6 +2294,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                             (void)hintSel;
 
                             // Boundary probes for permStorageOpen: mismatched docID with own fh + baseline readable handle
+                            [KPLog.shared append:@"[xpc.daemons] revisiond openCases start"];
                             if (docIdClsDbg && docIdObj) {
                                 struct { const char *label; uint64_t altDoc; const char *path; } openCases[] = {
                                     { "fh+docid_minus1", (xpcDocId > 1 ? xpcDocId - 1 : 1), NULL },
@@ -2442,6 +2446,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 }
                             }
                             // Test replaceDocumentWithContentsOfAddition on staged dir containing symlink, then clean up all additions
+                            [KPLog.shared append:@"[xpc.daemons] GS replaceWithStgDirSym start"];
                             if (opt.unsignedIntegerValue == 0 && xpcStore) {
                                 NSString *repDirName = [NSString stringWithFormat:@"kp5_stg_dir_%d", getpid()];
                                 SEL addsNamedSel = NSSelectorFromString(@"additionsWithNames:inNameSpace:error:");

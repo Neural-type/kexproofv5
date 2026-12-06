@@ -439,6 +439,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
     IOSurfaceRef liveSurf = IOSurfaceCreate((__bridge CFDictionaryRef)sProps);
     uint32_t liveSid = liveSurf ? IOSurfaceGetID(liveSurf) : 0;
 
+    [KPLog.shared append:@"[iokit.selectors] start IOGPU t=1 probe"];
     // 1) IOGPU t=1 connected probe (sel[28], sel[41], post-call mapMemory, sid sweep, multi-size structs & scalars)
     CFMutableDictionaryRef gpuMatch = io->matching("IOGPU");
     kp_io_service_t gpuSvc = gpuMatch ? io->getMatchingService(0, gpuMatch) : 0;
@@ -1370,6 +1371,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
     }
     if (gpuSvc) io->objectRelease(gpuSvc);
 
+    [KPLog.shared append:@"[iokit.selectors] start IOSurfaceRoot t=0 probe"];
     // 1B) IOSurfaceRoot t=0 mapMemory + sel[30/36/37]
     CFMutableDictionaryRef srMatch2 = io->matching("IOSurfaceRoot");
     kp_io_service_t srSvc2 = srMatch2 ? io->getMatchingService(0, srMatch2) : 0;
@@ -1440,6 +1442,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
     }
     if (srSvc2) io->objectRelease(srSvc2);
 
+    [KPLog.shared append:@"[iokit.selectors] start AppleJPEGDriver t=0,1 probe"];
     // 1C) AppleJPEGDriver t=0,1 struct input sweep (st32 / st128 / 2-scalar)
     for (uint32_t jt = 0; jt <= 1; jt++) {
         CFMutableDictionaryRef jMatch = io->matching("AppleJPEGDriver");
@@ -1474,6 +1477,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         if (jSvc) io->objectRelease(jSvc);
     }
 
+    [KPLog.shared append:@"[iokit.selectors] start IOFB/IOHID/M2Scaler probe"];
     // 2) IOMobileFramebuffer t=0 connected scalar outputs (12,13,19,22,31,33,49,51)
     CFMutableDictionaryRef fbMatch = io->matching("IOMobileFramebuffer");
     kp_io_service_t fbSvc = fbMatch ? io->getMatchingService(0, fbMatch) : 0;
@@ -1775,6 +1779,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
     }
     if (m2Svc) io->objectRelease(m2Svc);
 
+    [KPLog.shared append:@"[iokit.selectors] start IOSurfaceAccelerator probe"];
     // 3B) IOSurfaceAccelerator.framework (AppleM2ScalerCSCDriver userspace client & 27.2/27.3b1 bounds target)
     void *isaFw = dlopen("/System/Library/PrivateFrameworks/IOSurfaceAccelerator.framework/IOSurfaceAccelerator", RTLD_LAZY);
     if (isaFw) {
@@ -2004,9 +2009,11 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
             }
 
+            [KPLog.shared appendFormat:@"[iokit.selectors] IOSA 27.3 extraKeys=%lu", (unsigned long)extraKeyMap.count];
             IOSurfaceRef dstBlit = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
 
             // Comm API slot/type boundary via verified TransferSurface signature (27.2/27.3 diff target)
+            [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 comm start"];
             NSMutableArray<NSString *> *commRes = [NSMutableArray array];
             if (dstBlit && extraKeyMap[@"Comm"]) {
                 for (int cv = 0; cv <= 3; cv++) {
@@ -2021,6 +2028,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             }
 
             // Extra hardware flags & histogram pixel bins / max pixel value via TransferSurface
+            [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 hwFlags start"];
             NSMutableDictionary *hwFlagOpts = [NSMutableDictionary dictionary];
             if (extraKeyMap[@"HighPriority"]) hwFlagOpts[extraKeyMap[@"HighPriority"]] = @1;
             if (extraKeyMap[@"ReadOnly"]) hwFlagOpts[extraKeyMap[@"ReadOnly"]] = @1;
@@ -2039,10 +2047,11 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
             }
 
-            // Histogram bin count boundary (27.3b1 diff target: bin count exceeds maximum)
+            // Histogram bin count boundary (27.3b1 diff target: bounded safe sweep 0,2,4,8,16)
+            [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 bins start"];
             NSMutableArray<NSString *> *binRes = [NSMutableArray array];
             if (dstBlit && isaKeyMap[@"HistogramBinMode"]) {
-                NSArray<NSNumber *> *binModes = @[@0, @2, @4, @256, @512];
+                NSArray<NSNumber *> *binModes = @[@0, @2, @4, @8, @16];
                 for (NSNumber *bm in binModes) {
                     @try {
                         NSMutableDictionary *bmOpts = [histOpts mutableCopy];
@@ -2058,6 +2067,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             if (dstBlit) CFRelease(dstBlit);
 
             // Safe bounded 420v plane offset + stride probe inside 64 KiB backing
+            [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 nv12Off start"];
             NSDictionary *nv12OffProps = @{
                 (__bridge NSString *)kIOSurfaceWidth: @64,
                 (__bridge NSString *)kIOSurfaceHeight: @64,
@@ -2070,11 +2080,20 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             };
             IOSurfaceRef nv12OffSurf = IOSurfaceCreate((__bridge CFDictionaryRef)nv12OffProps);
             IOSurfaceRef dstNvOff = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
-            kern_return_t nv12OffKr = (nv12OffSurf && dstNvOff) ? fTransfer(accel, nv12OffSurf, dstNvOff, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+            kern_return_t nv12OffKr = (kern_return_t)0xe00002c7;
+            if (nv12OffSurf && dstNvOff) {
+                @try {
+                    nv12OffKr = fTransfer(accel, nv12OffSurf, dstNvOff, NULL, NULL, NULL, NULL);
+                } @catch (NSException *ex) {
+                    (void)ex;
+                    nv12OffKr = (kern_return_t)0xe00002bc;
+                }
+            }
             if (nv12OffSurf) CFRelease(nv12OffSurf);
             if (dstNvOff) CFRelease(dstNvOff);
 
             // M2Scaler IOConnectSetCFProperties / IORegistryEntrySetCFProperties / GetProperties + sel[7]/sel[9] 664B config probe
+            [KPLog.shared append:@"[iokit.selectors] M2Scaler 664B props start"];
             kern_return_t m2SetConnKr = (kern_return_t)0xe00002c7, m2SetSvcKr = (kern_return_t)0xe00002c7;
             kern_return_t m2GetPropsKr = (kern_return_t)0xe00002c7;
             NSUInteger m2PropsCnt = 0;
@@ -2118,6 +2137,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
         [report appendString:@"  IOSurfaceAccelerator: UNAVAILABLE\n"];
     }
 
+    [KPLog.shared append:@"[iokit.selectors] start AppleJPEG + IOConnectAddClient"];
     // 3C) AppleJPEG.framework export availability check
     void *ajFw = dlopen("/System/Library/PrivateFrameworks/AppleJPEG.framework/AppleJPEG", RTLD_LAZY);
     if (ajFw) {
