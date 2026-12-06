@@ -299,7 +299,7 @@
             if (srTimedOut) {
                 [report appendFormat:@"  IOSurfaceRoot sweep timed out at sel=%d\n", (int)lastSrSel];
             } else {
-                // Connected check: test sel[19] (st64), sel[36] (outSc=2), and a second connection's sel[32] VA
+                // Connected check: test sel[19] (st64), sel[36] (outSc=2), sel[38] (outSc=4), sel[41] (1sc), sel[30] (1sc->1sc) and conn2 sel[32]
                 uint8_t st19[64] = {0};
                 memcpy(st19, &realSid, sizeof(realSid));
                 kern_return_t k19 = io->callMethod(srConn, 19, NULL, 0, st19, sizeof(st19), NULL, NULL, NULL, NULL);
@@ -307,6 +307,13 @@
                 uint64_t out36[2] = {0, 0};
                 uint32_t cnt36 = 2;
                 kern_return_t k36 = io->callMethod(srConn, 36, &in36, 1, NULL, 0, out36, &cnt36, NULL, NULL);
+                uint64_t out38[4] = {0};
+                uint32_t cnt38 = 4;
+                kern_return_t k38 = io->callMethod(srConn, 38, &in36, 1, NULL, 0, out38, &cnt38, NULL, NULL);
+                kern_return_t k41 = io->callMethod(srConn, 41, &in36, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                uint64_t out30 = 0;
+                uint32_t cnt30 = 1;
+                kern_return_t k30 = io->callMethod(srConn, 30, &in36, 1, NULL, 0, &out30, &cnt30, NULL, NULL);
 
                 kp_io_connect_t srConn2 = 0;
                 uint64_t vConn2 = 0;
@@ -316,8 +323,8 @@
                     k32b = io->callMethod(srConn2, 32, NULL, 0, NULL, 0, &vConn2, &c32, NULL, NULL);
                     io->serviceClose(srConn2);
                 }
-                [report appendFormat:@"  IOSurfaceRoot connected: sel19(sid=%u)=0x%x sel36=0x%x[0x%llx,0x%llx] conn2_sel32=0x%llx(0x%x)\n",
-                 realSid, k19, k36, out36[0], out36[1], vConn2, k32b];
+                [report appendFormat:@"  IOSurfaceRoot connected: sel19(sid=%u)=0x%x sel36=0x%x[0x%llx,0x%llx] sel38=0x%x[0x%llx,0x%llx,0x%llx,0x%llx] sel41=0x%x sel30=0x%x(0x%llx) conn2_sel32=0x%llx(0x%x)\n",
+                 realSid, k19, k36, out36[0], out36[1], k38, out38[0], out38[1], out38[2], out38[3], k41, k30, out30, vConn2, k32b];
 
                 // Phase 1C: IOSurfaceRoot Async Notification Lifecycle (27.0.1 vs 27.2 func 799/800/801/883/945 +0xf1)
                 if (io->callAsyncMethod || io->callAsyncStructMethod) {
