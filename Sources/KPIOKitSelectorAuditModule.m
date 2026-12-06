@@ -114,8 +114,22 @@
             for (uint32_t vi = 0; vi < outScalarCnt && vi < 4; vi++) {
                 [vals addObject:[NSString stringWithFormat:@"0x%llx", outScalars[vi]]];
             }
-            [getterSamples addObject:[NSString stringWithFormat:@"%u=[%@](st=%zu)",
-                                      sel, [vals componentsJoinedByString:@","], outStructCnt]];
+            if (outStructCnt >= 8) {
+                const uint64_t *qw = (const uint64_t *)outStructBuf;
+                NSUInteger qn = outStructCnt / 8;
+                NSMutableArray<NSString *> *nz = [NSMutableArray array];
+                for (NSUInteger qi = 0; qi < qn; qi++) {
+                    if (qw[qi] != 0 && nz.count < 8) {
+                        [nz addObject:[NSString stringWithFormat:@"@%lu=0x%llx", (unsigned long)(qi * 8), qw[qi]]];
+                    }
+                }
+                [getterSamples addObject:[NSString stringWithFormat:@"%u=[%@](st=%zu,nz=[%@])",
+                                          sel, [vals componentsJoinedByString:@","], outStructCnt,
+                                          [nz componentsJoinedByString:@","]]];
+            } else {
+                [getterSamples addObject:[NSString stringWithFormat:@"%u=[%@](st=%zu)",
+                                          sel, [vals componentsJoinedByString:@","], outStructCnt]];
+            }
         }
         if (probeGetters && kr == (kern_return_t)0xe00002c2) {
             // Exclude {0, 0} to avoid entering 0-in/0-out blocking wait/sync selectors.
@@ -140,7 +154,18 @@
                         }
                         [getterSamples addObject:[NSString stringWithFormat:@"%u=[%@]", sel, [sv componentsJoinedByString:@","]]];
                     } else if (stCnt > 0) {
-                        [getterSamples addObject:[NSString stringWithFormat:@"%u=[st:%zuB]", sel, stCnt]];
+                        NSMutableArray<NSString *> *nz = [NSMutableArray array];
+                        if (stCnt >= 8) {
+                            const uint64_t *qw = (const uint64_t *)smallStruct;
+                            NSUInteger qn = stCnt / 8;
+                            for (NSUInteger qi = 0; qi < qn && nz.count < 6; qi++) {
+                                if (qw[qi] != 0) {
+                                    [nz addObject:[NSString stringWithFormat:@"@%lu=0x%llx", (unsigned long)(qi * 8), qw[qi]]];
+                                }
+                            }
+                        }
+                        [getterSamples addObject:[NSString stringWithFormat:@"%u=[st:%zuB,nz=[%@]]",
+                                                  sel, stCnt, [nz componentsJoinedByString:@","]]];
                     }
                     break;
                 }
@@ -161,7 +186,7 @@
 
     NSMutableArray<NSString *> *mapHits = [NSMutableArray array];
     if (io->mapMemory && ucType <= 2) {
-        for (uint32_t mtype = 0; mtype <= 4; mtype++) {
+        for (uint32_t mtype = 0; mtype <= 8; mtype++) {
             mach_vm_address_t maddr = 0;
             mach_vm_size_t msize = 0;
             kern_return_t mkr = io->mapMemory(conn, mtype, mach_task_self(), &maddr, &msize, 1 /* kIOMapAnywhere */);
@@ -204,34 +229,51 @@
     if (hiProbe.count > 0) {
         [line appendFormat:@" hiSel=[%@]", [hiProbe componentsJoinedByString:@","]];
     }
-    if (probeGetters && (strcmp(serviceName, "IOHIDEventService") == 0 ||
-                         strcmp(serviceName, "IOGPU") == 0 ||
-                         strcmp(serviceName, "AGXAccelerator") == 0 ||
-                         strcmp(serviceName, "AppleM2ScalerCSCDriver") == 0 ||
-                         strcmp(serviceName, "AppleJPEGDriver") == 0) && ucType <= 2) {
-        // Test 1-scalar(0) and 64B-struct(0) input shapes up to min(maxSel, 63) while svc is still retained
+    if (probeGetters && ((strcmp(serviceName, "IOHIDEventService") == 0 && ucType <= 2) ||
+                         (strcmp(serviceName, "IOGPU") == 0 && ucType == 1) ||
+                         (strcmp(serviceName, "AGXAccelerator") == 0 && ucType == 1) ||
+                         (strcmp(serviceName, "AppleM2ScalerCSCDriver") == 0 && ucType == 0) ||
+                         (strcmp(serviceName, "AppleJPEGDriver") == 0 && ucType == 0) ||
+                         (strcmp(serviceName, "IOMobileFramebuffer") == 0 && ucType == 0))) {
+        // Test 1-scalar(0) and 64B-struct(0) input shapes across exact output shapes up to min(maxSel, 63)
         kp_io_connect_t sConn = 0;
         if (io->serviceOpen(svc, mach_task_self(), ucType, &sConn) == KERN_SUCCESS && sConn) {
             NSMutableArray<NSString *> *in1Hits = [NSMutableArray array];
             NSMutableArray<NSString *> *inStHits = [NSMutableArray array];
             uint32_t cap = (maxSel > 63) ? 63 : maxSel;
             uint8_t inStruct64[64] = {0};
-            uint8_t outSt64[1024] = {0};
+            uint8_t outSt[4096] = {0};
+            struct { uint32_t sc; size_t st; } outShapes[] = {
+                { 0, 0 }, { 1, 0 }, { 2, 0 }, { 0, 4 }, { 0, 8 }, { 0, 16 }, { 0, 64 }, { 0, 4096 }
+            };
             for (uint32_t sel = 0; sel <= cap; sel++) {
                 *lastSel = (int32_t)(1000 + sel);
                 uint64_t in1 = 0;
-                uint64_t outS[8] = {0};
-                uint32_t outC = 8;
-                size_t outStC = sizeof(outSt64);
-                kern_return_t r1 = io->callMethod(sConn, sel, &in1, 1, NULL, 0, outS, &outC, outSt64, &outStC);
-                if (r1 != (kern_return_t)0xe00002c7 && r1 != (kern_return_t)0xe00002c2) {
-                    [in1Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r1, outC, outStC]];
+                for (size_t oi = 0; oi < sizeof(outShapes) / sizeof(outShapes[0]); oi++) {
+                    *lastShape = (int32_t)(100 + oi);
+                    uint64_t outS[4] = {0};
+                    uint32_t outC = outShapes[oi].sc;
+                    size_t outStC = outShapes[oi].st;
+                    kern_return_t r1 = io->callMethod(sConn, sel, &in1, 1, NULL, 0,
+                                                      outC ? outS : NULL, outC ? &outC : NULL,
+                                                      outStC ? outSt : NULL, outStC ? &outStC : NULL);
+                    if (r1 != (kern_return_t)0xe00002c7 && r1 != (kern_return_t)0xe00002c2) {
+                        [in1Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r1, outC, outStC]];
+                        break;
+                    }
                 }
-                outC = 8;
-                outStC = sizeof(outSt64);
-                kern_return_t rs = io->callMethod(sConn, sel, NULL, 0, inStruct64, sizeof(inStruct64), outS, &outC, outSt64, &outStC);
-                if (rs != (kern_return_t)0xe00002c7 && rs != (kern_return_t)0xe00002c2) {
-                    [inStHits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, rs, outC, outStC]];
+                for (size_t oi = 0; oi < sizeof(outShapes) / sizeof(outShapes[0]); oi++) {
+                    *lastShape = (int32_t)(200 + oi);
+                    uint64_t outS[4] = {0};
+                    uint32_t outC = outShapes[oi].sc;
+                    size_t outStC = outShapes[oi].st;
+                    kern_return_t rs = io->callMethod(sConn, sel, NULL, 0, inStruct64, sizeof(inStruct64),
+                                                      outC ? outS : NULL, outC ? &outC : NULL,
+                                                      outStC ? outSt : NULL, outStC ? &outStC : NULL);
+                    if (rs != (kern_return_t)0xe00002c7 && rs != (kern_return_t)0xe00002c2) {
+                        [inStHits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, rs, outC, outStC]];
+                        break;
+                    }
                 }
             }
             io->serviceClose(sConn);

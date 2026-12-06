@@ -389,6 +389,99 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             CFRelease(surf2p);
         }
 
+        // OOL MACH_MSG_VIRTUAL_COPY & mlock / VM_BEHAVIOR_REUSABLE boundary checks on IOSurface + shared remap
+        int mlockSurfRc = mlock(sBase, 16384);
+        int mlockSurfErr = (mlockSurfRc == 0) ? 0 : errno;
+        vm_region_extended_info_data_t mlInfo = {0};
+        if (mlockSurfRc == 0) {
+            vm_address_t ma = (vm_address_t)(uintptr_t)sBase;
+            vm_size_t ms = 0;
+            mach_msg_type_number_t mc = VM_REGION_EXTENDED_INFO_COUNT;
+            mach_port_t mo = MACH_PORT_NULL;
+            vm_region_64(mach_task_self(), &ma, &ms, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&mlInfo, &mc, &mo);
+            if (mo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mo);
+            munlock(sBase, 16384);
+        }
+        int mlockSrRc = srRemap ? mlock((void *)srRemap, 16384) : -1;
+        int mlockSrErr = (mlockSrRc == 0) ? 0 : errno;
+        if (mlockSrRc == 0) munlock((void *)srRemap, 16384);
+
+        kern_return_t reuseKr = srRemap ? vm_behavior_set(mach_task_self(), srRemap, 16384, VM_BEHAVIOR_REUSABLE) : KERN_INVALID_ADDRESS;
+        kern_return_t canReuseKr = srRemap ? vm_behavior_set(mach_task_self(), srRemap, 16384, VM_BEHAVIOR_CAN_REUSE) : KERN_INVALID_ADDRESS;
+        int msyncRc = srRemap ? msync((void *)srRemap, 16384, MS_INVALIDATE) : -1;
+        int msyncErr = (msyncRc == 0) ? 0 : errno;
+
+        // Send sBase via MACH_MSG_OOL_DESCRIPTOR (VIRTUAL_COPY), mutate sBase[6] before rcv, mutate rcv[7] after rcv
+        typedef struct {
+            mach_msg_header_t hdr;
+            mach_msg_body_t body;
+            mach_msg_ool_descriptor_t ool;
+        } KPOOLMemSendMsg;
+        typedef struct {
+            mach_msg_header_t hdr;
+            mach_msg_body_t body;
+            mach_msg_ool_descriptor_t ool;
+            mach_msg_trailer_t trailer;
+        } KPOOLMemRcvMsg;
+        NSString *oolSummary = @"SKIP";
+        mach_port_t memPort = MACH_PORT_NULL;
+        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &memPort) == KERN_SUCCESS) {
+            mach_port_insert_right(mach_task_self(), memPort, memPort, MACH_MSG_TYPE_MAKE_SEND);
+            IOSurfaceLock(surf, 0, &lockSeed);
+            ((volatile uint8_t *)sBase)[6] = 0xD0;
+            ((volatile uint8_t *)sBase)[7] = 0xD0;
+            IOSurfaceUnlock(surf, 0, &lockSeed);
+
+            KPOOLMemSendMsg smsg;
+            memset(&smsg, 0, sizeof(smsg));
+            smsg.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
+            smsg.hdr.msgh_size = sizeof(smsg);
+            smsg.hdr.msgh_remote_port = memPort;
+            smsg.hdr.msgh_id = 0x5639;
+            smsg.body.msgh_descriptor_count = 1;
+            smsg.ool.address = sBase;
+            smsg.ool.size = 16384;
+            smsg.ool.deallocate = FALSE;
+            smsg.ool.copy = MACH_MSG_VIRTUAL_COPY;
+            smsg.ool.type = MACH_MSG_OOL_DESCRIPTOR;
+            kern_return_t sndKr = mach_msg(&smsg.hdr, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(smsg), 0, MACH_PORT_NULL, 100, MACH_PORT_NULL);
+
+            // Mutate sBase[6] while OOL descriptor sits in port queue
+            IOSurfaceLock(surf, 0, &lockSeed);
+            ((volatile uint8_t *)sBase)[6] = 0xD1;
+            IOSurfaceUnlock(surf, 0, &lockSeed);
+
+            KPOOLMemRcvMsg rmsg;
+            memset(&rmsg, 0, sizeof(rmsg));
+            kern_return_t rcvKr = (sndKr == KERN_SUCCESS) ?
+                mach_msg(&rmsg.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(rmsg), memPort, 100, MACH_PORT_NULL) : KERN_FAILURE;
+            if (rcvKr == KERN_SUCCESS && rmsg.ool.address != NULL && rmsg.ool.size >= 16384) {
+                volatile uint8_t *oolPtr = (volatile uint8_t *)rmsg.ool.address;
+                uint8_t pre6 = oolPtr[6];
+                oolPtr[7] = 0xD2;
+                uint8_t post7 = oolPtr[7];
+                IOSurfaceLock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+                uint8_t surf7 = ((volatile uint8_t *)sBase)[7];
+                IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+
+                vm_address_t oa = (vm_address_t)(uintptr_t)rmsg.ool.address;
+                vm_size_t os = 0;
+                vm_region_extended_info_data_t oi = {0};
+                mach_msg_type_number_t oc = VM_REGION_EXTENDED_INFO_COUNT;
+                mach_port_t oo = MACH_PORT_NULL;
+                vm_region_64(mach_task_self(), &oa, &os, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&oi, &oc, &oo);
+                if (oo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), oo);
+
+                oolSummary = [NSString stringWithFormat:@"snd=0x%x rcv=0x%x ool6=0x%02x ool7=0x%02x surf7=0x%02x (sm=%u ref=%u ext=%u)",
+                              sndKr, rcvKr, pre6, post7, surf7,
+                              (unsigned)oi.share_mode, (unsigned)oi.ref_count, (unsigned)oi.external_pager];
+                vm_deallocate(mach_task_self(), (vm_address_t)(uintptr_t)rmsg.ool.address, rmsg.ool.size);
+            } else {
+                oolSummary = [NSString stringWithFormat:@"snd=0x%x rcv=0x%x", sndKr, rcvKr];
+            }
+            mach_port_destroy(mach_task_self(), memPort);
+        }
+
         [report appendFormat:@"  surfEntry(RO): make=0x%x(sz=%llu) mapCow=0x%x\n",
          mekr, (unsigned long long)entrySz, mkr];
         [report appendFormat:@"  surfEntry(RW): make=0x%x mapCow=0x%x | make(VM_COPY)=0x%x map(copy=0)=0x%x\n",
@@ -403,6 +496,10 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          p2Me0, p2Me1, p2Map1, p2Page1Surf, srProtRoKr, srProtRwKr];
         [report appendFormat:@"  vmCopy(surf->anon): kr=0x%x byte1=0x%02x\n  aliasMeta: %@\n",
          vcKr, vcByte1, [regDetails componentsJoinedByString:@" "]];
+        [report appendFormat:@"  mlock(surf=%d/%d uwc=%u, sr=%d/%d) reuse=(0x%x,0x%x) msync=(%d/%d)\n",
+         mlockSurfRc, mlockSurfErr, (unsigned)mlInfo.user_wired_count,
+         mlockSrRc, mlockSrErr, reuseKr, canReuseKr, msyncRc, msyncErr];
+        [report appendFormat:@"  oolVirtualCopy(surf): %@\n", oolSummary];
         [report appendFormat:@"  extRemap(copy=1): kr=0x%x(cur=0x%x max=0x%x) regionExt=0x%x(sm=%u ref=%u res=%u prot=0x%x)\n",
          erkr, eCur, eMax, qekr, (unsigned)extInfo.share_mode, (unsigned)extInfo.ref_count,
          (unsigned)extInfo.pages_resident, (unsigned)extInfo.protection];
