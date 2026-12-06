@@ -554,12 +554,28 @@
                 kern_return_t rKr = vm_region_64(mach_task_self(), &rAddr, &rSz, VM_REGION_EXTENDED_INFO,
                                                  (vm_region_info_t)&rInfo, &rCnt, &rObj);
                 if (rObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), rObj);
+                vm_address_t bAddr = (vm_address_t)s12Out[0];
+                vm_size_t bSz = 0;
+                vm_region_basic_info_data_64_t bInfo = {0};
+                mach_msg_type_number_t bCnt = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t bObj = MACH_PORT_NULL;
+                vm_region_64(mach_task_self(), &bAddr, &bSz, VM_REGION_BASIC_INFO_64,
+                             (vm_region_info_t)&bInfo, &bCnt, &bObj);
+                if (bObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), bObj);
+                vm_address_t tAddr = (vm_address_t)s12Out[0];
+                vm_size_t tSz = 0;
+                vm_region_top_info_data_t tInfo = {0};
+                mach_msg_type_number_t tCnt = VM_REGION_TOP_INFO_COUNT;
+                mach_port_t tObj = MACH_PORT_NULL;
+                vm_region_64(mach_task_self(), &tAddr, &tSz, VM_REGION_TOP_INFO,
+                             (vm_region_info_t)&tInfo, &tCnt, &tObj);
+                if (tObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), tObj);
                 if (rKr == KERN_SUCCESS) {
-                    vmDesc = [NSString stringWithFormat:@"addr=0x%llx sz=0x%llx prot=0x%x/0x%x sm=%u ref=%u res=%u tag=%u obj=0x%x",
+                    vmDesc = [NSString stringWithFormat:@"addr=0x%llx sz=0x%llx prot=0x%x/0x%x sm=%u ext=%u ref=%u res=%u tag=%u obj=0x%x",
                               (unsigned long long)rAddr, (unsigned long long)rSz,
-                              rInfo.protection, rInfo.max_protection, (unsigned)rInfo.share_mode,
-                              (unsigned)rInfo.ref_count, (unsigned)rInfo.pages_resident,
-                              (unsigned)rInfo.user_tag, (unsigned)rInfo.object_id];
+                              rInfo.protection, bInfo.max_protection, (unsigned)rInfo.share_mode,
+                              (unsigned)rInfo.external_pager, (unsigned)rInfo.ref_count, (unsigned)rInfo.pages_resident,
+                              (unsigned)rInfo.user_tag, (unsigned)tInfo.obj_id];
                     if ((rInfo.protection & VM_PROT_READ) && rAddr == (vm_address_t)s12Out[0]) {
                         IOSurfaceLock(liveSurf, 0, NULL);
                         uint8_t *surfPtr = (uint8_t *)IOSurfaceGetBaseAddress(liveSurf);
