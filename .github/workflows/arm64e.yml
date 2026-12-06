@@ -74,7 +74,7 @@ jobs:
           assert cputype == 0x100000C, hex(cputype)
           assert subtype == 0x80000002, hex(subtype)
           EOF
-          nm -a "$BIN" | grep -E 'KPEntitlementSandboxModule|KPContainerBoundaryModule|KPXPCDaemonProbeModule|KPAppIntentsAuditModule|KPIOSurfaceIOFBProbeModule|KPAudioCompressionProbeModule|KPANEInterfaceProbeModule|KPKernelMitigationProbeModule|KPLogTerminalView|KPViewController' >/dev/null
+          nm -a "$BIN" | grep -E 'KPEntitlementSandboxModule|KPContainerBoundaryModule|KPXPCDaemonProbeModule|KPAppIntentsAuditModule|KPIOSurfaceIOFBProbeModule|KPIOKitSelectorAuditModule|KPAudioCompressionProbeModule|KPANEInterfaceProbeModule|KPKernelMitigationProbeModule|KPLogTerminalView|KPViewController' >/dev/null
           file "$BIN"
 
       - uses: actions/upload-artifact@v4

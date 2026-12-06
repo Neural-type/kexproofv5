@@ -3,6 +3,17 @@
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 
+@interface NSObject (KPNSXPCShim)
++ (id)interfaceWithProtocol:(Protocol *)protocol;
+- (instancetype)initWithMachServiceName:(NSString *)name options:(NSUInteger)options;
+- (void)setRemoteObjectInterface:(id)interface;
+- (void)setInterruptionHandler:(void (^)(void))handler;
+- (void)setInvalidationHandler:(void (^)(void))handler;
+- (void)resume;
+- (id)remoteObjectProxyWithErrorHandler:(void (^)(NSError *error))handler;
+- (void)invalidate;
+@end
+
 #if __has_include(<xpc/xpc.h>)
 #import <xpc/xpc.h>
 #define KP_HAS_XPC 1
@@ -14,6 +25,7 @@ typedef xpc_object_t xpc_connection_t;
 #endif
 
 typedef xpc_connection_t (*KPXPCConnCreateFn)(const char *name, dispatch_queue_t targetq, uint64_t flags);
+typedef xpc_connection_t (*KPXPCConnCreateFromEndpointFn)(xpc_object_t endpoint);
 typedef void (*KPXPCConnSetHandlerFn)(xpc_connection_t conn, void (^handler)(xpc_object_t event));
 typedef void (*KPXPCConnResumeFn)(xpc_connection_t conn);
 typedef void (*KPXPCConnCancelFn)(xpc_connection_t conn);
@@ -21,6 +33,8 @@ typedef void (*KPXPCSendWithReplyFn)(xpc_connection_t conn, xpc_object_t msg, di
 typedef xpc_object_t (*KPXPCDictCreateFn)(const char *const *keys, const void *values, size_t count);
 typedef void (*KPXPCDictSetStringFn)(xpc_object_t dict, const char *key, const char *val);
 typedef void (*KPXPCDictSetInt64Fn)(xpc_object_t dict, const char *key, int64_t val);
+typedef xpc_object_t (*KPXPCDictGetValueFn)(xpc_object_t dict, const char *key);
+typedef int64_t (*KPXPCDictGetInt64Fn)(xpc_object_t dict, const char *key);
 typedef xpc_type_t (*KPXPCGetTypeFn)(xpc_object_t obj);
 typedef const char *(*KPXPCTypeGetNameFn)(xpc_type_t type);
 typedef char *(*KPXPCCopyDescFn)(xpc_object_t obj);
@@ -28,6 +42,7 @@ typedef char *(*KPXPCCopyDescFn)(xpc_object_t obj);
 typedef struct {
     BOOL ready;
     KPXPCConnCreateFn create;
+    KPXPCConnCreateFromEndpointFn createFromEndpoint;
     KPXPCConnSetHandlerFn setHandler;
     KPXPCConnResumeFn resume;
     KPXPCConnCancelFn cancel;
@@ -35,6 +50,8 @@ typedef struct {
     KPXPCDictCreateFn dictCreate;
     KPXPCDictSetStringFn dictSetString;
     KPXPCDictSetInt64Fn dictSetInt64;
+    KPXPCDictGetValueFn dictGetValue;
+    KPXPCDictGetInt64Fn dictGetInt64;
     KPXPCGetTypeFn getType;
     KPXPCTypeGetNameFn typeName;
     KPXPCCopyDescFn copyDesc;
@@ -45,6 +62,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         api.create = (KPXPCConnCreateFn)dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
+        api.createFromEndpoint = (KPXPCConnCreateFromEndpointFn)dlsym(RTLD_DEFAULT, "xpc_connection_create_from_endpoint");
         api.setHandler = (KPXPCConnSetHandlerFn)dlsym(RTLD_DEFAULT, "xpc_connection_set_event_handler");
         api.resume = (KPXPCConnResumeFn)dlsym(RTLD_DEFAULT, "xpc_connection_resume");
         api.cancel = (KPXPCConnCancelFn)dlsym(RTLD_DEFAULT, "xpc_connection_cancel");
@@ -52,6 +70,8 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         api.dictCreate = (KPXPCDictCreateFn)dlsym(RTLD_DEFAULT, "xpc_dictionary_create");
         api.dictSetString = (KPXPCDictSetStringFn)dlsym(RTLD_DEFAULT, "xpc_dictionary_set_string");
         api.dictSetInt64 = (KPXPCDictSetInt64Fn)dlsym(RTLD_DEFAULT, "xpc_dictionary_set_int64");
+        api.dictGetValue = (KPXPCDictGetValueFn)dlsym(RTLD_DEFAULT, "xpc_dictionary_get_value");
+        api.dictGetInt64 = (KPXPCDictGetInt64Fn)dlsym(RTLD_DEFAULT, "xpc_dictionary_get_int64");
         api.getType = (KPXPCGetTypeFn)dlsym(RTLD_DEFAULT, "xpc_get_type");
         api.typeName = (KPXPCTypeGetNameFn)dlsym(RTLD_DEFAULT, "xpc_type_get_name");
         api.copyDesc = (KPXPCCopyDescFn)dlsym(RTLD_DEFAULT, "xpc_copy_description");
@@ -83,11 +103,30 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     return self;
 }
 
-- (NSString *)sendDict:(xpc_object_t)msg toService:(const char *)name timeoutMs:(int64_t)timeoutMs api:(const KPXPCAPI *)xpc {
-    xpc_connection_t conn = xpc->create(name, NULL, 0);
+- (NSString *)formatReply:(xpc_object_t)reply api:(const KPXPCAPI *)xpc {
+    if (!reply) return @"NULL_REPLY";
+    xpc_type_t t = xpc->getType(reply);
+    const char *tname = t ? xpc->typeName(t) : "unknown";
+    char *desc = xpc->copyDesc ? xpc->copyDesc(reply) : NULL;
+    NSString *dstr = desc ? [NSString stringWithUTF8String:desc] : @"";
+    if (desc) free(desc);
+    dstr = [[dstr stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
+            stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+    while ([dstr containsString:@"  "]) {
+        dstr = [dstr stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    }
+    dstr = [dstr stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (dstr.length > 600) {
+        dstr = [[dstr substringToIndex:600] stringByAppendingString:@"..."];
+    }
+    return [NSString stringWithFormat:@"type=%s %@", tname ?: "?", dstr];
+}
+
+- (NSString *)sendDict:(xpc_object_t)msg onConn:(xpc_connection_t)conn timeoutMs:(int64_t)timeoutMs api:(const KPXPCAPI *)xpc outRawReply:(xpc_object_t _Nullable * _Nullable)outRawReply {
     if (!conn) return @"conn=NULL";
 
     __block NSString *replySummary = @"TIMEOUT";
+    __block xpc_object_t captured = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
     xpc->setHandler(conn, ^(xpc_object_t event) {
@@ -97,31 +136,20 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
 
     dispatch_queue_t rq = dispatch_queue_create("com.stealth.kexproofv5.xpc", DISPATCH_QUEUE_SERIAL);
     xpc->sendWithReply(conn, msg, rq, ^(xpc_object_t reply) {
-        if (!reply) {
-            replySummary = @"NULL_REPLY";
-        } else {
-            xpc_type_t t = xpc->getType(reply);
-            const char *tname = t ? xpc->typeName(t) : "unknown";
-            char *desc = xpc->copyDesc ? xpc->copyDesc(reply) : NULL;
-            NSString *dstr = desc ? [NSString stringWithUTF8String:desc] : @"";
-            if (desc) free(desc);
-            dstr = [[dstr stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
-                    stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
-            while ([dstr containsString:@"  "]) {
-                dstr = [dstr stringByReplacingOccurrencesOfString:@"  " withString:@" "];
-            }
-            dstr = [dstr stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-            if (dstr.length > 260) {
-                dstr = [[dstr substringToIndex:260] stringByAppendingString:@"..."];
-            }
-            replySummary = [NSString stringWithFormat:@"type=%s %@", tname ?: "?", dstr];
-        }
+        captured = reply;
+        replySummary = [self formatReply:reply api:xpc];
         dispatch_semaphore_signal(sem);
     });
 
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeoutMs * NSEC_PER_MSEC));
+    if (outRawReply) *outRawReply = captured;
     xpc->cancel(conn);
     return replySummary;
+}
+
+- (NSString *)sendDict:(xpc_object_t)msg toService:(const char *)name timeoutMs:(int64_t)timeoutMs api:(const KPXPCAPI *)xpc {
+    xpc_connection_t conn = xpc->create(name, NULL, 0);
+    return [self sendDict:msg onConn:conn timeoutMs:timeoutMs api:xpc outRawReply:NULL];
 }
 
 - (NSString *)probeService:(const char *)name note:(const char *)note api:(const KPXPCAPI *)xpc {
@@ -145,7 +173,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         return report;
     }
 
-    [report appendString:@"--- Phase 1: Service Matrix (260-char full reply) ---\n"];
+    [report appendString:@"--- Phase 1: Service Matrix (600-char full reply) ---\n"];
     struct { const char *name; const char *note; } services[] = {
         { "com.apple.revisiond", "Storage CVE-2026-112487 / revisiond.md" },
         { "com.apple.containermanagerd", "Container manager" },
@@ -164,7 +192,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         [report appendString:[self probeService:services[i].name note:services[i].note api:xpc]];
     }
 
-    [report appendString:@"\n--- Phase 2: sb=0 Schema Handshake Probes ---\n"];
+    [report appendString:@"\n--- Phase 2: sb=0 Schema, Sub-Endpoint & NSXPC Probes ---\n"];
     if (xpc->dictSetString && xpc->dictSetInt64) {
         xpc_object_t rev1 = xpc->dictCreate(NULL, NULL, 0);
         xpc->dictSetString(rev1, "command", "status");
@@ -176,15 +204,65 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         [report appendFormat:@"  revisiond [GSMessageType=0] -> %@\n",
          [self sendDict:rev2 toService:"com.apple.revisiond" timeoutMs:1200 api:xpc]];
 
-        xpc_object_t mcm1 = xpc->dictCreate(NULL, NULL, 0);
-        xpc->dictSetInt64(mcm1, "Command", 0);
-        [report appendFormat:@"  containermanagerd [Command=0] -> %@\n",
-         [self sendDict:mcm1 toService:"com.apple.containermanagerd" timeoutMs:1200 api:xpc]];
+        for (int64_t cmd = 0; cmd <= 2; cmd++) {
+            xpc_object_t mcm = xpc->dictCreate(NULL, NULL, 0);
+            xpc->dictSetInt64(mcm, "Command", cmd);
+            [report appendFormat:@"  containermanagerd [Command=%lld] -> %@\n", cmd,
+             [self sendDict:mcm toService:"com.apple.containermanagerd" timeoutMs:1200 api:xpc]];
+        }
 
         xpc_object_t cm1 = xpc->dictCreate(NULL, NULL, 0);
         xpc->dictSetString(cm1, "op", "ping");
-        [report appendFormat:@"  mediaplaybackd [op=ping] -> %@\n",
-         [self sendDict:cm1 toService:"com.apple.coremedia.mediaplaybackd.bytestream.xpc" timeoutMs:1200 api:xpc]];
+        xpc_connection_t cmConn = xpc->create("com.apple.coremedia.mediaplaybackd.bytestream.xpc", NULL, 0);
+        xpc_object_t cmRaw = nil;
+        NSString *cmReply = [self sendDict:cm1 onConn:cmConn timeoutMs:1200 api:xpc outRawReply:&cmRaw];
+        [report appendFormat:@"  mediaplaybackd [op=ping] -> %@\n", cmReply];
+        if (cmRaw && xpc->dictGetValue && xpc->createFromEndpoint) {
+            xpc_object_t ep = xpc->dictGetValue(cmRaw, ".ProcessStateMonitorEndpoint");
+            int64_t tok = xpc->dictGetInt64 ? xpc->dictGetInt64(cmRaw, ".Token") : -1;
+            int64_t errRet = xpc->dictGetInt64 ? xpc->dictGetInt64(cmRaw, ".ErrorReturn") : 0;
+            const char *epType = (ep && xpc->getType) ? xpc->typeName(xpc->getType(ep)) : "none";
+            [report appendFormat:@"  mediaplaybackd parsed: token=%lld err=%lld epType=%s\n", tok, errRet, epType ?: "?"];
+            if (ep && epType && strcmp(epType, "endpoint") == 0) {
+                xpc_connection_t subConn = xpc->createFromEndpoint(ep);
+                xpc_object_t subPing = xpc->dictCreate(NULL, NULL, 0);
+                xpc->dictSetString(subPing, "kp_probe", "ping");
+                NSString *subReply = [self sendDict:subPing onConn:subConn timeoutMs:1200 api:xpc outRawReply:NULL];
+                [report appendFormat:@"  mediaplaybackd subEndpoint [kp_probe=ping] -> %@\n", subReply];
+            }
+        }
+    }
+
+    void *gs = dlopen("/System/Library/PrivateFrameworks/GenerationalStorage.framework/GenerationalStorage", RTLD_LAZY);
+    [report appendFormat:@"  GenerationalStorage.framework: %s (GSStorageManager=%p)\n",
+     gs ? "LOADED" : "UNAVAILABLE", (__bridge void *)NSClassFromString(@"GSStorageManager")];
+
+    Class nxCls = NSClassFromString(@"NSXPCConnection");
+    Class ifaceCls = NSClassFromString(@"NSXPCInterface");
+    Protocol *gsProto = NSProtocolFromString(@"GSDaemonProtocol");
+    if (nxCls && ifaceCls) {
+        for (NSNumber *opt in @[@0, @4096 /* NSXPCConnectionPrivileged */]) {
+            id nx = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:opt.unsignedIntegerValue];
+            id iface = [ifaceCls interfaceWithProtocol:gsProto ?: @protocol(NSObject)];
+            [nx setRemoteObjectInterface:iface];
+
+            __block NSString *nxStatus = @"LIVE";
+            dispatch_semaphore_t nxSem = dispatch_semaphore_create(0);
+            [nx setInterruptionHandler:^{ nxStatus = @"INTERRUPTED"; dispatch_semaphore_signal(nxSem); }];
+            [nx setInvalidationHandler:^{ nxStatus = @"INVALIDATED"; dispatch_semaphore_signal(nxSem); }];
+            [nx resume];
+            id proxy = [nx remoteObjectProxyWithErrorHandler:^(NSError *err) {
+                nxStatus = [NSString stringWithFormat:@"ERR(%@:%ld)", err.domain, (long)err.code];
+                dispatch_semaphore_signal(nxSem);
+            }];
+            (void)proxy;
+            dispatch_semaphore_wait(nxSem, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC));
+            [nx invalidate];
+            [report appendFormat:@"  NSXPC revisiond (opt=%lu proto=%s): %@\n",
+             (unsigned long)opt.unsignedIntegerValue, gsProto ? "GSDaemonProtocol" : "NSObject", nxStatus];
+        }
+    } else {
+        [report appendString:@"  NSXPCConnection class unavailable in runtime\n"];
     }
 
     [report appendString:@"\nVERDICT: XPC_MATRIX_COMPLETE\n"];

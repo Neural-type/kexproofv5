@@ -39,19 +39,26 @@ typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *s
     KPCompressionFn enc = compH ? (KPCompressionFn)dlsym(compH, "compression_encode_buffer") : NULL;
     KPCompressionFn dec = compH ? (KPCompressionFn)dlsym(compH, "compression_decode_buffer") : NULL;
     if (enc && dec) {
+        struct { const char *name; int algo; } algos[] = {
+            { "LZ4", 0x100 },
+            { "ZLIB", 0x505 },
+            { "LZFSE", 0x801 }
+        };
         uint8_t src[512];
         memset(src, 'K', sizeof(src));
-        uint8_t dst[1024];
-        uint8_t out[512];
-        size_t csz = enc(dst, sizeof(dst), src, sizeof(src), NULL, 0x100); // COMPRESSION_LZ4
-        size_t dsz = csz ? dec(out, sizeof(out), dst, csz, NULL, 0x100) : 0;
-        BOOL match = (dsz == sizeof(src) && memcmp(src, out, sizeof(src)) == 0);
-        [report appendFormat:@"  LZ4 round-trip: enc=%zu dec=%zu match=%@\n", csz, dsz, match ? @"YES" : @"NO"];
+        for (size_t i = 0; i < sizeof(algos) / sizeof(algos[0]); i++) {
+            uint8_t dst[1024];
+            uint8_t out[512];
+            size_t csz = enc(dst, sizeof(dst), src, sizeof(src), NULL, algos[i].algo);
+            size_t dsz = csz ? dec(out, sizeof(out), dst, csz, NULL, algos[i].algo) : 0;
+            BOOL match = (dsz == sizeof(src) && memcmp(src, out, sizeof(src)) == 0);
+            [report appendFormat:@"  %-5s round-trip: enc=%zu dec=%zu match=%@\n", algos[i].name, csz, dsz, match ? @"YES" : @"NO"];
+        }
     } else {
         [report appendString:@"  libcompression symbols unavailable\n"];
     }
 
-    [report appendString:@"\n--- Phase 2: IOHIDEventService Fast-Path Check (container.md diff) ---\n"];
+    [report appendString:@"\n--- Phase 2: IOHIDEventService Fast-Path Sweep (ucType 0..4) ---\n"];
     [report appendFormat:@"  sandbox_check IOHIDEventServiceFastPathUserClient -> %d\n",
      KPSandboxCheckSoft("iokit-open-user-client", 4, "IOHIDEventServiceFastPathUserClient")];
     const KPIOKitAPI *io = KPGetIOKitAPI();
@@ -59,10 +66,19 @@ typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *s
         CFMutableDictionaryRef match = io->matching("IOHIDEventService");
         kp_io_service_t svc = match ? io->getMatchingService(0, match) : 0;
         if (svc) {
-            kp_io_connect_t conn = 0;
-            kern_return_t kr = io->serviceOpen(svc, mach_task_self(), 0, &conn);
-            [report appendFormat:@"  IOHIDEventService type=0 open_kr=0x%x conn=0x%x\n", kr, conn];
-            if (kr == KERN_SUCCESS && conn != 0) io->serviceClose(conn);
+            NSString *svcCls = KPCopyIOObjectClassName(io, svc);
+            [report appendFormat:@"  IOHIDEventService svcCls=%@\n", svcCls ?: @"<none>"];
+            for (uint32_t t = 0; t <= 4; t++) {
+                kp_io_connect_t conn = 0;
+                kern_return_t kr = io->serviceOpen(svc, mach_task_self(), t, &conn);
+                if (kr == KERN_SUCCESS && conn != 0) {
+                    NSString *ucCls = KPCopyIOObjectClassName(io, conn);
+                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x uc=%@\n", t, conn, ucCls ?: @"<none>"];
+                    io->serviceClose(conn);
+                } else {
+                    [report appendFormat:@"    type=%u kr=0x%x\n", t, kr];
+                }
+            }
             io->objectRelease(svc);
         } else {
             [report appendString:@"  IOHIDEventService NOT_FOUND\n"];

@@ -1,0 +1,172 @@
+#import "KPIOKitSelectorAuditModule.h"
+#import "KPSoftSymbols.h"
+#import <UIKit/UIKit.h>
+
+@interface KPIOKitSelectorAuditModule ()
+@property (nonatomic, copy) NSString *identifier;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *subtitle;
+@property (nonatomic, copy) NSString *icon;
+@property (nonatomic, assign) KPTestSection section;
+@end
+
+@implementation KPIOKitSelectorAuditModule
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _identifier = @"v5.iokit.selectors";
+        _title = @"IOKit UserClient & Selector Map";
+        _subtitle = @"IOObjectCopyClass & safe externalMethod selector sweep on open clients";
+        _icon = @"list.bullet.rectangle";
+        _section = KPTestSectionKernelProbes;
+    }
+    return self;
+}
+
+- (NSString *)describeServiceProperties:(kp_io_service_t)svc api:(const KPIOKitAPI *)io {
+    if (!io->createCFProperties) return @"<no-prop-fn>";
+    CFMutableDictionaryRef dictRef = NULL;
+    kern_return_t kr = io->createCFProperties(svc, &dictRef, kCFAllocatorDefault, 0);
+    if (kr != KERN_SUCCESS || !dictRef) {
+        return [NSString stringWithFormat:@"<prop-kr=0x%x>", kr];
+    }
+    NSDictionary *props = CFBridgingRelease(dictRef);
+    NSArray *sortedKeys = [[props allKeys] sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        return [[a description] compare:[b description]];
+    }];
+    NSMutableArray<NSString *> *interesting = [NSMutableArray array];
+    for (id key in sortedKeys) {
+        NSString *ks = [key description];
+        if ([ks containsString:@"Class"] || [ks containsString:@"UserClient"] ||
+            [ks containsString:@"Bundle"] || [ks containsString:@"HID"] ||
+            [ks containsString:@"Display"] || [ks containsString:@"GPU"] ||
+            [ks containsString:@"Name"]) {
+            id val = props[key];
+            if ([val isKindOfClass:NSString.class] || [val isKindOfClass:NSNumber.class]) {
+                [interesting addObject:[NSString stringWithFormat:@"%@=%@", ks, val]];
+            } else if ([val isKindOfClass:NSDictionary.class]) {
+                [interesting addObject:[NSString stringWithFormat:@"%@={%lu}", ks, (unsigned long)[val count]]];
+            } else {
+                [interesting addObject:ks];
+            }
+        }
+    }
+    if (interesting.count == 0) {
+        return [NSString stringWithFormat:@"keys=%lu", (unsigned long)props.count];
+    }
+    if (interesting.count > 6) {
+        interesting = [[interesting subarrayWithRange:NSMakeRange(0, 6)] mutableCopy];
+    }
+    return [NSString stringWithFormat:@"keys=%lu [%@]",
+            (unsigned long)props.count, [interesting componentsJoinedByString:@", "]];
+}
+
+- (NSString *)sweepSelectorsForService:(const char *)serviceName
+                                ucType:(uint32_t)ucType
+                              maxSel:(uint32_t)maxSel
+                                   api:(const KPIOKitAPI *)io {
+    CFMutableDictionaryRef match = io->matching(serviceName);
+    kp_io_service_t svc = match ? io->getMatchingService(0, match) : 0;
+    if (!svc) {
+        return [NSString stringWithFormat:@"  %-24s t=%u NOT_FOUND\n", serviceName, ucType];
+    }
+    NSString *svcCls = KPCopyIOObjectClassName(io, svc) ?: @"<unknown>";
+    NSString *propSummary = [self describeServiceProperties:svc api:io];
+
+    kp_io_connect_t conn = 0;
+    kern_return_t okr = io->serviceOpen(svc, mach_task_self(), ucType, &conn);
+    if (okr != KERN_SUCCESS || conn == 0) {
+        io->objectRelease(svc);
+        return [NSString stringWithFormat:@"  %-24s t=%u svcCls=%@ OPEN_ERR=0x%x (%@)\n",
+                serviceName, ucType, svcCls, okr, propSummary];
+    }
+    NSString *ucCls = KPCopyIOObjectClassName(io, conn) ?: @"<unknown>";
+
+    NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *byRet = [NSMutableDictionary dictionary];
+    uint32_t unsupportedCount = 0;
+    uint8_t outStructBuf[4095];
+
+    for (uint32_t sel = 0; sel <= maxSel; sel++) {
+        uint64_t outScalars[15] = {0};
+        uint32_t outScalarCnt = 15;
+        size_t outStructCnt = sizeof(outStructBuf);
+        // Deliberately use 15 scalar outputs + 4095-byte struct output with 0 inputs:
+        // IOExternalMethodDispatch rejects fixed-count 0-arg mutators with kIOReturnBadArgument
+        // before invoking the method body, while invalid selectors return kIOReturnUnsupported.
+        kern_return_t kr = io->callMethod(conn, sel, NULL, 0, NULL, 0,
+                                          outScalars, &outScalarCnt,
+                                          outStructBuf, &outStructCnt);
+        if (kr == (kern_return_t)0xe00002c7) {
+            unsupportedCount++;
+            continue;
+        }
+        NSNumber *key = @(kr);
+        NSMutableArray<NSString *> *arr = byRet[key];
+        if (!arr) {
+            arr = [NSMutableArray array];
+            byRet[key] = arr;
+        }
+        if (kr == KERN_SUCCESS) {
+            [arr addObject:[NSString stringWithFormat:@"%u(sc=%u,st=%zu)", sel, outScalarCnt, outStructCnt]];
+        } else {
+            [arr addObject:[NSString stringWithFormat:@"%u", sel]];
+        }
+    }
+
+    io->serviceClose(conn);
+    io->objectRelease(svc);
+
+    NSMutableString *line = [NSMutableString string];
+    [line appendFormat:@"  %-24s t=%u svcCls=%@ ucCls=%@ %@\n",
+     serviceName, ucType, svcCls, ucCls, propSummary];
+    [line appendFormat:@"    probe(0..%u): unsupported(0x2c7)=%u", maxSel, unsupportedCount];
+    NSArray<NSNumber *> *retKeys = [[byRet allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    if (retKeys.count == 0) {
+        [line appendString:@" non_2c7=none\n"];
+        return line;
+    }
+    [line appendString:@"\n"];
+    for (NSNumber *rk in retKeys) {
+        NSArray<NSString *> *sels = byRet[rk];
+        [line appendFormat:@"    kr=0x%08x (%lu): [%@]\n",
+         rk.unsignedIntValue, (unsigned long)sels.count, [sels componentsJoinedByString:@","]];
+    }
+    return line;
+}
+
+- (NSString *)runReport {
+    NSMutableString *report = [NSMutableString string];
+    [report appendString:@"=== KexProofV5 · IOKit UserClient & Selector Map ===\n"];
+    [report appendFormat:@"iOS %@ uid=%d\n\n", UIDevice.currentDevice.systemVersion, getuid()];
+
+    const KPIOKitAPI *io = KPGetIOKitAPI();
+    if (!io->ready || !io->callMethod) {
+        [report appendString:@"IOKit callMethod unavailable\nVERDICT: IOKIT_UNAVAILABLE\n"];
+        return report;
+    }
+
+    struct { const char *svc; uint32_t ucType; uint32_t maxSel; } targets[] = {
+        { "IOSurfaceRoot", 0, 63 },
+        { "IOMobileFramebuffer", 0, 63 },
+        { "IOMobileFramebuffer", 1, 31 },
+        { "IOMobileFramebuffer", 2, 31 },
+        { "IOHIDEventService", 2, 63 },
+        { "IOGPU", 1, 63 },
+        { "AGXAccelerator", 1, 63 },
+        { "AppleM2ScalerCSCDriver", 0, 31 },
+        { "AppleJPEGDriver", 0, 31 }
+    };
+
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        [report appendString:[self sweepSelectorsForService:targets[i].svc
+                                                     ucType:targets[i].ucType
+                                                     maxSel:targets[i].maxSel
+                                                        api:io]];
+    }
+
+    [report appendString:@"\nVERDICT: IOKIT_SELECTORS_MAPPED\n"];
+    return report;
+}
+
+@end

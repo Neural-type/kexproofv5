@@ -77,12 +77,60 @@
          lkRO, ulkRO, lkRW, ulkRW, seedBefore, seedAfter];
         [report appendFormat:@"  useCount=%d->%d->%d isInUse=%d lookupId=%u machPort=0x%x portSid=%u purgeKr=0x%x(state=%u)\n",
          uc0, uc1, uc2, (int)inUse, lookedId, surfPort, portSid, pkr, oldPurge];
+
+        [report appendString:@"\n--- Phase 1B: IOSurface Lock & Concurrency Semantics (CVE-2026-112477) ---\n"];
+        uint32_t nestSeed1 = 0, nestSeed2 = 0;
+        kern_return_t n1 = IOSurfaceLock(surface, kIOSurfaceLockReadOnly, &nestSeed1);
+        kern_return_t n2 = IOSurfaceLock(surface, 0, &nestSeed2);
+        uint32_t lockPurgeState = 0;
+        kern_return_t pLocked = IOSurfaceSetPurgeable(surface, kIOSurfacePurgeableKeepCurrent, &lockPurgeState);
+        if (n2 == KERN_SUCCESS) IOSurfaceUnlock(surface, 0, &nestSeed2);
+        if (n1 == KERN_SUCCESS) IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &nestSeed1);
+
+        IOSurfaceRef alias = IOSurfaceLookup(sid);
+        kern_return_t aLock1 = IOSurfaceLock(surface, 0, &nestSeed1);
+        kern_return_t aLock2 = alias ? IOSurfaceLock(alias, kIOSurfaceLockReadOnly, &nestSeed2) : KERN_INVALID_ARGUMENT;
+        if (aLock2 == KERN_SUCCESS && alias) IOSurfaceUnlock(alias, kIOSurfaceLockReadOnly, &nestSeed2);
+        if (aLock1 == KERN_SUCCESS) IOSurfaceUnlock(surface, 0, &nestSeed1);
+        if (alias) CFRelease(alias);
+
+        __block int32_t lockErrs = 0;
+        __block int32_t unlockErrs = 0;
+        uint32_t seedPreRace = IOSurfaceGetSeed(surface);
+        int32_t ucPreRace = IOSurfaceGetUseCount(surface);
+        dispatch_group_t grp = dispatch_group_create();
+        dispatch_queue_t q = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+        for (int worker = 0; worker < 2; worker++) {
+            dispatch_group_async(grp, q, ^{
+                for (int iter = 0; iter < 200; iter++) {
+                    uint32_t s = 0;
+                    kern_return_t lkr = IOSurfaceLock(surface, kIOSurfaceLockReadOnly, &s);
+                    if (lkr != KERN_SUCCESS) {
+                        __sync_fetch_and_add(&lockErrs, 1);
+                    } else {
+                        kern_return_t ukr = IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, &s);
+                        if (ukr != KERN_SUCCESS) __sync_fetch_and_add(&unlockErrs, 1);
+                    }
+                    IOSurfaceIncrementUseCount(surface);
+                    IOSurfaceDecrementUseCount(surface);
+                }
+            });
+        }
+        dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
+        uint32_t seedPostRace = IOSurfaceGetSeed(surface);
+        int32_t ucPostRace = IOSurfaceGetUseCount(surface);
+
+        [report appendFormat:@"  nested(RO->RW): ro=0x%x rw=0x%x purgeWhileLocked=0x%x\n", n1, n2, pLocked];
+        [report appendFormat:@"  crossHandle(RW->lookupRO): rw=0x%x aliasRo=0x%x\n", aLock1, aLock2];
+        [report appendFormat:@"  concurrent2x200: lockErr=%d unlockErr=%d seed=%u->%u useCount=%d->%d\n",
+         lockErrs, unlockErrs, seedPreRace, seedPostRace, ucPreRace, ucPostRace];
+
         CFRelease(surface);
     } else {
         [report appendString:@"  IOSurfaceCreate FAILED\n"];
     }
 
-    [report appendString:@"\n--- Phase 2: Open IOKit Drivers ucType Sweep (0..8) & Properties ---\n"];
+    [report appendString:@"\n--- Phase 2: Open IOKit Drivers ucType Sweep (0..8) & Classes ---\n"];
     const KPIOKitAPI *io = KPGetIOKitAPI();
     if (!io->ready) {
         [report appendString:@"  IOKit unavailable\nVERDICT: IOKIT_UNAVAILABLE\n"];
@@ -92,6 +140,9 @@
     struct { const char *svc; uint32_t maxType; } targets[] = {
         { "IOSurfaceRoot", 8 },
         { "IOMobileFramebuffer", 8 },
+        { "IOGPU", 4 },
+        { "AGXAccelerator", 4 },
+        { "IOHIDEventService", 4 },
         { "AppleM2ScalerCSCDriver", 8 },
         { "AppleJPEGDriver", 8 }
     };
@@ -102,30 +153,30 @@
             [report appendFormat:@"  %-24s service=NOT_FOUND\n", targets[i].svc];
             continue;
         }
-        NSString *ucClass = nil;
+        NSString *svcClass = KPCopyIOObjectClassName(io, svc);
         NSString *bundleId = nil;
         if (io->createCFProperty) {
-            CFTypeRef p1 = io->createCFProperty(svc, CFSTR("IOUserClientClass"), kCFAllocatorDefault, 0);
-            if (p1 && CFGetTypeID(p1) == CFStringGetTypeID()) ucClass = [(__bridge NSString *)p1 copy];
-            if (p1) CFRelease(p1);
             CFTypeRef p2 = io->createCFProperty(svc, CFSTR("CFBundleIdentifier"), kCFAllocatorDefault, 0);
             if (p2 && CFGetTypeID(p2) == CFStringGetTypeID()) bundleId = [(__bridge NSString *)p2 copy];
             if (p2) CFRelease(p2);
         }
-        [report appendFormat:@"  %-24s ucClass=%@ bundle=%@\n",
-         targets[i].svc, ucClass ?: @"<none>", bundleId ?: @"<none>"];
+        [report appendFormat:@"  %-24s svcClass=%@ bundle=%@\n",
+         targets[i].svc, svcClass ?: @"<none>", bundleId ?: @"<none>"];
         for (uint32_t t = 0; t <= targets[i].maxType; t++) {
             kp_io_connect_t conn = 0;
             kern_return_t kr = io->serviceOpen(svc, mach_task_self(), t, &conn);
             if (kr == KERN_SUCCESS && conn != 0) {
+                NSString *ucClass = KPCopyIOObjectClassName(io, conn);
                 kern_return_t mkr = 0;
                 uint32_t outCnt = 4;
                 if (t == 0 && io->callMethod) {
                     uint64_t outVals[4] = {0};
                     mkr = io->callMethod(conn, 0, NULL, 0, NULL, 0, outVals, &outCnt, NULL, NULL);
-                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x sel[0]=0x%x(out=%u)\n", t, conn, mkr, outCnt];
+                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x uc=%@ sel[0]=0x%x(out=%u)\n",
+                     t, conn, ucClass ?: @"<none>", mkr, outCnt];
                 } else {
-                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x\n", t, conn];
+                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x uc=%@\n",
+                     t, conn, ucClass ?: @"<none>"];
                 }
                 io->serviceClose(conn);
             } else if (t == 0 || kr != (kern_return_t)0xe00002c7) {

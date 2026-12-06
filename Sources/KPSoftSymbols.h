@@ -15,7 +15,9 @@ typedef kp_io_service_t (*KPIOServiceGetMatchingServiceFn)(mach_port_t mainPort,
 typedef kern_return_t (*KPIOServiceOpenFn)(kp_io_service_t service, task_port_t owningTask, uint32_t type, kp_io_connect_t *connect);
 typedef kern_return_t (*KPIOServiceCloseFn)(kp_io_connect_t connect);
 typedef kern_return_t (*KPIOObjectReleaseFn)(kp_io_object_t object);
+typedef CFStringRef _Nullable (*KPIOObjectCopyClassFn)(kp_io_object_t object);
 typedef CFTypeRef (*KPIORegistryEntryCreateCFPropertyFn)(kp_io_object_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
+typedef kern_return_t (*KPIORegistryEntryCreateCFPropertiesFn)(kp_io_object_t entry, CFMutableDictionaryRef _Nullable * _Nonnull properties, CFAllocatorRef allocator, uint32_t options);
 typedef kern_return_t (*KPIOConnectCallMethodFn)(kp_io_connect_t connection, uint32_t selector, const uint64_t *input, uint32_t inputCnt, const void *inputStruct, size_t inputStructCnt, uint64_t *output, uint32_t *outputCnt, void *outputStruct, size_t *outputStructCnt);
 
 typedef struct {
@@ -25,7 +27,9 @@ typedef struct {
     KPIOServiceOpenFn serviceOpen;
     KPIOServiceCloseFn serviceClose;
     KPIOObjectReleaseFn objectRelease;
+    KPIOObjectCopyClassFn objectCopyClass;
     KPIORegistryEntryCreateCFPropertyFn createCFProperty;
+    KPIORegistryEntryCreateCFPropertiesFn createCFProperties;
     KPIOConnectCallMethodFn callMethod;
 } KPIOKitAPI;
 
@@ -40,11 +44,20 @@ static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
         api.serviceOpen = (KPIOServiceOpenFn)dlsym(h, "IOServiceOpen");
         api.serviceClose = (KPIOServiceCloseFn)dlsym(h, "IOServiceClose");
         api.objectRelease = (KPIOObjectReleaseFn)dlsym(h, "IOObjectRelease");
+        api.objectCopyClass = (KPIOObjectCopyClassFn)dlsym(h, "IOObjectCopyClass");
         api.createCFProperty = (KPIORegistryEntryCreateCFPropertyFn)dlsym(h, "IORegistryEntryCreateCFProperty");
+        api.createCFProperties = (KPIORegistryEntryCreateCFPropertiesFn)dlsym(h, "IORegistryEntryCreateCFProperties");
         api.callMethod = (KPIOConnectCallMethodFn)dlsym(h, "IOConnectCallMethod");
         api.ready = (api.matching && api.getMatchingService && api.serviceOpen && api.serviceClose && api.objectRelease);
     });
     return &api;
+}
+
+static inline NSString * _Nullable KPCopyIOObjectClassName(const KPIOKitAPI *io, kp_io_object_t obj) {
+    if (!io || !io->objectCopyClass || !obj) return nil;
+    CFStringRef cls = io->objectCopyClass(obj);
+    if (!cls) return nil;
+    return CFBridgingRelease(cls);
 }
 
 typedef int (*KPSandboxCheckFn)(pid_t pid, const char *operation, int type, ...);

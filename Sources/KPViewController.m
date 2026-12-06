@@ -6,6 +6,7 @@
 #import "KPXPCDaemonProbeModule.h"
 #import "KPAppIntentsAuditModule.h"
 #import "KPIOSurfaceIOFBProbeModule.h"
+#import "KPIOKitSelectorAuditModule.h"
 #import "KPAudioCompressionProbeModule.h"
 #import "KPANEInterfaceProbeModule.h"
 #import "KPKernelMitigationProbeModule.h"
@@ -102,6 +103,7 @@
         [[KPXPCDaemonProbeModule alloc] init],
         [[KPAppIntentsAuditModule alloc] init],
         [[KPIOSurfaceIOFBProbeModule alloc] init],
+        [[KPIOKitSelectorAuditModule alloc] init],
         [[KPAudioCompressionProbeModule alloc] init],
         [[KPANEInterfaceProbeModule alloc] init],
         [[KPKernelMitigationProbeModule alloc] init],

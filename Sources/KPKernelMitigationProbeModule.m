@@ -1,11 +1,14 @@
 #import "KPKernelMitigationProbeModule.h"
 #import <UIKit/UIKit.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <dlfcn.h>
 #import <mach/mach.h>
 #import <sys/sysctl.h>
 #import <unistd.h>
 
 typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+typedef kern_return_t (*KPMakeMemEntry64Fn)(vm_map_t target_task, memory_object_size_t *size, memory_object_offset_t offset, vm_prot_t permission, mach_port_t *object_handle, mach_port_t parent_handle);
+typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, vm_size_t size, vm_address_t mask, int flags, mach_port_t object, vm_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance);
 
 @interface KPKernelMitigationProbeModule ()
 @property (nonatomic, copy) NSString *identifier;
@@ -85,6 +88,67 @@ typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t use
         vm_deallocate(mach_task_self(), addr, 16384);
     } else {
         [report appendFormat:@"  vm_allocate failed: 0x%x\n", kr];
+    }
+
+    [report appendString:@"\n--- Phase 2B: External-Object CoW Boundary (CVE-2026-112576) ---\n"];
+    KPMakeMemEntry64Fn makeEntryFn = (KPMakeMemEntry64Fn)dlsym(RTLD_DEFAULT, "mach_make_memory_entry_64");
+    KPVmMapFn vmMapFn = (KPVmMapFn)dlsym(RTLD_DEFAULT, "vm_map");
+    NSDictionary *sProps = @{
+        (__bridge NSString *)kIOSurfaceWidth: @64,
+        (__bridge NSString *)kIOSurfaceHeight: @64,
+        (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+    };
+    IOSurfaceRef surf = IOSurfaceCreate((__bridge CFDictionaryRef)sProps);
+    if (surf && makeEntryFn && vmMapFn) {
+        uint32_t lockSeed = 0;
+        IOSurfaceLock(surf, 0, &lockSeed);
+        void *sBase = IOSurfaceGetBaseAddress(surf);
+        size_t sAlloc = IOSurfaceGetAllocSize(surf);
+        if (sBase && sAlloc >= 16384) {
+            memset(sBase, 0x42, 16384);
+        }
+        IOSurfaceUnlock(surf, 0, &lockSeed);
+
+        memory_object_size_t entrySz = 16384;
+        mach_port_t memEntry = MACH_PORT_NULL;
+        kern_return_t mekr = makeEntryFn(mach_task_self(), &entrySz, (memory_object_offset_t)(uintptr_t)sBase,
+                                         VM_PROT_READ, &memEntry, MACH_PORT_NULL);
+        vm_address_t mappedCow = 0;
+        kern_return_t mkr = KERN_FAILURE;
+        if (mekr == KERN_SUCCESS && memEntry != MACH_PORT_NULL) {
+            mkr = vmMapFn(mach_task_self(), &mappedCow, 16384, 0, VM_FLAGS_ANYWHERE,
+                          memEntry, 0, TRUE, VM_PROT_READ, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY);
+        }
+        vm_address_t extRemap = 0;
+        vm_prot_t eCur = 0, eMax = 0;
+        kern_return_t erkr = vm_remap(mach_task_self(), &extRemap, 16384, 0, VM_FLAGS_ANYWHERE,
+                                      mach_task_self(), (vm_address_t)(uintptr_t)sBase, TRUE,
+                                      &eCur, &eMax, VM_INHERIT_COPY);
+
+        vm_region_extended_info_data_t extInfo = {0};
+        mach_msg_type_number_t extCnt = VM_REGION_EXTENDED_INFO_COUNT;
+        vm_address_t qAddr = extRemap ?: (vm_address_t)(uintptr_t)sBase;
+        vm_size_t qSz = 0;
+        mach_port_t qObj = MACH_PORT_NULL;
+        kern_return_t qekr = vm_region_64(mach_task_self(), &qAddr, &qSz, VM_REGION_EXTENDED_INFO,
+                                          (vm_region_info_t)&extInfo, &extCnt, &qObj);
+        if (qObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qObj);
+
+        [report appendFormat:@"  surfEntry: make=0x%x(sz=%llu) mapCow=0x%x extRemap=0x%x(cur=0x%x max=0x%x)\n",
+         mekr, (unsigned long long)entrySz, mkr, erkr, eCur, eMax];
+        [report appendFormat:@"  regionExt: kr=0x%x share_mode=%u ref_count=%u pages_res=%u prot=0x%x\n",
+         qekr, (unsigned)extInfo.share_mode, (unsigned)extInfo.ref_count,
+         (unsigned)extInfo.pages_resident, (unsigned)extInfo.protection];
+
+        if (extRemap) vm_deallocate(mach_task_self(), extRemap, 16384);
+        if (mappedCow) vm_deallocate(mach_task_self(), mappedCow, 16384);
+        if (memEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), memEntry);
+        CFRelease(surf);
+    } else {
+        if (surf) CFRelease(surf);
+        [report appendFormat:@"  external-object CoW probe skipped (surf=%p makeEntry=%p vmMap=%p)\n",
+         (const void *)surf, (const void *)makeEntryFn, (const void *)vmMapFn];
     }
 
     [report appendString:@"\n--- Phase 3: Benign Mach OOL Ports Boundary Check ---\n"];
