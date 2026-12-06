@@ -1065,10 +1065,62 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
             }
             [report appendFormat:@"  IOGPU sel28/41 cycle: a=[0x%llx,0x%llx]->41idx(0x%x,0x%x) b=[0x%llx,0x%llx]->41tok(0x%x,0x%x) c=[0x%llx,0x%llx] oob=0x%x cross=0x%x | sel34(sh=0x%x,hi=0x%x,sid=0x%x)\n",
              cycA[0], cycA[1], r41Idx1, r41Idx2, cycB[0], cycB[1], r41Tok1, r41Tok2, cycC[0], cycC[1], r41Oob, r41Cross, k34_sh, k34_hi, k34_sid];
+
+            // Extended IOGPU t=1 struct sizes + scalar+struct combinations + sel[8] payload check
+            NSMutableArray<NSString *> *extGpuHits = [NSMutableArray array];
+            size_t extSizes[] = { 4, 8, 12, 20, 36, 40, 56, 72, 104, 112, 144, 160, 192, 320, 512 };
+            struct { uint32_t sc; size_t st; } extOut[] = { {0,0}, {1,0}, {2,0}, {0,16}, {0,64}, {0,128}, {0,256} };
+            uint8_t extIn[512] = {0};
+            if (liveSid) memcpy(extIn, &liveSid, sizeof(liveSid));
+            memcpy(extIn + 8, &g28a[1], sizeof(uint64_t));
+            uint64_t mixSc[2] = { (uint64_t)liveSid, g28a[1] };
+            size_t mixStSizes[] = { 32, 64, 96 };
+            for (uint32_t sel = 0; sel <= 55; sel++) {
+                if (sel == 12 || sel == 13 || sel == 28 || sel == 34 || sel == 41) continue;
+                BOOL hit = NO;
+                for (size_t si = 0; si < sizeof(extSizes) / sizeof(extSizes[0]) && !hit; si++) {
+                    for (size_t oi = 0; oi < sizeof(extOut) / sizeof(extOut[0]); oi++) {
+                        uint64_t ob[4] = {0}; uint8_t sb[256] = {0};
+                        uint32_t oc = extOut[oi].sc; size_t stc = extOut[oi].st;
+                        kern_return_t r = io->callMethod(gpuConn, sel, NULL, 0, extIn, extSizes[si],
+                                                         oc ? ob : NULL, oc ? &oc : NULL,
+                                                         stc ? sb : NULL, stc ? &stc : NULL);
+                        if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                            [extGpuHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(sc=%u,st=%zu)", sel, extSizes[si], r, oc, stc]];
+                            hit = YES; break;
+                        }
+                    }
+                }
+                for (uint32_t scCnt = 1; scCnt <= 2 && !hit; scCnt++) {
+                    for (size_t mi = 0; mi < sizeof(mixStSizes) / sizeof(mixStSizes[0]) && !hit; mi++) {
+                        for (size_t oi = 0; oi < sizeof(extOut) / sizeof(extOut[0]); oi++) {
+                            uint64_t ob[4] = {0}; uint8_t sb[256] = {0};
+                            uint32_t oc = extOut[oi].sc; size_t stc = extOut[oi].st;
+                            kern_return_t r = io->callMethod(gpuConn, sel, mixSc, scCnt, extIn, mixStSizes[mi],
+                                                             oc ? ob : NULL, oc ? &oc : NULL,
+                                                             stc ? sb : NULL, stc ? &stc : NULL);
+                            if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                                [extGpuHits addObject:[NSString stringWithFormat:@"%u(%usc+st%zu)=0x%x(sc=%u,st=%zu)", sel, scCnt, mixStSizes[mi], r, oc, stc]];
+                                hit = YES; break;
+                            }
+                        }
+                    }
+                }
+            }
+            uint8_t s8ZeroIn[96] = {0}, s8ZeroOut[128] = {0}; size_t s8ZeroSz = sizeof(s8ZeroOut);
+            kern_return_t kr8z = io->callMethod(gpuConn, 8, NULL, 0, s8ZeroIn, sizeof(s8ZeroIn), NULL, NULL, s8ZeroOut, &s8ZeroSz);
+            uint8_t s8TokIn[96] = {0}, s8TokOut[128] = {0}; size_t s8TokSz = sizeof(s8TokOut);
+            memcpy(s8TokIn, &g28a[1], sizeof(uint64_t));
+            kern_return_t kr8t = io->callMethod(gpuConn, 8, NULL, 0, s8TokIn, sizeof(s8TokIn), NULL, NULL, s8TokOut, &s8TokSz);
+            uint64_t s32IdxIn[2] = { g28a[0], 0 }, s32IdxOut[2] = {0}; uint32_t s32IdxCnt = 2;
+            kern_return_t kr32idx = io->callMethod(gpuConn, 32, s32IdxIn, 2, NULL, 0, s32IdxOut, &s32IdxCnt, NULL, NULL);
+            kern_return_t kr33idx = io->callMethod(gpuConn, 33, s32IdxIn, 2, NULL, 0, NULL, NULL, NULL, NULL);
+            [report appendFormat:@"  IOGPU extShapes: [%@] | sel8(z=0x%x,tok=0x%x) sel32idx=0x%x sel33idx=0x%x\n",
+             extGpuHits.count ? [extGpuHits componentsJoinedByString:@","] : @"none", kr8z, kr8t, kr32idx, kr33idx];
         }
 
         NSMutableArray<NSString *> *gpuUcHits = [NSMutableArray array];
-        for (uint32_t ut = 0; ut <= 24; ut++) {
+        for (uint32_t ut = 0; ut <= 64; ut++) {
             kp_io_connect_t uConn = 0;
             kern_return_t uKr = io->serviceOpen(gpuSvc, mach_task_self(), ut, &uConn);
             if (uKr == KERN_SUCCESS && uConn) {
@@ -1162,14 +1214,29 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
         uint64_t g28c[2] = {0};
         uint32_t c28c = 2;
         kern_return_t k28c = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, g28c, &c28c, NULL, NULL);
-        [report appendFormat:@"  Metal(dev=%@ queue=%d ev=%d ioTex=%d cmd=%d(st=%ld)) postSel28=0x%x[0x%llx,0x%llx] postMap16=[%@]\n",
+        uint64_t m32In[2] = { g28c[1], 0 }, m32Out[2] = {0}; uint32_t m32Cnt = 2;
+        kern_return_t m32kr = io->callMethod(gpuConn, 32, m32In, 2, NULL, 0, m32Out, &m32Cnt, NULL, NULL);
+        kern_return_t m42kr = io->callMethod(gpuConn, 42, m32In, 2, NULL, 0, m32Out, &m32Cnt, NULL, NULL);
+        [report appendFormat:@"  Metal(dev=%@ queue=%d ev=%d ioTex=%d cmd=%d(st=%ld)) postSel28=0x%x[0x%llx,0x%llx] post32=0x%x post42=0x%x postMap16=[%@]\n",
          mtlDev ? NSStringFromClass([mtlDev class]) : @"nil", mtlQ != nil, mtlEv != nil, mtlTex != nil, cmdDone, (long)cmdStatus,
-         k28c, g28c[0], g28c[1], postMtlMaps.count ? [postMtlMaps componentsJoinedByString:@","] : @"none"];
+         k28c, g28c[0], g28c[1], m32kr, m42kr, postMtlMaps.count ? [postMtlMaps componentsJoinedByString:@","] : @"none"];
         mtlBuf = nil;
         mtlTex = nil;
         mtlEv = nil;
         mtlQ = nil;
         mtlDev = nil;
+
+        // Cross-client addClient check against IOSurfaceRoot
+        CFMutableDictionaryRef srM_ac = io->matching("IOSurfaceRoot");
+        kp_io_service_t srS_ac = srM_ac ? io->getMatchingService(0, srM_ac) : 0;
+        kp_io_connect_t srC_ac = 0;
+        if (srS_ac && io->serviceOpen(srS_ac, mach_task_self(), 0, &srC_ac) == KERN_SUCCESS && srC_ac && io->addClient) {
+            kern_return_t acG2S = io->addClient(gpuConn, srC_ac);
+            kern_return_t acS2G = io->addClient(srC_ac, gpuConn);
+            [report appendFormat:@"  IOConnectAddClient(gpu<->sr): gpu2sr=0x%x sr2gpu=0x%x\n", acG2S, acS2G];
+            io->serviceClose(srC_ac);
+        }
+        if (srS_ac) io->objectRelease(srS_ac);
         io->serviceClose(gpuConn);
     }
     if (gpuSvc) io->objectRelease(gpuSvc);
@@ -1455,10 +1522,10 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
         }
         NSMutableArray<NSString *> *m2Rich = [NSMutableArray array];
         uint64_t m2Sc[4] = { (uint64_t)liveSid, 0, 0, 0 };
-        uint8_t m2Dyn[256] = {0};
+        uint8_t m2Dyn[1024] = {0};
         if (liveSid) memcpy(m2Dyn, &liveSid, sizeof(liveSid));
-        size_t m2Szs[] = { 16, 32, 64, 128, 256 };
-        struct { uint32_t sc; size_t st; } m2OutShapes[] = { {0,0}, {1,0}, {0,64}, {0,664} };
+        size_t m2Szs[] = { 4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 72, 96, 128, 192, 256, 320, 512, 664, 1024 };
+        struct { uint32_t sc; size_t st; } m2OutShapes[] = { {0,0}, {1,0}, {0,16}, {0,64}, {0,664} };
         for (uint32_t sel = 0; sel <= 16; sel++) {
             if (sel == 5 || sel == 11) continue;
             BOOL hit = NO;
@@ -1488,6 +1555,16 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
                     }
                 }
             }
+            if (!hit) {
+                size_t m2MixSz[] = { 16, 64, 128 };
+                for (size_t mi = 0; mi < sizeof(m2MixSz) / sizeof(m2MixSz[0]) && !hit; mi++) {
+                    kern_return_t r = io->callMethod(m2Conn, sel, m2Sc, 1, m2Dyn, m2MixSz[mi], NULL, NULL, NULL, NULL);
+                    if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                        [m2Rich addObject:[NSString stringWithFormat:@"%u(1sc+st%zu)=0x%x", sel, m2MixSz[mi], r]];
+                        hit = YES;
+                    }
+                }
+            }
         }
         [report appendFormat:@"  M2Scaler t=0 sel[5](st64): kr=0x%x out=0x%llx map=[%@] rich=[%@]\n",
          m2kr, m2Out,
@@ -1498,11 +1575,14 @@ static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t ex
         kern_return_t m2k11 = io->callMethod(m2Conn, 11, NULL, 0, NULL, 0, NULL, NULL, m2Caps, &m2CapsSz);
         uint64_t m2q[4] = {0};
         memcpy(m2q, m2Caps, sizeof(m2q));
-        uint8_t m2In16[16] = {0};
-        if (liveSid) memcpy(m2In16, &liveSid, sizeof(liveSid));
-        kern_return_t m2k9 = io->callMethod(m2Conn, 9, NULL, 0, m2In16, sizeof(m2In16), NULL, NULL, NULL, NULL);
-        [report appendFormat:@"  M2Scaler detail: sel11=0x%x(sz=%zu,q=[0x%llx,0x%llx,0x%llx,0x%llx]) sel9(st16)=0x%x\n",
-         m2k11, m2CapsSz, m2q[0], m2q[1], m2q[2], m2q[3], m2k9];
+        NSMutableArray<NSString *> *s9Res = [NSMutableArray array];
+        size_t s9Szs[] = { 8, 16, 32, 64, 128, 256, 512 };
+        for (size_t si = 0; si < sizeof(s9Szs) / sizeof(s9Szs[0]); si++) {
+            kern_return_t rk9 = io->callMethod(m2Conn, 9, NULL, 0, m2Dyn, s9Szs[si], NULL, NULL, NULL, NULL);
+            [s9Res addObject:[NSString stringWithFormat:@"%zu=0x%x", s9Szs[si], rk9]];
+        }
+        [report appendFormat:@"  M2Scaler detail: sel11=0x%x(sz=%zu,q=[0x%llx,0x%llx,0x%llx,0x%llx]) sel9=[%@]\n",
+         m2k11, m2CapsSz, m2q[0], m2q[1], m2q[2], m2q[3], [s9Res componentsJoinedByString:@","]];
         io->serviceClose(m2Conn);
     }
     if (m2Svc) io->objectRelease(m2Svc);
