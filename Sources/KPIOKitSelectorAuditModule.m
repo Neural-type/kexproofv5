@@ -58,11 +58,12 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 uint64_t handle,
                                 vm_size_t reqSize,
                                 uint32_t expectedObjID) {
+    kern_return_t r13 = KERN_FAILURE;
     if (io && io->callMethod && conn && (handle >> 32) != 0) {
         uint64_t hi = handle >> 32;
-        io->callMethod(conn, 13, &hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+        r13 = io->callMethod(conn, 13, &hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
     }
-    if (addr && reqSize && expectedObjID) {
+    if (r13 != KERN_SUCCESS && addr && reqSize && expectedObjID) {
         KPDeallocateIfSameObj(addr, reqSize, expectedObjID);
     }
 }
@@ -780,6 +781,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 uint32_t shPreObj = 0;
                 KPQueryRegionTopObjID((vm_address_t)shProbeOut[0], &shPreObj, NULL);
                 uint32_t lastRef = si0.ref_count;
+                BOOL unmappedBySel13 = NO;
                 for (uint32_t sel = 0; sel <= 55; sel++) {
                     if (sel == 12 || sel == 28) continue;
                     uint64_t try1[2] = { shFull, 0 };
@@ -789,6 +791,9 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     kern_return_t rIdx1 = io->callMethod(gpuConn, sel, &shIdx, 1, NULL, 0, NULL, NULL, NULL, NULL);
                     kern_return_t rFull2 = io->callMethod(gpuConn, sel, try1, 2, NULL, 0, ob, &oc, NULL, NULL);
                     kern_return_t rIdx2 = io->callMethod(gpuConn, sel, try2, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                    if (sel == 13 && (rFull1 == KERN_SUCCESS || rIdx1 == KERN_SUCCESS || rFull2 == KERN_SUCCESS || rIdx2 == KERN_SUCCESS)) {
+                        unmappedBySel13 = YES;
+                    }
                     BOOL interesting = (rFull1 != (kern_return_t)0xe00002c7 && rFull1 != (kern_return_t)0xe00002c2) ||
                                        (rIdx1 != (kern_return_t)0xe00002c7 && rIdx1 != (kern_return_t)0xe00002c2) ||
                                        (rFull2 != (kern_return_t)0xe00002c7 && rFull2 != (kern_return_t)0xe00002c2) ||
@@ -809,7 +814,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                         if (exact) lastRef = si2.ref_count;
                     }
                 }
-                if (sa == (vm_address_t)shProbeOut[0]) KPDeallocateIfSameObj(sa, 0x4000, shPreObj);
+                if (!unmappedBySel13 && sa == (vm_address_t)shProbeOut[0]) KPDeallocateIfSameObj(sa, 0x4000, shPreObj);
             }
 
             NSString *closeSurv = @"skip";
@@ -982,8 +987,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                         }
                     }
                     uint64_t reHi = l12ReOut[1] >> 32;
-                    io->callMethod(gpuConn, 13, &reHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
-                    KPDeallocateIfSameObj(reVa, 0x4000, reObjPre);
+                    kern_return_t re13Kr = io->callMethod(gpuConn, 13, &reHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                    if (re13Kr != KERN_SUCCESS) KPDeallocateIfSameObj(reVa, 0x4000, reObjPre);
                 }
 
                 [report appendFormat:@"  IOGPU sel13 lifecycle: h=0x%llx(hi=0x%llx) pre=(ex=%d,ref=%u) me=0x%x/map=0x%x(b0=0x%02x) rem=0x%x(b0=0x%02x) midRef=%u | s13=(0x%x,dup=0x%x) postVa=(ex=%d,ref=%u) postAlias=(mapEx=%d,ref=%u,b0=0x%02x | remEx=%d,ref=%u,b0=0x%02x,b1=0x%02x) reuseHi=0x%llx(kr=0x%x,ref=%u,sameObj=%d/%d,b=[0x%02x,0x%02x],b2=%02x/%02x)\n",
@@ -998,7 +1003,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 if (mapExactPost && mapVa) KPDeallocateIfSameObj(mapVa, 0x4000, mapObjPre);
                 if (remExactPost && remVa) KPDeallocateIfSameObj(remVa, 0x4000, remObjPre);
                 if (mePort != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mePort);
-                if (postExact) KPDeallocateIfSameObj(origVa, 0x4000, origObjPre);
+                if (postExact && r13_1 != KERN_SUCCESS) KPDeallocateIfSameObj(origVa, 0x4000, origObjPre);
             }
 
             // Cross-connection sel[13] isolation + IOServiceClose shmem slot reuse check
@@ -1013,8 +1018,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     kern_return_t cx13 = io->callMethod(gpuConnCross, 13, &cxHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
                     BOOL stillSame = (KPQueryRegionTopObjID(cxVa, &cxObjPost, NULL) && cxObjPost == cxObjPre);
                     [report appendFormat:@"  IOGPU crossConn sel13(hi=0x%llx): kr=0x%x stillMapped=%d\n", cxHi, cx13, (int)stillSame];
-                    if (stillSame) io->callMethod(gpuConn, 13, &cxHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
-                    KPDeallocateIfSameObj(cxVa, 0x4000, cxObjPre);
+                    kern_return_t cxRelKr = stillSame ? io->callMethod(gpuConn, 13, &cxHi, 1, NULL, 0, NULL, NULL, NULL, NULL) : cx13;
+                    if (cxRelKr != KERN_SUCCESS) KPDeallocateIfSameObj(cxVa, 0x4000, cxObjPre);
                 }
                 io->serviceClose(gpuConnCross);
             }
@@ -1053,8 +1058,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                             c2Hi = c2Out[1] >> 32;
                             KPQueryRegionTopObjID((vm_address_t)c2Out[0], &c2Obj, NULL);
                             KPSafeReadU8((vm_address_t)c2Out[0], 0, &c2B0);
-                            io->callMethod(c2Conn, 13, &c2Hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
-                            KPDeallocateIfSameObj((vm_address_t)c2Out[0], 0x4000, c2Obj);
+                            kern_return_t c2RelKr = io->callMethod(c2Conn, 13, &c2Hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                            if (c2RelKr != KERN_SUCCESS) KPDeallocateIfSameObj((vm_address_t)c2Out[0], 0x4000, c2Obj);
                         }
                         io->serviceClose(c2Conn);
                     }
@@ -1083,8 +1088,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 kern_return_t roMeRw = makeEntryFn ? makeEntryFn(mach_task_self(), &roMeSz, (memory_object_offset_t)roOut[0], VM_PROT_READ | VM_PROT_WRITE, &roMe, MACH_PORT_NULL) : KERN_INVALID_ARGUMENT;
                 if (roMe != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), roMe);
                 uint64_t roHi = roOut[1] >> 32;
-                io->callMethod(gpuConn, 13, &roHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
-                KPDeallocateIfSameObj((vm_address_t)roOut[0], 0x4000, roObjPre);
+                kern_return_t ro13Kr = io->callMethod(gpuConn, 13, &roHi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                if (ro13Kr != KERN_SUCCESS) KPDeallocateIfSameObj((vm_address_t)roOut[0], 0x4000, roObjPre);
                 [report appendFormat:@"  IOGPU sel12(RO arg1=2): prot=0x%x/0x%x vm_protect_rw=0x%x me_rw=0x%x\n",
                  rbi.protection, rbi.max_protection, vpRw, roMeRw];
             }
@@ -1134,8 +1139,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             kern_return_t k34_sid = io->callMethod(gpuConn, 34, &s34Sid, 1, NULL, 0, NULL, NULL, NULL, NULL);
             if (s12ExKr == KERN_SUCCESS && s12ExOut[0]) {
                 uint32_t exObj = 0; KPQueryRegionTopObjID((vm_address_t)s12ExOut[0], &exObj, NULL);
-                io->callMethod(gpuConn, 13, &s34Hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
-                KPDeallocateIfSameObj((vm_address_t)s12ExOut[0], 0x4000, exObj);
+                kern_return_t ex13Kr = io->callMethod(gpuConn, 13, &s34Hi, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                if (ex13Kr != KERN_SUCCESS) KPDeallocateIfSameObj((vm_address_t)s12ExOut[0], 0x4000, exObj);
             }
             [report appendFormat:@"  IOGPU sel28/41 cycle: a=[0x%llx,0x%llx]->41idx(0x%x,0x%x) b=[0x%llx,0x%llx]->41tok(0x%x,0x%x) c=[0x%llx,0x%llx] oob=0x%x cross=0x%x | sel34(sh=0x%x,hi=0x%x,sid=0x%x)\n",
              cycA[0], cycA[1], r41Idx1, r41Idx2, cycB[0], cycB[1], r41Tok1, r41Tok2, cycC[0], cycC[1], r41Oob, r41Cross, k34_sh, k34_hi, k34_sid];
@@ -2846,14 +2851,16 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                             }
                         }
                     }
-                    // Verify SetCustomFilter copy-in boundary (4KB page with unmapped tail vs 6144B v9x32/h15x32) & max 16x64
+                    // Verify SetCustomFilter copy-in boundary (4KB valid tail before unmapped 16KB guard page vs 6144B v9x32/h15x32) & max 16x64
                     vm_address_t p4k = 0;
-                    if (vm_allocate(mach_task_self(), &p4k, 8192, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && p4k) {
-                        vm_deallocate(mach_task_self(), p4k + 4096, 4096);
-                        memset((void *)(uintptr_t)p4k, 0x01, 4096);
-                        KPM2Filter32 f4k = { 0x8000U, 9U, 32U, 0x8000U, 15U, 32U, (uint64_t)p4k };
+                    vm_size_t pgSz = vm_page_size ? vm_page_size : 16384;
+                    if (vm_allocate(mach_task_self(), &p4k, pgSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && p4k) {
+                        vm_deallocate(mach_task_self(), p4k + pgSz, pgSz);
+                        vm_address_t pTail = p4k + pgSz - 4096;
+                        memset((void *)(uintptr_t)pTail, 0x01, 4096);
+                        KPM2Filter32 f4k = { 0x8000U, 9U, 32U, 0x8000U, 15U, 32U, (uint64_t)pTail };
                         s4Guard4kKr = io->callMethod(m2C5, 4, NULL, 0, &f4k, sizeof(f4k), NULL, NULL, NULL, NULL);
-                        vm_deallocate(mach_task_self(), p4k, 4096);
+                        vm_deallocate(mach_task_self(), p4k, pgSz);
                     }
                     KPM2Filter32 fMax = { 0x8000U, 16U, 64U, 0x8000U, 16U, 64U, (uint64_t)coeffAddr };
                     s4MaxKr = io->callMethod(m2C5, 4, NULL, 0, &fMax, sizeof(fMax), NULL, NULL, NULL, NULL);
