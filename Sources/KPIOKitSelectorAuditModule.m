@@ -3,6 +3,7 @@
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
 #import <IOSurface/IOSurfaceRef.h>
+#import <dlfcn.h>
 
 @interface KPIOKitSelectorAuditModule ()
 @property (nonatomic, copy) NSString *identifier;
@@ -425,8 +426,12 @@
         }
 
         NSMutableArray<NSString *> *sidHits = [NSMutableArray array];
+        NSMutableArray<NSString *> *st64Hits = [NSMutableArray array];
         if (liveSid) {
             struct { uint32_t sc; size_t st; } os[] = { {0,0}, {1,0}, {2,0}, {0,16}, {0,64} };
+            uint8_t gpuIn64[64] = {0};
+            memcpy(gpuIn64, &liveSid, sizeof(liveSid));
+            memcpy(gpuIn64 + 8, &g28a[1], sizeof(uint64_t));
             for (uint32_t sel = 0; sel <= 55; sel++) {
                 for (size_t oi = 0; oi < sizeof(os) / sizeof(os[0]); oi++) {
                     uint64_t ob[4] = {0};
@@ -441,15 +446,121 @@
                         break;
                     }
                 }
+                for (size_t oi = 0; oi < sizeof(os) / sizeof(os[0]); oi++) {
+                    uint64_t ob[4] = {0};
+                    uint8_t sb[64] = {0};
+                    uint32_t oc = os[oi].sc;
+                    size_t stc = os[oi].st;
+                    kern_return_t r = io->callMethod(gpuConn, sel, NULL, 0, gpuIn64, sizeof(gpuIn64),
+                                                     oc ? ob : NULL, oc ? &oc : NULL,
+                                                     stc ? sb : NULL, stc ? &stc : NULL);
+                    if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                        [st64Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r, oc, stc]];
+                        break;
+                    }
+                }
             }
         }
-        [report appendFormat:@"  IOGPU t=1(sid=%u): sel28a=0x%x[0x%llx,0x%llx] sel28b=0x%x[0x%llx,0x%llx] sel41=(0:0x%x,sid:0x%x) postMap=[%@] sidHits=[%@]\n",
+        [report appendFormat:@"  IOGPU t=1(sid=%u): sel28a=0x%x[0x%llx,0x%llx] sel28b=0x%x[0x%llx,0x%llx] sel41=(0:0x%x,sid:0x%x) postMap=[%@] sidHits=[%@] st64Hits=[%@]\n",
          liveSid, k28a, g28a[0], g28a[1], k28b, g28b[0], g28b[1], k41_0, k41_s,
          gpuMaps.count ? [gpuMaps componentsJoinedByString:@","] : @"none",
-         [sidHits componentsJoinedByString:@","]];
+         [sidHits componentsJoinedByString:@","],
+         [st64Hits componentsJoinedByString:@","]];
+
+        // Metal framework baseline + sel[28] counter check
+        void *mtlFw = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
+        typedef id (*KPMtlDefaultDevFn)(void);
+        KPMtlDefaultDevFn mtlCreate = mtlFw ? (KPMtlDefaultDevFn)dlsym(mtlFw, "MTLCreateSystemDefaultDevice") : NULL;
+        id mtlDev = mtlCreate ? mtlCreate() : nil;
+        SEL cqSel = NSSelectorFromString(@"newCommandQueue");
+        id mtlQ = (mtlDev && [mtlDev respondsToSelector:cqSel]) ? ((id (*)(id, SEL))[mtlDev methodForSelector:cqSel])(mtlDev, cqSel) : nil;
+        Class texDescCls = NSClassFromString(@"MTLTextureDescriptor");
+        SEL tex2dSel = NSSelectorFromString(@"texture2DDescriptorWithPixelFormat:width:height:mipmapped:");
+        SEL newTexIoSel = NSSelectorFromString(@"newTextureWithDescriptor:iosurface:plane:");
+        id mtlTex = nil;
+        if (mtlDev && texDescCls && liveSurf && [texDescCls respondsToSelector:tex2dSel] && [mtlDev respondsToSelector:newTexIoSel]) {
+            // MTLPixelFormatBGRA8Unorm = 80
+            id desc = ((id (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, BOOL))[texDescCls methodForSelector:tex2dSel])(texDescCls, tex2dSel, 80, 64, 64, NO);
+            if (desc) {
+                mtlTex = ((id (*)(id, SEL, id, IOSurfaceRef, NSUInteger))[mtlDev methodForSelector:newTexIoSel])(mtlDev, newTexIoSel, desc, liveSurf, 0);
+            }
+        }
+        uint64_t g28c[2] = {0};
+        uint32_t c28c = 2;
+        kern_return_t k28c = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, g28c, &c28c, NULL, NULL);
+        [report appendFormat:@"  Metal(dev=%@ queue=%d ioTex=%d) postSel28=0x%x[0x%llx,0x%llx]\n",
+         mtlDev ? NSStringFromClass([mtlDev class]) : @"nil", mtlQ != nil, mtlTex != nil, k28c, g28c[0], g28c[1]];
+        mtlTex = nil;
+        mtlQ = nil;
+        mtlDev = nil;
         io->serviceClose(gpuConn);
     }
     if (gpuSvc) io->objectRelease(gpuSvc);
+
+    // 1B) IOSurfaceRoot t=0 mapMemory + sel[30/36/37]
+    CFMutableDictionaryRef srMatch2 = io->matching("IOSurfaceRoot");
+    kp_io_service_t srSvc2 = srMatch2 ? io->getMatchingService(0, srMatch2) : 0;
+    kp_io_connect_t srConn2 = 0;
+    if (srSvc2 && io->serviceOpen(srSvc2, mach_task_self(), 0, &srConn2) == KERN_SUCCESS && srConn2) {
+        NSMutableArray<NSString *> *srMaps = [NSMutableArray array];
+        if (io->mapMemory) {
+            for (uint32_t mt = 0; mt <= 4; mt++) {
+                mach_vm_address_t ma = 0;
+                mach_vm_size_t ms = 0;
+                kern_return_t mkr = io->mapMemory(srConn2, mt, mach_task_self(), &ma, &ms, 1);
+                if (mkr == KERN_SUCCESS && ma) {
+                    [srMaps addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mt, (unsigned long long)ma, (unsigned long long)ms]];
+                    if (io->unmapMemory) io->unmapMemory(srConn2, mt, mach_task_self(), ma);
+                } else if (mkr != (kern_return_t)0xe00002c7) {
+                    [srMaps addObject:[NSString stringWithFormat:@"t%u=0x%x", mt, mkr]];
+                }
+            }
+        }
+        uint64_t sidArg = (uint64_t)liveSid;
+        uint64_t sid2[2] = { (uint64_t)liveSid, 0 };
+        uint64_t o36[2] = {0}; uint32_t c36 = 2;
+        kern_return_t k30 = io->callMethod(srConn2, 30, &sidArg, 1, NULL, 0, NULL, NULL, NULL, NULL);
+        kern_return_t k36 = io->callMethod(srConn2, 36, &sidArg, 1, NULL, 0, o36, &c36, NULL, NULL);
+        kern_return_t k37 = io->callMethod(srConn2, 37, sid2, 2, NULL, 0, NULL, NULL, NULL, NULL);
+        [report appendFormat:@"  IOSurfaceRoot t=0 map=[%@] sel30=0x%x sel36=0x%x[0x%llx,0x%llx] sel37=0x%x\n",
+         srMaps.count ? [srMaps componentsJoinedByString:@","] : @"none", k30, k36, o36[0], o36[1], k37];
+        io->serviceClose(srConn2);
+    }
+    if (srSvc2) io->objectRelease(srSvc2);
+
+    // 1C) AppleJPEGDriver t=0,1 struct input sweep (st32 / st128 / 2-scalar)
+    for (uint32_t jt = 0; jt <= 1; jt++) {
+        CFMutableDictionaryRef jMatch = io->matching("AppleJPEGDriver");
+        kp_io_service_t jSvc = jMatch ? io->getMatchingService(0, jMatch) : 0;
+        kp_io_connect_t jConn = 0;
+        if (jSvc && io->serviceOpen(jSvc, mach_task_self(), jt, &jConn) == KERN_SUCCESS && jConn) {
+            NSMutableArray<NSString *> *jHits = [NSMutableArray array];
+            uint8_t j32[32] = {0}, j128[128] = {0};
+            if (liveSid) {
+                memcpy(j32, &liveSid, sizeof(liveSid));
+                memcpy(j128, &liveSid, sizeof(liveSid));
+            }
+            uint64_t j2[2] = { (uint64_t)liveSid, 0 };
+            for (uint32_t sel = 0; sel <= 31; sel++) {
+                kern_return_t r2 = io->callMethod(jConn, sel, j2, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                if (r2 != (kern_return_t)0xe00002c7 && r2 != (kern_return_t)0xe00002c2) {
+                    [jHits addObject:[NSString stringWithFormat:@"%u(2sc)=0x%x", sel, r2]];
+                }
+                kern_return_t r32 = io->callMethod(jConn, sel, NULL, 0, j32, sizeof(j32), NULL, NULL, NULL, NULL);
+                if (r32 != (kern_return_t)0xe00002c7 && r32 != (kern_return_t)0xe00002c2) {
+                    [jHits addObject:[NSString stringWithFormat:@"%u(st32)=0x%x", sel, r32]];
+                }
+                kern_return_t r128 = io->callMethod(jConn, sel, NULL, 0, j128, sizeof(j128), NULL, NULL, NULL, NULL);
+                if (r128 != (kern_return_t)0xe00002c7 && r128 != (kern_return_t)0xe00002c2) {
+                    [jHits addObject:[NSString stringWithFormat:@"%u(st128)=0x%x", sel, r128]];
+                }
+            }
+            [report appendFormat:@"  AppleJPEGDriver t=%u non2c2/2c7: [%@]\n",
+             jt, jHits.count ? [jHits componentsJoinedByString:@","] : @"none"];
+            io->serviceClose(jConn);
+        }
+        if (jSvc) io->objectRelease(jSvc);
+    }
 
     // 2) IOMobileFramebuffer t=0 connected scalar outputs (12,13,19,22,31,33,49,51)
     CFMutableDictionaryRef fbMatch = io->matching("IOMobileFramebuffer");

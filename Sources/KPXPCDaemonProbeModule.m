@@ -1,6 +1,7 @@
 #import "KPXPCDaemonProbeModule.h"
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
+#import <Security/Security.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import <sys/stat.h>
@@ -230,18 +231,20 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         xpc->dictSetString(cm1, "op", "ping");
         xpc_connection_t cmConn = xpc->create("com.apple.coremedia.mediaplaybackd.bytestream.xpc", NULL, 0);
         __block xpc_connection_t subConn = NULL;
+        __block xpc_connection_t subConn2 = NULL;
         __block int64_t tok = -1;
         __block int64_t errRet = 0;
         __block NSString *epTypeStr = @"none";
         NSString *cmReply = [self sendDict:cm1 onConn:cmConn timeoutMs:1200 api:xpc onRawReply:^(xpc_object_t cmRaw) {
             if (xpc->dictGetValue && xpc->createFromEndpoint) {
-                xpc_object_t ep = xpc->dictGetValue(cmRaw, ".ProcessStateMonitorEndpoint");
+                xpc_object_t gotEp = xpc->dictGetValue(cmRaw, ".ProcessStateMonitorEndpoint");
                 tok = xpc->dictGetInt64 ? xpc->dictGetInt64(cmRaw, ".Token") : -1;
                 errRet = xpc->dictGetInt64 ? xpc->dictGetInt64(cmRaw, ".ErrorReturn") : 0;
-                const char *epType = (ep && xpc->getType) ? xpc->typeName(xpc->getType(ep)) : "none";
+                const char *epType = (gotEp && xpc->getType) ? xpc->typeName(xpc->getType(gotEp)) : "none";
                 epTypeStr = epType ? [NSString stringWithUTF8String:epType] : @"?";
-                if (ep && epType && strcmp(epType, "endpoint") == 0) {
-                    subConn = xpc->createFromEndpoint(ep);
+                if (gotEp && epType && strcmp(epType, "endpoint") == 0) {
+                    subConn = xpc->createFromEndpoint(gotEp);
+                    subConn2 = xpc->createFromEndpoint(gotEp);
                 }
             }
         }];
@@ -252,6 +255,13 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
             xpc->dictSetString(subPing, "kp_probe", "ping");
             NSString *subReply = [self sendDict:subPing onConn:subConn timeoutMs:1200 api:xpc onRawReply:nil];
             [report appendFormat:@"  mediaplaybackd subEndpoint [kp_probe=ping] -> %@\n", subReply];
+        }
+        if (subConn2) {
+            xpc_object_t subMsg2 = xpc->dictCreate(NULL, NULL, 0);
+            xpc->dictSetString(subMsg2, "MessageType", "Ping");
+            if (tok >= 0) xpc->dictSetInt64(subMsg2, ".Token", tok);
+            NSString *subReply2 = [self sendDict:subMsg2 onConn:subConn2 timeoutMs:1200 api:xpc onRawReply:nil];
+            [report appendFormat:@"  mediaplaybackd subEndpoint [MessageType=Ping] -> %@\n", subReply2];
         }
         xpc_object_t cm2 = xpc->dictCreate(NULL, NULL, 0);
         xpc->dictSetString(cm2, "MessageType", "Ping");
@@ -686,6 +696,29 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                 [report appendFormat:@"  GS deallocateDocID=%@ err=%@\n",
                  dOk ? @"YES" : @"NO", dErr ? dErr.localizedDescription : @"none"];
             }
+            SEL listUnderSel = NSSelectorFromString(@"_listAdditionsInNamespace:underPath:error:");
+            if (mgr && [mgr respondsToSelector:listUnderSel]) {
+                NSError *luErr = nil;
+                NSArray *(*lufn)(id, SEL, NSString *, NSString *, NSError **) =
+                    (NSArray *(*)(id, SEL, NSString *, NSString *, NSError **))[mgr methodForSelector:listUnderSel];
+                NSArray *luArr = lufn(mgr, listUnderSel, @"com.apple.documentversions", NSTemporaryDirectory(), &luErr);
+                [report appendFormat:@"  GS listAdditionsUnderTmp=%lu err=%@\n",
+                 (unsigned long)luArr.count, luErr ? luErr.localizedDescription : @"none"];
+            }
+            SEL readCookieSel = NSSelectorFromString(@"readImportCookieDataForVolumeAtURL:handler:");
+            if (mgr && [mgr respondsToSelector:readCookieSel]) {
+                __block NSString *ckDesc = @"TIMEOUT";
+                dispatch_semaphore_t ckSem = dispatch_semaphore_create(0);
+                void (*ckFn)(id, SEL, NSURL *, void (^)(NSData *, NSError *)) =
+                    (void (*)(id, SEL, NSURL *, void (^)(NSData *, NSError *)))[mgr methodForSelector:readCookieSel];
+                ckFn(mgr, readCookieSel, [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES], ^(NSData *data, NSError *cErr) {
+                    ckDesc = [NSString stringWithFormat:@"len=%lu err=%@",
+                              (unsigned long)data.length, cErr ? cErr.localizedDescription : @"none"];
+                    dispatch_semaphore_signal(ckSem);
+                });
+                dispatch_semaphore_wait(ckSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                [report appendFormat:@"  GS readImportCookie(tmpVol)=%@\n", ckDesc];
+            }
             [[NSFileManager defaultManager] removeItemAtURL:probeFile error:nil];
         }
     }
@@ -811,6 +844,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     void *maFw = dlopen("/System/Library/PrivateFrameworks/MobileAsset.framework/MobileAsset", RTLD_LAZY);
     void *figCreate = cmFw ? dlsym(cmFw, "FigByteStreamCreateRemote") : NULL;
     void *figXpc = mtFw ? dlsym(mtFw, "FigByteStreamFactoryCreateRemote") : NULL;
+    void *figRemoteClient = cmFw ? dlsym(cmFw, "FigXPCRemoteClientCreate") : NULL;
+    void *figRemoteSender = cmFw ? dlsym(cmFw, "FigRemoteOperationSenderCreate") : NULL;
+    void *figRemoteSenderMt = mtFw ? dlsym(mtFw, "FigRemoteOperationSenderCreate") : NULL;
     Class maCls = NSClassFromString(@"MAAsset");
     unsigned int maCnt = 0;
     const char **maClasses = (maFw && maCls) ? objc_copyClassNamesForImage(class_getImageName(maCls), &maCnt) : NULL;
@@ -836,8 +872,26 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         }
         free(cmClasses);
     }
-    [report appendFormat:@"  sb=0 Frameworks: CoreMedia=%p(cls=%u hits=[%@]) MediaToolbox=%p MobileAsset=%p(classes=%u:[%@])\n",
-     cmFw, cmCnt, [cmHits componentsJoinedByString:@","], mtFw, maFw, maCnt, [maSample componentsJoinedByString:@","]];
+    [report appendFormat:@"  sb=0 Frameworks: CoreMedia=%p(cls=%u remote=%p/%p hits=[%@]) MediaToolbox=%p(%p) MobileAsset=%p(classes=%u:[%@])\n",
+     cmFw, cmCnt, figRemoteClient, figRemoteSender, [cmHits componentsJoinedByString:@","], mtFw, figRemoteSenderMt, maFw, maCnt, [maSample componentsJoinedByString:@","]];
+
+    // Security.framework keychain baseline + securityd schema probe
+    NSDictionary *kcQuery = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: @"com.stealth.kexproofv5.probe",
+        (__bridge id)kSecReturnData: @NO,
+        (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitOne
+    };
+    CFTypeRef kcRes = NULL;
+    OSStatus kcSt = SecItemCopyMatching((__bridge CFDictionaryRef)kcQuery, &kcRes);
+    if (kcRes) CFRelease(kcRes);
+    [report appendFormat:@"  SecItemCopyMatching(probe): status=%d\n", (int)kcSt];
+    if (xpc->dictSetString) {
+        xpc_object_t secMsg = xpc->dictCreate(NULL, NULL, 0);
+        xpc->dictSetString(secMsg, "operation", "SecItemCopyMatching");
+        [report appendFormat:@"  securityd [operation=SecItemCopyMatching] -> %@\n",
+         [self sendDict:secMsg toService:"com.apple.securityd" timeoutMs:1000 api:xpc]];
+    }
 
     // Inspect MAAssetQuery methods & run a benign query against com.apple.mobileassetd
     Class maQueryCls = NSClassFromString(@"MAAssetQuery");
@@ -972,6 +1026,23 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                     [sigList addObject:[NSString stringWithFormat:@"%s(%s)", gsSels[gi], md2.types ?: "?"]];
                 }
                 [report appendFormat:@"  NSXPC GSProtocol sigs: [%@]\n", [sigList componentsJoinedByString:@"; "]];
+
+                NSMutableArray<NSString *> *allSigs = [NSMutableArray array];
+                for (int req = 1; req >= 0; req--) {
+                    unsigned int cnt = 0;
+                    struct objc_method_description *mds = protocol_copyMethodDescriptionList(gsProto, req == 1, YES, &cnt);
+                    if (mds) {
+                        for (unsigned int mi = 0; mi < cnt; mi++) {
+                            if (mds[mi].name) {
+                                [allSigs addObject:[NSString stringWithFormat:@"%@(%s)",
+                                                    NSStringFromSelector(mds[mi].name), mds[mi].types ?: "?"]];
+                            }
+                        }
+                        free(mds);
+                    }
+                }
+                [report appendFormat:@"  NSXPC GSProtocol all(%lu): [%@]\n",
+                 (unsigned long)allSigs.count, [allSigs componentsJoinedByString:@"; "]];
             }
             dispatch_semaphore_wait(nxSem, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC));
             [nx invalidate];
