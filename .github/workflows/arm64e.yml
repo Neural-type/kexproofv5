@@ -26,6 +26,7 @@ jobs:
           curl -fsSL --retry 3 "https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz" -o /tmp/sdk.tar.xz
           tar -xf /tmp/sdk.tar.xz -C /Users/runner/theos/sdks
           mkdir -p /Users/runner/theos/bin && cp /Users/runner/theos/vendor/dm.pl/dm.pl /Users/runner/theos/bin/dm.pl && chmod +x /Users/runner/theos/bin/dm.pl
+          touch /Users/runner/theos/vendor/include/.git /Users/runner/theos/vendor/lib/.git
           brew install ldid
 
       - name: Objective-C syntax check
