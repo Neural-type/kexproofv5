@@ -2279,8 +2279,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                       e ? e.localizedDescription : @"none"];
                                             dispatch_semaphore_signal(opSem);
                                         };
+                                        NSString *targetRegName = [NSString stringWithFormat:@"kp5_stg_reg_%d", getpid()];
                                         ((void (*)(id, SEL, int64_t, NSString *, NSArray *, void (^)(NSArray *, NSData *, NSData *, NSError *)))objc_msgSend)(
-                                            pOp, getAddsSel, callSid, @"com.apple.documentversions", @[qRegName], getBlk);
+                                            pOp, getAddsSel, callSid, @"com.apple.documentversions", @[targetRegName], getBlk);
                                         dispatch_semaphore_wait(opSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
                                     }
                                 }
