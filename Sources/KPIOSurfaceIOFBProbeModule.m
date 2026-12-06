@@ -538,20 +538,37 @@
                         [s85Hits addObject:[NSString stringWithFormat:@"%llu=0x%x", pbt, r85]];
                     }
                 }
-                uint64_t in99[2] = { 0, 0 }; uint64_t out99 = 0; uint32_t out99c = 1;
-                kern_return_t s99Kr = io->callMethod(fbC, 99, NULL, 0, in99, sizeof(in99), &out99, &out99c, NULL, NULL);
+                // sel=99 (stIn=16B: {userAddr, size}): MemDescRelay::withAddressRange -> map_memory_dart (DCPUtils.cpp:57 panics if len==0)
+                typedef struct { uint64_t addr; uint32_t size; uint32_t pad; } KPIOFBSel99In;
+                vm_address_t buf99 = 0;
+                kern_return_t s99Kr = (kern_return_t)0xe00002bd;
+                uint64_t out99 = 0;
+                uint32_t out99c = 1;
+                NSUInteger s99Diff = 0;
+                uint32_t s99W0 = 0;
+                if (vm_allocate(mach_task_self(), &buf99, 16384, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && buf99) {
+                    memset((void *)buf99, 0x41, 16384);
+                    KPIOFBSel99In in99 = { (uint64_t)buf99, 16384U, 0U };
+                    s99Kr = io->callMethod(fbC, 99, NULL, 0, &in99, sizeof(in99), &out99, &out99c, NULL, NULL);
+                    const uint8_t *p99 = (const uint8_t *)buf99;
+                    for (size_t i99 = 0; i99 < 16384; i99++) {
+                        if (p99[i99] != 0x41) s99Diff++;
+                    }
+                    memcpy(&s99W0, p99, sizeof(s99W0));
+                    vm_deallocate(mach_task_self(), buf99, 16384);
+                }
                 uint8_t *out27 = (uint8_t *)calloc(1, 0xc0c);
                 size_t out27Sz = 0xc0c;
                 kern_return_t s27Kr = out27 ? io->callMethod(fbC, 27, NULL, 0, NULL, 0, NULL, NULL, out27, &out27Sz) : (kern_return_t)0xe00002bd;
                 if (out27) free(out27);
                 uint64_t sc54 = 0; uint8_t out54[0x48] = {0}; size_t out54Sz = sizeof(out54);
                 kern_return_t s54Kr = io->callMethod(fbC, 54, &sc54, 1, NULL, 0, NULL, NULL, out54, &out54Sz);
-                [report appendFormat:@"  IOFB t=0 sMethods: s68(0xb)=(0x%x,0x%x) s68=[%@] s79=[%@] s85=[%@] s99=0x%x(0x%llx) s27=0x%x(sz=%zu) s54=0x%x\n",
+                [report appendFormat:@"  IOFB t=0 sMethods: s68(0xb)=(0x%x,0x%x) s68=[%@] s79=[%@] s85=[%@] s99=0x%x(out=0x%llx,diff=%lu,w0=0x%x) s27=0x%x(sz=%zu) s54=0x%x\n",
                  s68bInc, s68bDec,
                  s68Hits.count ? [s68Hits componentsJoinedByString:@","] : @"none",
                  s79Hits.count ? [s79Hits componentsJoinedByString:@","] : @"none",
                  s85Hits.count ? [s85Hits componentsJoinedByString:@","] : @"none",
-                 s99Kr, out99, s27Kr, out27Sz, s54Kr];
+                 s99Kr, out99, (unsigned long)s99Diff, s99W0, s27Kr, out27Sz, s54Kr];
                 io->serviceClose(fbC);
             }
         }

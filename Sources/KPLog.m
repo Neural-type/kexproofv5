@@ -36,6 +36,11 @@ static BOOL KPOpenLiveLog(void) {
             os_log_error(OS_LOG_DEFAULT, "[KexProofV5] log rotation: %{public}s", strerror(errno));
             return NO;
         }
+        int dirFd = open(documents.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+        if (dirFd >= 0) {
+            fsync(dirFd);
+            close(dirFd);
+        }
         gKPRotationDone = YES;
     }
     int descriptor = open(gKPLivePath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
