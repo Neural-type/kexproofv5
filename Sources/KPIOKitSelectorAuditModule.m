@@ -2027,41 +2027,65 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
             }
 
-            // Extra hardware flags & histogram pixel bins / max pixel value via TransferSurface
+            // Extra hardware flags (per-key isolated inside @try/@catch) & histogram pixel bins / max pixel value via TransferSurface
             [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 hwFlags start"];
-            NSMutableDictionary *hwFlagOpts = [NSMutableDictionary dictionary];
-            if (extraKeyMap[@"HighPriority"]) hwFlagOpts[extraKeyMap[@"HighPriority"]] = @1;
-            if (extraKeyMap[@"ReadOnly"]) hwFlagOpts[extraKeyMap[@"ReadOnly"]] = @1;
-            if (extraKeyMap[@"HtpcLargeHeaders"]) hwFlagOpts[extraKeyMap[@"HtpcLargeHeaders"]] = @1;
-            if (extraKeyMap[@"VraScaling"]) hwFlagOpts[extraKeyMap[@"VraScaling"]] = @1;
-            if (extraKeyMap[@"LockInScaler"]) hwFlagOpts[extraKeyMap[@"LockInScaler"]] = @1;
-            if (extraKeyMap[@"PixelAveraging"]) hwFlagOpts[extraKeyMap[@"PixelAveraging"]] = @1;
-            if (extraKeyMap[@"NoPowerEarlyBail"]) hwFlagOpts[extraKeyMap[@"NoPowerEarlyBail"]] = @1;
-            kern_return_t hwFlagsKr = (kern_return_t)0xe00002c7;
-            NSString *hwFlagsEx = nil;
-            if (dstBlit && hwFlagOpts.count) {
-                @try {
-                    hwFlagsKr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)hwFlagOpts, NULL, NULL, NULL);
-                } @catch (NSException *ex) {
-                    hwFlagsEx = ex.name;
+            NSArray<NSString *> *hwFlagNames = @[
+                @"HighPriority", @"ReadOnly", @"HtpcLargeHeaders",
+                @"VraScaling", @"LockInScaler", @"PixelAveraging", @"NoPowerEarlyBail"
+            ];
+            NSMutableArray<NSString *> *hwFlagRes = [NSMutableArray array];
+            if (dstBlit) {
+                for (NSString *fn in hwFlagNames) {
+                    NSString *fk = extraKeyMap[fn];
+                    if (!fk) continue;
+                    @try {
+                        NSDictionary *fOpts = @{ fk: @1 };
+                        kern_return_t fkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)fOpts, NULL, NULL, NULL);
+                        [hwFlagRes addObject:[NSString stringWithFormat:@"%@=0x%x", fn, (unsigned)fkr]];
+                    } @catch (NSException *ex) {
+                        [hwFlagRes addObject:[NSString stringWithFormat:@"%@=EX(%@)", fn, ex.name]];
+                    }
                 }
             }
 
-            // Histogram bin count boundary (27.3b1 diff target: bounded safe sweep 0,2,4,8,16)
+            // Histogram bin count boundary (supply valid NSArray for HistogramPixelBins so CFArrayGetCount never receives NULL)
             [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 bins start"];
             NSMutableArray<NSString *> *binRes = [NSMutableArray array];
             if (dstBlit && isaKeyMap[@"HistogramBinMode"]) {
-                NSArray<NSNumber *> *binModes = @[@0, @2, @4, @8, @16];
-                for (NSNumber *bm in binModes) {
-                    @try {
-                        NSMutableDictionary *bmOpts = [histOpts mutableCopy];
-                        bmOpts[isaKeyMap[@"HistogramBinMode"]] = bm;
-                        if (extraKeyMap[@"HistogramMaxPixelValue"]) bmOpts[extraKeyMap[@"HistogramMaxPixelValue"]] = @255;
-                        kern_return_t bkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)bmOpts, NULL, NULL, NULL);
-                        [binRes addObject:[NSString stringWithFormat:@"%d=0x%x", bm.intValue, (unsigned)bkr]];
-                    } @catch (NSException *ex) {
-                        [binRes addObject:[NSString stringWithFormat:@"%d=EX(%@)", bm.intValue, ex.name]];
+                NSArray<NSNumber *> *defaultBins = @[@0, @64, @128, @192, @255];
+                if (extraKeyMap[@"HistogramPixelBins"]) {
+                    NSArray<NSNumber *> *binModes = @[@1, @2, @4, @8];
+                    for (NSNumber *bm in binModes) {
+                        [KPLog.shared appendFormat:@"[iokit.selectors] IOSA 27.3 bins mode=%d", bm.intValue];
+                        @try {
+                            NSMutableArray<NSNumber *> *pxBins = [NSMutableArray arrayWithCapacity:(NSUInteger)bm.intValue];
+                            for (int bi = 0; bi < bm.intValue; bi++) {
+                                [pxBins addObject:@((bi * 255) / bm.intValue)];
+                            }
+                            NSMutableDictionary *bmOpts = [histOpts mutableCopy];
+                            bmOpts[isaKeyMap[@"HistogramBinMode"]] = bm;
+                            bmOpts[extraKeyMap[@"HistogramPixelBins"]] = pxBins;
+                            kern_return_t bkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)bmOpts, NULL, NULL, NULL);
+                            [binRes addObject:[NSString stringWithFormat:@"%d=0x%x", bm.intValue, (unsigned)bkr]];
+                        } @catch (NSException *ex) {
+                            [binRes addObject:[NSString stringWithFormat:@"%d=EX(%@)", bm.intValue, ex.name]];
+                        }
                     }
+                    if (extraKeyMap[@"HistogramMaxPixelValue"]) {
+                        [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 bins 1+max+px"];
+                        @try {
+                            NSMutableDictionary *maxOpts = [histOpts mutableCopy];
+                            maxOpts[isaKeyMap[@"HistogramBinMode"]] = @1;
+                            maxOpts[extraKeyMap[@"HistogramPixelBins"]] = defaultBins;
+                            maxOpts[extraKeyMap[@"HistogramMaxPixelValue"]] = @255;
+                            kern_return_t mkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)maxOpts, NULL, NULL, NULL);
+                            [binRes addObject:[NSString stringWithFormat:@"1+max=0x%x", (unsigned)mkr]];
+                        } @catch (NSException *ex) {
+                            [binRes addObject:[NSString stringWithFormat:@"1+max=EX(%@)", ex.name]];
+                        }
+                    }
+                } else {
+                    [binRes addObject:@"pixelBinsKey=MISSING"];
                 }
             }
             if (dstBlit) CFRelease(dstBlit);
@@ -2117,6 +2141,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     m2SetConnKr = io->setCFProperties ? io->setCFProperties(m2C3, (__bridge CFDictionaryRef)m2PropTest) : (kern_return_t)0xe00002c7;
                     uint8_t m2Cfg[664] = {0}; size_t m2CfgSz = sizeof(m2Cfg);
                     if (io->callMethod(m2C3, 11, NULL, 0, NULL, 0, NULL, NULL, m2Cfg, &m2CfgSz) == KERN_SUCCESS) {
+                        [KPLog.shared append:@"[iokit.selectors] M2Scaler 664B sel7/sel9 start"];
                         m2s7_664 = io->callMethod(m2C3, 7, NULL, 0, m2Cfg, m2CfgSz, NULL, NULL, NULL, NULL);
                         m2s9_664 = io->callMethod(m2C3, 9, NULL, 0, m2Cfg, m2CfgSz, NULL, NULL, NULL, NULL);
                     }
@@ -2125,9 +2150,9 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 io->objectRelease(m2S3);
             }
 
-            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=%@ bins=[%@] nv12Off=0x%x | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x\n",
+            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=[%@] bins=[%@] nv12Off=0x%x | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x\n",
              (unsigned long)extraKeyMap.count, [commRes componentsJoinedByString:@","],
-             hwFlagsEx ? [NSString stringWithFormat:@"EX(%@)", hwFlagsEx] : [NSString stringWithFormat:@"0x%x", (unsigned)hwFlagsKr],
+             [hwFlagRes componentsJoinedByString:@","],
              [binRes componentsJoinedByString:@","], (unsigned)nv12OffKr,
              (unsigned)m2GetPropsKr, (unsigned long)m2PropsCnt, (unsigned)m2SetConnKr, (unsigned)m2SetSvcKr,
              (unsigned)m2s7_664, (unsigned)m2s9_664];
@@ -2210,6 +2235,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
     if (jpgSvc) io->objectRelease(jpgSvc);
 
     // 4B) Bidirectional IOConnectAddClient matrix across open UserClients <-> IOSurfaceRoot
+    [KPLog.shared append:@"[iokit.selectors] IOConnectAddClient matrix start"];
     if (io->addClient) {
         const char *clientPairs[] = { "AppleM2ScalerCSCDriver", "IOMobileFramebuffer", "AppleJPEGDriver" };
         CFMutableDictionaryRef srM3 = io->matching("IOSurfaceRoot");
