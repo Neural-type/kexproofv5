@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <mach/mach.h>
+#import <unistd.h>
 
 @interface KPIOSurfaceIOFBProbeModule ()
 @property (nonatomic, copy) NSString *identifier;
@@ -148,8 +149,15 @@
         void *emptyBase = aliasEmpty ? IOSurfaceGetBaseAddress(aliasEmpty) : NULL;
         if (lkEmpty == KERN_SUCCESS && aliasEmpty) IOSurfaceUnlock(aliasEmpty, kIOSurfaceLockReadOnly, &emptySeed);
         if (aliasEmpty) CFRelease(aliasEmpty);
-        [report appendFormat:@"  purgeEmpty(old=%u): kr=0x%x aliasLock=0x%x base=%p\n",
-         emptyOld, pEmpty, lkEmpty, emptyBase];
+        uint32_t restoreOld = 0;
+        kern_return_t pRestore = IOSurfaceSetPurgeable(surface, kIOSurfacePurgeableNonVolatile, &restoreOld);
+        IOSurfaceSetValue(surface, CFSTR("kp_probe_key"), CFSTR("kp_val"));
+        CFTypeRef gotVal = IOSurfaceCopyValue(surface, CFSTR("kp_probe_key"));
+        BOOL propMatch = (gotVal && CFEqual(gotVal, CFSTR("kp_val")));
+        if (gotVal) CFRelease(gotVal);
+        IOSurfaceRemoveValue(surface, CFSTR("kp_probe_key"));
+        [report appendFormat:@"  purgeEmpty(old=%u): kr=0x%x aliasLock=0x%x base=%p restore=0x%x(old=%u) propRT=%@\n",
+         emptyOld, pEmpty, lkEmpty, emptyBase, pRestore, restoreOld, propMatch ? @"YES" : @"NO"];
 
         CFRelease(surface);
     } else {
@@ -173,9 +181,42 @@
             kern_return_t k3 = io->callMethod(srConn, 32, NULL, 0, NULL, 0, &vAfter, &cnt, NULL, NULL);
             [report appendFormat:@"  IOSurfaceRoot sel[32]: pre=0x%llx(0x%x) withSurf=0x%llx(0x%x) post=0x%llx(0x%x)\n",
              vBefore, k1, vDuring, k2, vAfter, k3];
+            if (k1 == KERN_SUCCESS && vBefore != 0) {
+                vm_address_t qAddr = (vm_address_t)vBefore;
+                vm_size_t qSz = 0;
+                vm_region_extended_info_data_t qInfo = {0};
+                mach_msg_type_number_t qCnt = VM_REGION_EXTENDED_INFO_COUNT;
+                mach_port_t qObj = MACH_PORT_NULL;
+                kern_return_t qkr = vm_region_64(mach_task_self(), &qAddr, &qSz, VM_REGION_EXTENDED_INFO,
+                                                 (vm_region_info_t)&qInfo, &qCnt, &qObj);
+                if (qObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qObj);
+                uint64_t words[2] = {0, 0};
+                vm_size_t readOut = 0;
+                kern_return_t rkr = vm_read_overwrite(mach_task_self(), (vm_address_t)vBefore, sizeof(words),
+                                                      (vm_address_t)words, &readOut);
+                [report appendFormat:@"  sel[32] vm_region: kr=0x%x base=0x%lx sz=0x%lx prot=0x%x/%u sm=%u | read=0x%x [0x%llx,0x%llx]\n",
+                 qkr, (unsigned long)qAddr, (unsigned long)qSz, (unsigned)qInfo.protection,
+                 (unsigned)qInfo.external_pager, (unsigned)qInfo.share_mode, rkr, words[0], words[1]];
+            }
             io->serviceClose(srConn);
         }
         if (srSvc) io->objectRelease(srSvc);
+
+        CFMutableDictionaryRef fbMatch = io->matching("IOMobileFramebuffer");
+        kp_io_service_t fbSvc = fbMatch ? io->getMatchingService(0, fbMatch) : 0;
+        kp_io_connect_t fbConn = 0;
+        if (fbSvc && io->serviceOpen(fbSvc, mach_task_self(), 0, &fbConn) == KERN_SUCCESS && fbConn) {
+            uint64_t fb77a = 0, fb77b = 0;
+            uint32_t fCnt = 1;
+            kern_return_t fk1 = io->callMethod(fbConn, 77, NULL, 0, NULL, 0, &fb77a, &fCnt, NULL, NULL);
+            usleep(10000);
+            fCnt = 1;
+            kern_return_t fk2 = io->callMethod(fbConn, 77, NULL, 0, NULL, 0, &fb77b, &fCnt, NULL, NULL);
+            [report appendFormat:@"  IOFB t=0 sel[77] delta10ms: a=0x%llx(0x%x) b=0x%llx(0x%x) diff=%lld\n",
+             fb77a, fk1, fb77b, fk2, (long long)(fb77b - fb77a)];
+            io->serviceClose(fbConn);
+        }
+        if (fbSvc) io->objectRelease(fbSvc);
     }
 
     [report appendString:@"\n--- Phase 2: Open IOKit Drivers ucType Sweep (0..8) & Classes ---\n"];

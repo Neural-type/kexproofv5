@@ -159,6 +159,36 @@
         }
     }
 
+    NSMutableArray<NSString *> *mapHits = [NSMutableArray array];
+    if (io->mapMemory && ucType <= 2) {
+        for (uint32_t mtype = 0; mtype <= 4; mtype++) {
+            mach_vm_address_t maddr = 0;
+            mach_vm_size_t msize = 0;
+            kern_return_t mkr = io->mapMemory(conn, mtype, mach_task_self(), &maddr, &msize, 1 /* kIOMapAnywhere */);
+            if (mkr == KERN_SUCCESS && maddr != 0) {
+                [mapHits addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mtype, (unsigned long long)maddr, (unsigned long long)msize]];
+                if (io->unmapMemory) {
+                    io->unmapMemory(conn, mtype, mach_task_self(), maddr);
+                }
+            } else if (mkr != (kern_return_t)0xe00002c7 && mkr != (kern_return_t)0xe00002c2) {
+                [mapHits addObject:[NSString stringWithFormat:@"t%u=err(0x%x)", mtype, mkr]];
+            }
+        }
+    }
+
+    NSMutableArray<NSString *> *hiProbe = [NSMutableArray array];
+    if (maxSel >= 255) {
+        uint32_t hiSels[] = { 256, 512, 1024, 4096 };
+        for (size_t hi = 0; hi < sizeof(hiSels) / sizeof(hiSels[0]); hi++) {
+            uint64_t hsOut[15] = {0};
+            uint32_t hsCnt = 15;
+            size_t hstCnt = sizeof(outStructBuf);
+            kern_return_t hkr = io->callMethod(conn, hiSels[hi], NULL, 0, NULL, 0,
+                                               hsOut, &hsCnt, outStructBuf, &hstCnt);
+            [hiProbe addObject:[NSString stringWithFormat:@"%u=0x%x", hiSels[hi], hkr]];
+        }
+    }
+
     io->serviceClose(conn);
     io->objectRelease(svc);
 
@@ -168,6 +198,12 @@
     [line appendFormat:@"    probe(0..%u): unsupported(0x2c7)=%u", maxSel, unsupportedCount];
     if (shapeHits.count > 0) {
         [line appendFormat:@" getter_0x0=[%@]", [shapeHits componentsJoinedByString:@","]];
+    }
+    if (mapHits.count > 0) {
+        [line appendFormat:@" mapMem=[%@]", [mapHits componentsJoinedByString:@","]];
+    }
+    if (hiProbe.count > 0) {
+        [line appendFormat:@" hiSel=[%@]", [hiProbe componentsJoinedByString:@","]];
     }
     if (getterSamples.count > 0) {
         [line appendFormat:@"\n    getter_vals: %@", [getterSamples componentsJoinedByString:@" "]];
@@ -234,21 +270,29 @@
     }
 
     struct { const char *svc; uint32_t ucType; uint32_t maxSel; BOOL getters; } targets[] = {
-        { "IOGPU", 1, 63, NO },
-        { "AGXAccelerator", 1, 63, NO },
+        { "IOGPU", 1, 63, YES },
+        { "AGXAccelerator", 1, 63, YES },
         { "AppleM2ScalerCSCDriver", 0, 31, YES },
         { "AppleM2ScalerCSCDriver", 1, 31, YES },
         { "AppleM2ScalerCSCDriver", 2, 31, YES },
+        { "AppleM2ScalerCSCDriver", 3, 31, YES },
+        { "AppleM2ScalerCSCDriver", 4, 31, YES },
         { "IOSurfaceRoot", 0, 255, YES },
         { "AppleJPEGDriver", 0, 255, YES },
         { "AppleJPEGDriver", 1, 63, YES },
         { "AppleJPEGDriver", 2, 63, YES },
+        { "AppleJPEGDriver", 3, 63, YES },
+        { "AppleJPEGDriver", 4, 63, YES },
         { "IOHIDEventService", 2, 255, YES },
         { "IOMobileFramebuffer", 0, 255, YES },
         { "IOMobileFramebuffer", 1, 63, YES },
         { "IOMobileFramebuffer", 2, 63, YES },
         { "IOMobileFramebuffer", 3, 63, YES },
-        { "IOMobileFramebuffer", 4, 63, YES }
+        { "IOMobileFramebuffer", 4, 63, YES },
+        { "IOMobileFramebuffer", 5, 63, YES },
+        { "IOMobileFramebuffer", 6, 63, YES },
+        { "IOMobileFramebuffer", 7, 63, YES },
+        { "IOMobileFramebuffer", 8, 63, YES }
     };
 
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {

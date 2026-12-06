@@ -19,6 +19,8 @@ typedef CFStringRef _Nullable (*KPIOObjectCopyClassFn)(kp_io_object_t object);
 typedef CFTypeRef (*KPIORegistryEntryCreateCFPropertyFn)(kp_io_object_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
 typedef kern_return_t (*KPIORegistryEntryCreateCFPropertiesFn)(kp_io_object_t entry, CFMutableDictionaryRef _Nullable * _Nonnull properties, CFAllocatorRef allocator, uint32_t options);
 typedef kern_return_t (*KPIOConnectCallMethodFn)(kp_io_connect_t connection, uint32_t selector, const uint64_t *input, uint32_t inputCnt, const void *inputStruct, size_t inputStructCnt, uint64_t *output, uint32_t *outputCnt, void *outputStruct, size_t *outputStructCnt);
+typedef kern_return_t (*KPIOConnectMapMemoryFn)(kp_io_connect_t connect, uint32_t memoryType, task_port_t intoTask, mach_vm_address_t *atAddress, mach_vm_size_t *ofSize, uint32_t options);
+typedef kern_return_t (*KPIOConnectUnmapMemoryFn)(kp_io_connect_t connect, uint32_t memoryType, task_port_t fromTask, mach_vm_address_t atAddress);
 
 typedef struct {
     BOOL ready;
@@ -31,6 +33,8 @@ typedef struct {
     KPIORegistryEntryCreateCFPropertyFn createCFProperty;
     KPIORegistryEntryCreateCFPropertiesFn createCFProperties;
     KPIOConnectCallMethodFn callMethod;
+    KPIOConnectMapMemoryFn mapMemory;
+    KPIOConnectUnmapMemoryFn unmapMemory;
 } KPIOKitAPI;
 
 static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
@@ -48,6 +52,10 @@ static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
         api.createCFProperty = (KPIORegistryEntryCreateCFPropertyFn)dlsym(h, "IORegistryEntryCreateCFProperty");
         api.createCFProperties = (KPIORegistryEntryCreateCFPropertiesFn)dlsym(h, "IORegistryEntryCreateCFProperties");
         api.callMethod = (KPIOConnectCallMethodFn)dlsym(h, "IOConnectCallMethod");
+        api.mapMemory = (KPIOConnectMapMemoryFn)dlsym(h, "IOConnectMapMemory64");
+        if (!api.mapMemory) api.mapMemory = (KPIOConnectMapMemoryFn)dlsym(h, "IOConnectMapMemory");
+        api.unmapMemory = (KPIOConnectUnmapMemoryFn)dlsym(h, "IOConnectUnmapMemory64");
+        if (!api.unmapMemory) api.unmapMemory = (KPIOConnectUnmapMemoryFn)dlsym(h, "IOConnectUnmapMemory");
         api.ready = (api.matching && api.getMatchingService && api.serviceOpen && api.serviceClose && api.objectRelease);
     });
     return &api;
