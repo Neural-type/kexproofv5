@@ -21,6 +21,9 @@ typedef kern_return_t (*KPIORegistryEntryCreateCFPropertiesFn)(kp_io_object_t en
 typedef kern_return_t (*KPIOConnectCallMethodFn)(kp_io_connect_t connection, uint32_t selector, const uint64_t *input, uint32_t inputCnt, const void *inputStruct, size_t inputStructCnt, uint64_t *output, uint32_t *outputCnt, void *outputStruct, size_t *outputStructCnt);
 typedef kern_return_t (*KPIOConnectMapMemoryFn)(kp_io_connect_t connect, uint32_t memoryType, task_port_t intoTask, mach_vm_address_t *atAddress, mach_vm_size_t *ofSize, uint32_t options);
 typedef kern_return_t (*KPIOConnectUnmapMemoryFn)(kp_io_connect_t connect, uint32_t memoryType, task_port_t fromTask, mach_vm_address_t atAddress);
+typedef kern_return_t (*KPIOConnectAddClientFn)(kp_io_connect_t connect, kp_io_connect_t client);
+typedef kern_return_t (*KPIORegistryEntryGetChildIteratorFn)(kp_io_object_t entry, const char *plane, kp_io_object_t *iterator);
+typedef kp_io_object_t (*KPIOIteratorNextFn)(kp_io_object_t iterator);
 
 typedef struct {
     BOOL ready;
@@ -35,6 +38,9 @@ typedef struct {
     KPIOConnectCallMethodFn callMethod;
     KPIOConnectMapMemoryFn mapMemory;
     KPIOConnectUnmapMemoryFn unmapMemory;
+    KPIOConnectAddClientFn addClient;
+    KPIORegistryEntryGetChildIteratorFn getChildIterator;
+    KPIOIteratorNextFn iteratorNext;
 } KPIOKitAPI;
 
 static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
@@ -56,6 +62,9 @@ static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
         if (!api.mapMemory) api.mapMemory = (KPIOConnectMapMemoryFn)dlsym(h, "IOConnectMapMemory");
         api.unmapMemory = (KPIOConnectUnmapMemoryFn)dlsym(h, "IOConnectUnmapMemory64");
         if (!api.unmapMemory) api.unmapMemory = (KPIOConnectUnmapMemoryFn)dlsym(h, "IOConnectUnmapMemory");
+        api.addClient = (KPIOConnectAddClientFn)dlsym(h, "IOConnectAddClient");
+        api.getChildIterator = (KPIORegistryEntryGetChildIteratorFn)dlsym(h, "IORegistryEntryGetChildIterator");
+        api.iteratorNext = (KPIOIteratorNextFn)dlsym(h, "IOIteratorNext");
         api.ready = (api.matching && api.getMatchingService && api.serviceOpen && api.serviceClose && api.objectRelease);
     });
     return &api;
