@@ -900,7 +900,9 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             kern_return_t mpCan = (mpMap == KERN_SUCCESS && mpShAddr) ?
                 vm_behavior_set(mach_task_self(), mpShAddr + 32768, 16384, VM_BEHAVIOR_CAN_REUSE) : KERN_INVALID_ARGUMENT;
             uint8_t mcVec[4] = {0xff, 0xff, 0xff, 0xff};
-            if (mcFn && mpMap == KERN_SUCCESS && mpShAddr) mcFn((const void *)mpShAddr, 65536, (char *)mcVec);
+            typedef int (*KPMincoreFn2)(const void *, size_t, char *);
+            KPMincoreFn2 mcFn2 = (KPMincoreFn2)dlsym(RTLD_DEFAULT, "mincore");
+            if (mcFn2 && mpMap == KERN_SUCCESS && mpShAddr) mcFn2((const void *)mpShAddr, 65536, (char *)mcVec);
             uint8_t p0 = (mpMap == KERN_SUCCESS && mpShAddr) ? ((volatile uint8_t *)mpShAddr)[0] : 0;
             uint8_t p1 = (mpMap == KERN_SUCCESS && mpShAddr) ? ((volatile uint8_t *)mpShAddr)[16384] : 0;
             uint8_t p2 = (mpMap == KERN_SUCCESS && mpShAddr) ? ((volatile uint8_t *)mpShAddr)[32768] : 0;
