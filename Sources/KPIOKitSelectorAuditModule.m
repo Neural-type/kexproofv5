@@ -89,6 +89,7 @@
 
     NSMutableDictionary<NSNumber *, NSMutableArray<NSString *> *> *byRet = [NSMutableDictionary dictionary];
     NSMutableArray<NSString *> *shapeHits = [NSMutableArray array];
+    NSMutableArray<NSString *> *getterSamples = [NSMutableArray array];
     uint32_t unsupportedCount = 0;
     uint8_t outStructBuf[4095];
 
@@ -108,6 +109,14 @@
             unsupportedCount++;
             continue;
         }
+        if (kr == KERN_SUCCESS) {
+            NSMutableArray<NSString *> *vals = [NSMutableArray array];
+            for (uint32_t vi = 0; vi < outScalarCnt && vi < 4; vi++) {
+                [vals addObject:[NSString stringWithFormat:@"0x%llx", outScalars[vi]]];
+            }
+            [getterSamples addObject:[NSString stringWithFormat:@"%u=[%@](st=%zu)",
+                                      sel, [vals componentsJoinedByString:@","], outStructCnt]];
+        }
         if (probeGetters && kr == (kern_return_t)0xe00002c2) {
             // Exclude {0, 0} to avoid entering 0-in/0-out blocking wait/sync selectors.
             struct { uint32_t sc; size_t st; } shapes[] = {
@@ -124,6 +133,15 @@
                                                    stCnt ? smallStruct : NULL, stCnt ? &stCnt : NULL);
                 if (gkr == KERN_SUCCESS) {
                     [shapeHits addObject:[NSString stringWithFormat:@"%u(sc=%u,st=%zu)", sel, sCnt, stCnt]];
+                    if (sCnt > 0) {
+                        NSMutableArray<NSString *> *sv = [NSMutableArray array];
+                        for (uint32_t vi = 0; vi < sCnt && vi < 4; vi++) {
+                            [sv addObject:[NSString stringWithFormat:@"0x%llx", sOut[vi]]];
+                        }
+                        [getterSamples addObject:[NSString stringWithFormat:@"%u=[%@]", sel, [sv componentsJoinedByString:@","]]];
+                    } else if (stCnt > 0) {
+                        [getterSamples addObject:[NSString stringWithFormat:@"%u=[st:%zuB]", sel, stCnt]];
+                    }
                     break;
                 }
             }
@@ -150,6 +168,9 @@
     [line appendFormat:@"    probe(0..%u): unsupported(0x2c7)=%u", maxSel, unsupportedCount];
     if (shapeHits.count > 0) {
         [line appendFormat:@" getter_0x0=[%@]", [shapeHits componentsJoinedByString:@","]];
+    }
+    if (getterSamples.count > 0) {
+        [line appendFormat:@"\n    getter_vals: %@", [getterSamples componentsJoinedByString:@" "]];
     }
     NSArray<NSNumber *> *retKeys = [[byRet allKeys] sortedArrayUsingSelector:@selector(compare:)];
     if (retKeys.count == 0) {
@@ -216,12 +237,18 @@
         { "IOGPU", 1, 63, NO },
         { "AGXAccelerator", 1, 63, NO },
         { "AppleM2ScalerCSCDriver", 0, 31, YES },
-        { "IOSurfaceRoot", 0, 127, YES },
-        { "AppleJPEGDriver", 0, 127, YES },
-        { "IOHIDEventService", 2, 127, YES },
-        { "IOMobileFramebuffer", 0, 127, YES },
+        { "AppleM2ScalerCSCDriver", 1, 31, YES },
+        { "AppleM2ScalerCSCDriver", 2, 31, YES },
+        { "IOSurfaceRoot", 0, 255, YES },
+        { "AppleJPEGDriver", 0, 255, YES },
+        { "AppleJPEGDriver", 1, 63, YES },
+        { "AppleJPEGDriver", 2, 63, YES },
+        { "IOHIDEventService", 2, 255, YES },
+        { "IOMobileFramebuffer", 0, 255, YES },
         { "IOMobileFramebuffer", 1, 63, YES },
-        { "IOMobileFramebuffer", 2, 63, YES }
+        { "IOMobileFramebuffer", 2, 63, YES },
+        { "IOMobileFramebuffer", 3, 63, YES },
+        { "IOMobileFramebuffer", 4, 63, YES }
     };
 
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
@@ -229,7 +256,7 @@
                                                         ucType:targets[i].ucType
                                                         maxSel:targets[i].maxSel
                                                   probeGetters:targets[i].getters
-                                                     timeoutMs:1800
+                                                     timeoutMs:2600
                                                            api:io]];
     }
 

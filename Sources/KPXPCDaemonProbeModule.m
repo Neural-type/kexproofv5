@@ -186,7 +186,14 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         { "com.apple.fileproviderd", "FileProvider CVE-2026-113896" },
         { "com.apple.mediaanalysisd", "MediaAnalysis CVE-2026-113915" },
         { "com.apple.lsd.mapdb", "LaunchServices mapdb" },
-        { "com.apple.securityd", "Security daemon" }
+        { "com.apple.securityd", "Security daemon" },
+        { "com.apple.lsd.modifydb", "LaunchServices modifydb" },
+        { "com.apple.CoreAuthentication.daemon", "LocalAuthentication daemon" },
+        { "com.apple.tccd", "TCC daemon" },
+        { "com.apple.nesessionmanager", "NetworkExtension session mgr" },
+        { "com.apple.symptomsd", "Symptom diagnostics" },
+        { "com.apple.analyticsd", "CoreAnalytics daemon" },
+        { "com.apple.pasteboard.pasted", "Pasteboard daemon" }
     };
     size_t count = sizeof(services) / sizeof(services[0]);
     for (size_t i = 0; i < count; i++) {
@@ -348,13 +355,34 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                 id allocStore = pfn(mgr, permSel, probeFile, YES, &allocErr);
                 [report appendFormat:@"  GS permanentStorage(alloc=YES)=%@ err=%@\n",
                  allocStore ? [allocStore description] : @"nil", allocErr ? allocErr.localizedDescription : @"none"];
+                if (allocStore) {
+                    SEL stageSel = NSSelectorFromString(@"stagingURLforCreatingAdditionWithError:");
+                    if ([allocStore respondsToSelector:stageSel]) {
+                        NSError *stErr = nil;
+                        NSURL *(*stFn)(id, SEL, NSError **) = (NSURL *(*)(id, SEL, NSError **))[allocStore methodForSelector:stageSel];
+                        NSURL *stURL = stFn(allocStore, stageSel, &stErr);
+                        [report appendFormat:@"  GS stagingURL=%@ err=%@\n",
+                         stURL ? stURL.path : @"nil", stErr ? stErr.localizedDescription : @"none"];
+                        if (stURL) [[NSFileManager defaultManager] removeItemAtURL:stURL error:nil];
+                    }
+                    SEL addsSel = NSSelectorFromString(@"additionsWithNames:inNameSpace:error:");
+                    if ([allocStore respondsToSelector:addsSel]) {
+                        NSError *adErr = nil;
+                        NSArray *(*adFn)(id, SEL, NSArray *, NSString *, NSError **) =
+                            (NSArray *(*)(id, SEL, NSArray *, NSString *, NSError **))[allocStore methodForSelector:addsSel];
+                        NSArray *adds = adFn(allocStore, addsSel, @[@"kp_test"], @"com.apple.documentversions", &adErr);
+                        [report appendFormat:@"  GS additionsWithNames=%lu err=%@\n",
+                         (unsigned long)adds.count, adErr ? adErr.localizedDescription : @"none"];
+                    }
+                }
             }
             SEL tmpSel = NSSelectorFromString(@"temporaryStorageForItemAtURL:locatedAtURL:error:");
             if (mgr && [mgr respondsToSelector:tmpSel]) {
                 NSError *tmpErr = nil;
+                NSURL *tmpDirURL = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
                 id (*tfn)(id, SEL, NSURL *, NSURL *, NSError **) = (id (*)(id, SEL, NSURL *, NSURL *, NSError **))[mgr methodForSelector:tmpSel];
-                id tStore = tfn(mgr, tmpSel, probeFile, probeFile, &tmpErr);
-                [report appendFormat:@"  GS temporaryStorage=%@ err=%@\n",
+                id tStore = tfn(mgr, tmpSel, probeFile, tmpDirURL, &tmpErr);
+                [report appendFormat:@"  GS temporaryStorage(dir)=%@ err=%@\n",
                  tStore ? [tStore description] : @"nil", tmpErr ? tmpErr.localizedDescription : @"none"];
                 if (tStore) {
                     SEL rmSel = NSSelectorFromString(@"removeTemporaryStorage:error:");
@@ -364,32 +392,72 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                     }
                 }
             }
+            SEL deallocSel = NSSelectorFromString(@"deallocateDocumentIDOfItemAtURL:error:");
+            if (mgr && [mgr respondsToSelector:deallocSel]) {
+                NSError *dErr = nil;
+                BOOL (*dfn)(id, SEL, NSURL *, NSError **) = (BOOL (*)(id, SEL, NSURL *, NSError **))[mgr methodForSelector:deallocSel];
+                BOOL dOk = dfn(mgr, deallocSel, probeFile, &dErr);
+                [report appendFormat:@"  GS deallocateDocID=%@ err=%@\n",
+                 dOk ? @"YES" : @"NO", dErr ? dErr.localizedDescription : @"none"];
+            }
             [[NSFileManager defaultManager] removeItemAtURL:probeFile error:nil];
         }
     }
 
     void *cmCreate = dlsym(RTLD_DEFAULT, "container_query_create");
     void *cmSetCls = dlsym(RTLD_DEFAULT, "container_query_set_class");
+    void *cmSetIds = dlsym(RTLD_DEFAULT, "container_query_set_identifiers");
+    void *cmSetFlags = dlsym(RTLD_DEFAULT, "container_query_operation_set_flags");
     void *cmGetSingle = dlsym(RTLD_DEFAULT, "container_query_get_single_result");
+    void *cmGetLastErr = dlsym(RTLD_DEFAULT, "container_query_get_last_error");
+    void *cmErrDesc = dlsym(RTLD_DEFAULT, "container_error_copy_unlocalized_description");
     void *cmFree = dlsym(RTLD_DEFAULT, "container_query_free");
     void *cmGetPath = dlsym(RTLD_DEFAULT, "container_get_path");
-    [report appendFormat:@"  libsystem_containermanager: create=%p setCls=%p getSingle=%p getPath=%p\n",
-     cmCreate, cmSetCls, cmGetSingle, cmGetPath];
+    void *cmGetIdent = dlsym(RTLD_DEFAULT, "container_get_identifier");
+    [report appendFormat:@"  libsystem_containermanager: create=%p setIds=%p flags=%p lastErr=%p getPath=%p\n",
+     cmCreate, cmSetIds, cmSetFlags, cmGetLastErr, cmGetPath];
     if (cmCreate && cmGetSingle && cmFree) {
         typedef void *(*KPCMCreateFn)(uint64_t classId, uint64_t flags, void *persona);
         typedef void (*KPCMSetClassFn)(void *q, uint64_t classId);
+        typedef void (*KPCMSetIdsFn)(void *q, xpc_object_t ids);
         typedef void *(*KPCMGetSingleFn)(void *q);
+        typedef void *(*KPCMGetLastErrFn)(void *q);
+        typedef char *(*KPCMErrDescFn)(void *err);
         typedef void (*KPCMFreeFn)(void *q);
-        typedef const char *(*KPCMGetPathFn)(void *c);
-        void *qObj = ((KPCMCreateFn)cmCreate)(2 /* CONTAINER_CLASS_APPLICATION */, 0, NULL);
-        if (qObj) {
-            if (cmSetCls) ((KPCMSetClassFn)cmSetCls)(qObj, 2);
+        typedef const char *(*KPCMGetStrFn)(void *c);
+        typedef xpc_object_t (*KPXPCArrayCreateFn)(const void *objects, size_t count);
+        typedef void (*KPXPCArrayAppendFn)(xpc_object_t xarray, xpc_object_t value);
+        typedef xpc_object_t (*KPXPCStringCreateFn)(const char *string);
+
+        for (uint64_t clsId = 2; clsId <= 4; clsId += 2) {
+            void *qObj = ((KPCMCreateFn)cmCreate)(clsId, 0, NULL);
+            if (!qObj) {
+                [report appendFormat:@"  container_query(class=%llu) create=NULL\n", clsId];
+                continue;
+            }
+            if (cmSetCls) ((KPCMSetClassFn)cmSetCls)(qObj, clsId);
+            if (clsId == 2 && cmSetIds) {
+                KPXPCArrayCreateFn xArrCreate = (KPXPCArrayCreateFn)dlsym(RTLD_DEFAULT, "xpc_array_create");
+                KPXPCArrayAppendFn xArrAppend = (KPXPCArrayAppendFn)dlsym(RTLD_DEFAULT, "xpc_array_append_value");
+                KPXPCStringCreateFn xStrCreate = (KPXPCStringCreateFn)dlsym(RTLD_DEFAULT, "xpc_string_create");
+                if (xArrCreate && xArrAppend && xStrCreate) {
+                    xpc_object_t sObj = xStrCreate("com.stealth.kexproofv5.ZK3K3TZ6JR");
+                    xpc_object_t arr = xArrCreate(NULL, 0);
+                    if (arr && sObj) {
+                        xArrAppend(arr, sObj);
+                        ((KPCMSetIdsFn)cmSetIds)(qObj, arr);
+                    }
+                }
+            }
             void *res = ((KPCMGetSingleFn)cmGetSingle)(qObj);
-            const char *cpath = (res && cmGetPath) ? ((KPCMGetPathFn)cmGetPath)(res) : NULL;
-            [report appendFormat:@"  container_query(class=2) res=%p path=%s\n", res, cpath ?: "<nil>"];
+            const char *cpath = (res && cmGetPath) ? ((KPCMGetStrFn)cmGetPath)(res) : NULL;
+            const char *cident = (res && cmGetIdent) ? ((KPCMGetStrFn)cmGetIdent)(res) : NULL;
+            void *qErr = cmGetLastErr ? ((KPCMGetLastErrFn)cmGetLastErr)(qObj) : NULL;
+            char *errStr = (qErr && cmErrDesc) ? ((KPCMErrDescFn)cmErrDesc)(qErr) : NULL;
+            [report appendFormat:@"  container_query(class=%llu) res=%p id=%s path=%s err=%s\n",
+             clsId, res, cident ?: "<nil>", cpath ?: "<nil>", errStr ?: "<none>"];
+            if (errStr) free(errStr);
             ((KPCMFreeFn)cmFree)(qObj);
-        } else {
-            [report appendString:@"  container_query_create(2) returned NULL\n"];
         }
     }
 

@@ -205,13 +205,48 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
         }
 
+        // Additional MAP_MEM_VM_COPY (RO copy=0, RW copy=1), MAP_MEM_VM_SHARE (0x400000), and vm_remap(copy=0)
+        vm_address_t cpRoAddr = 0, cpCowAddr = 0, shAddr = 0, srRemap = 0;
+        kern_return_t cpRoKr = KERN_FAILURE, cpCowKr = KERN_FAILURE, shMekr = KERN_FAILURE, shMapKr = KERN_FAILURE;
+        if (cpMekr == KERN_SUCCESS && cpEntry != MACH_PORT_NULL) {
+            cpRoKr = vmMapFn(mach_task_self(), &cpRoAddr, 16384, 0, VM_FLAGS_ANYWHERE,
+                             cpEntry, 0, FALSE, VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE);
+            cpCowKr = vmMapFn(mach_task_self(), &cpCowAddr, 16384, 0, VM_FLAGS_ANYWHERE,
+                              cpEntry, 0, TRUE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_COPY);
+        }
+        memory_object_size_t shSz = 16384;
+        mach_port_t shEntry = MACH_PORT_NULL;
+        shMekr = makeEntryFn(mach_task_self(), &shSz, (memory_object_offset_t)(uintptr_t)sBase,
+                             VM_PROT_READ | VM_PROT_WRITE | 0x400000 /* MAP_MEM_VM_SHARE */, &shEntry, MACH_PORT_NULL);
+        if (shMekr == KERN_SUCCESS && shEntry != MACH_PORT_NULL) {
+            shMapKr = vmMapFn(mach_task_self(), &shAddr, 16384, 0, VM_FLAGS_ANYWHERE,
+                              shEntry, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_SHARE);
+        }
+        vm_prot_t srCur = 0, srMax = 0;
+        kern_return_t srKr = vm_remap(mach_task_self(), &srRemap, 16384, 0, VM_FLAGS_ANYWHERE,
+                                      mach_task_self(), (vm_address_t)(uintptr_t)sBase, FALSE,
+                                      &srCur, &srMax, VM_INHERIT_SHARE);
+        uint8_t srPostSurf = 0;
+        if (srKr == KERN_SUCCESS && srRemap && (srCur & VM_PROT_WRITE)) {
+            ((volatile uint8_t *)srRemap)[1] = 0x55;
+            IOSurfaceLock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+            srPostSurf = ((volatile uint8_t *)sBase)[1];
+            IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
+        }
+        kern_return_t dontneedKr = (extRemap != 0) ? vm_behavior_set(mach_task_self(), extRemap, 16384, VM_BEHAVIOR_DONTNEED) : KERN_INVALID_ADDRESS;
+
         [report appendFormat:@"  surfEntry(RO): make=0x%x(sz=%llu) mapCow=0x%x\n",
          mekr, (unsigned long long)entrySz, mkr];
         [report appendFormat:@"  surfEntry(RW): make=0x%x mapCow=0x%x | make(VM_COPY)=0x%x map(copy=0)=0x%x\n",
          rwMekr, rwMkr, cpMekr, cpMapKr];
+        [report appendFormat:@"  cpEntryModes: ro(copy=0)=0x%x rw(copy=1)=0x%x | vm_share(make=0x%x,map=0x%x)\n",
+         cpRoKr, cpCowKr, shMekr, shMapKr];
         [report appendFormat:@"  extRemap(copy=1): kr=0x%x(cur=0x%x max=0x%x) regionExt=0x%x(sm=%u ref=%u res=%u prot=0x%x)\n",
          erkr, eCur, eMax, qekr, (unsigned)extInfo.share_mode, (unsigned)extInfo.ref_count,
          (unsigned)extInfo.pages_resident, (unsigned)extInfo.protection];
+        [report appendFormat:@"  extRemap(copy=0,SHARE): kr=0x%x(cur=0x%x max=0x%x) byte1_surf=0x%02x (%s) dontneed=0x%x\n",
+         srKr, srCur, srMax, srPostSurf,
+         (srPostSurf == 0x55) ? "SHARED_ALIAS" : "ISOLATED", dontneedKr];
         [report appendFormat:@"  extWriteTest: pre=0x%02x postRemap=0x%02x postSurf=0x%02x (%s) postSm=%u ref=%u\n",
          preRemapByte, postRemapByte, postSurfByte,
          (postSurfByte == 0x42) ? "COW_ISOLATED" : ((postSurfByte == 0x77) ? "SHARED_MUTATION" : "OTHER"),
@@ -224,6 +259,11 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          cpMapKr, cpPre, cpPost, cpSurfPost,
          (cpMapKr != KERN_SUCCESS) ? "NOT_MAPPED" : ((cpSurfPost == 0x42) ? "COW_ISOLATED" : "SHARED_MUTATION")];
 
+        if (srRemap) vm_deallocate(mach_task_self(), srRemap, 16384);
+        if (shAddr) vm_deallocate(mach_task_self(), shAddr, 16384);
+        if (shEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), shEntry);
+        if (cpCowAddr) vm_deallocate(mach_task_self(), cpCowAddr, 16384);
+        if (cpRoAddr) vm_deallocate(mach_task_self(), cpRoAddr, 16384);
         if (cpMappedFalse) vm_deallocate(mach_task_self(), cpMappedFalse, 16384);
 
         if (extRemap) vm_deallocate(mach_task_self(), extRemap, 16384);

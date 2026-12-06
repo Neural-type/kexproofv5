@@ -139,13 +139,46 @@
         [report appendFormat:@"  concurrent2x200: lockErr=%d unlockErr=%d seed=%u->%u useCount=%d->%d\n",
          lockErrs, unlockErrs, seedPreRace, seedPostRace, ucPreRace, ucPostRace];
 
+        // Phase 1B.2: Purgeable Empty + alias lock/base behavior
+        uint32_t emptyOld = 0;
+        kern_return_t pEmpty = IOSurfaceSetPurgeable(surface, kIOSurfacePurgeableEmpty, &emptyOld);
+        IOSurfaceRef aliasEmpty = IOSurfaceLookup(sid);
+        uint32_t emptySeed = 0;
+        kern_return_t lkEmpty = aliasEmpty ? IOSurfaceLock(aliasEmpty, kIOSurfaceLockReadOnly, &emptySeed) : KERN_INVALID_ARGUMENT;
+        void *emptyBase = aliasEmpty ? IOSurfaceGetBaseAddress(aliasEmpty) : NULL;
+        if (lkEmpty == KERN_SUCCESS && aliasEmpty) IOSurfaceUnlock(aliasEmpty, kIOSurfaceLockReadOnly, &emptySeed);
+        if (aliasEmpty) CFRelease(aliasEmpty);
+        [report appendFormat:@"  purgeEmpty(old=%u): kr=0x%x aliasLock=0x%x base=%p\n",
+         emptyOld, pEmpty, lkEmpty, emptyBase];
+
         CFRelease(surface);
     } else {
         [report appendString:@"  IOSurfaceCreate FAILED\n"];
     }
 
-    [report appendString:@"\n--- Phase 2: Open IOKit Drivers ucType Sweep (0..8) & Classes ---\n"];
     const KPIOKitAPI *io = KPGetIOKitAPI();
+    if (io->ready && io->callMethod) {
+        CFMutableDictionaryRef srMatch = io->matching("IOSurfaceRoot");
+        kp_io_service_t srSvc = srMatch ? io->getMatchingService(0, srMatch) : 0;
+        kp_io_connect_t srConn = 0;
+        if (srSvc && io->serviceOpen(srSvc, mach_task_self(), 0, &srConn) == KERN_SUCCESS && srConn) {
+            uint64_t vBefore = 0, vDuring = 0, vAfter = 0;
+            uint32_t cnt = 1;
+            kern_return_t k1 = io->callMethod(srConn, 32, NULL, 0, NULL, 0, &vBefore, &cnt, NULL, NULL);
+            IOSurfaceRef tmpSurf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+            cnt = 1;
+            kern_return_t k2 = io->callMethod(srConn, 32, NULL, 0, NULL, 0, &vDuring, &cnt, NULL, NULL);
+            if (tmpSurf) CFRelease(tmpSurf);
+            cnt = 1;
+            kern_return_t k3 = io->callMethod(srConn, 32, NULL, 0, NULL, 0, &vAfter, &cnt, NULL, NULL);
+            [report appendFormat:@"  IOSurfaceRoot sel[32]: pre=0x%llx(0x%x) withSurf=0x%llx(0x%x) post=0x%llx(0x%x)\n",
+             vBefore, k1, vDuring, k2, vAfter, k3];
+            io->serviceClose(srConn);
+        }
+        if (srSvc) io->objectRelease(srSvc);
+    }
+
+    [report appendString:@"\n--- Phase 2: Open IOKit Drivers ucType Sweep (0..8) & Classes ---\n"];
     if (!io->ready) {
         [report appendString:@"  IOKit unavailable\nVERDICT: IOKIT_UNAVAILABLE\n"];
         return report;
