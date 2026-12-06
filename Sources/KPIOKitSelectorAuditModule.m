@@ -2433,6 +2433,134 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
              m2BigHits.count ? [m2BigHits componentsJoinedByString:@","] : @"none",
              [commDeep componentsJoinedByString:@","], (unsigned)nvTightKr,
              [isaCStrings componentsJoinedByString:@"|"]];
+
+            // M2Scaler Direct Pointer-Trap Audit (27.0.1 vs 27.2 sel=4,7,8,9,10,11 + CommApi extra shapes)
+            [KPLog.shared append:@"[iokit.selectors] M2Scaler direct ptr-traps start"];
+            CFMutableDictionaryRef m2M5 = io->matching("AppleM2ScalerCSCDriver");
+            kp_io_service_t m2S5 = m2M5 ? io->getMatchingService(0, m2M5) : 0;
+            kp_io_connect_t m2C5 = 0;
+            if (m2S5 && io->serviceOpen(m2S5, mach_task_self(), 0, &m2C5) == KERN_SUCCESS && m2C5) {
+                uint8_t caps[664] = {0};
+                size_t capsSz = sizeof(caps);
+                kern_return_t capsKr = io->callMethod(m2C5, 11, NULL, 0, NULL, 0, NULL, NULL, caps, &capsSz);
+                NSMutableArray<NSString *> *capsNz = [NSMutableArray array];
+                if (capsKr == KERN_SUCCESS) {
+                    const uint32_t *c32 = (const uint32_t *)caps;
+                    for (size_t ci = 0; ci < capsSz / 4 && capsNz.count < 24; ci++) {
+                        if (c32[ci] != 0) {
+                            [capsNz addObject:[NSString stringWithFormat:@"@%zu=0x%x", ci * 4, c32[ci]]];
+                        }
+                    }
+                }
+
+                // sel=10 (24B): uint32 idx (<4), uint32 pad, uint64 q1, uint64 q2
+                typedef struct { uint32_t idx; uint32_t pad; uint64_t q1; uint64_t q2; } KPM2Sel10In;
+                KPM2Sel10In s10Ok = { 0, 0, 50000ULL, 500000ULL };
+                KPM2Sel10In s10Oob = { 4, 0, 50000ULL, 500000ULL };
+                kern_return_t s10Kr = io->callMethod(m2C5, 10, NULL, 0, &s10Ok, sizeof(s10Ok), NULL, NULL, NULL, NULL);
+                kern_return_t s10OobKr = io->callMethod(m2C5, 10, NULL, 0, &s10Oob, sizeof(s10Oob), NULL, NULL, NULL, NULL);
+
+                // sel=9 (16B): { uint64 ptrIn432, uint64 ptrOut24 }
+                uint8_t *in432 = (uint8_t *)calloc(1, 432);
+                uint8_t *out24 = (uint8_t *)calloc(1, 24);
+                kern_return_t s9ZeroKr = (kern_return_t)0xe00002bd;
+                kern_return_t s9GeomKr = (kern_return_t)0xe00002bd;
+                float s9F0 = 0.0f;
+                uint64_t s9Q1 = 0, s9Q2 = 0;
+                if (in432 && out24) {
+                    uint64_t p9Zero[2] = { (uint64_t)(uintptr_t)in432, (uint64_t)(uintptr_t)out24 };
+                    s9ZeroKr = io->callMethod(m2C5, 9, NULL, 0, p9Zero, sizeof(p9Zero), NULL, NULL, NULL, NULL);
+                    uint32_t *w32 = (uint32_t *)in432;
+                    w32[0x48 / 4] = 64; w32[0x4c / 4] = 64;
+                    w32[0x68 / 4] = 64; w32[0x6c / 4] = 64;
+                    w32[0x70 / 4] = 64; w32[0x74 / 4] = 64;
+                    memset(out24, 0, 24);
+                    s9GeomKr = io->callMethod(m2C5, 9, NULL, 0, p9Zero, sizeof(p9Zero), NULL, NULL, NULL, NULL);
+                    memcpy(&s9F0, out24, sizeof(float));
+                    memcpy(&s9Q1, out24 + 8, sizeof(uint64_t));
+                    memcpy(&s9Q2, out24 + 16, sizeof(uint64_t));
+                }
+                if (in432) free(in432);
+                if (out24) free(out24);
+
+                // sel=8 (8B): { uint64 ptrDiagBuf } -> GetDiag (debug-gated in 27.3)
+                uint8_t *diagBuf = (uint8_t *)calloc(1, 65536);
+                kern_return_t s8Kr = (kern_return_t)0xe00002bd;
+                NSUInteger diagNz = 0;
+                uint32_t diagW0 = 0, diagW1 = 0;
+                if (diagBuf) {
+                    uint64_t diagPtr = (uint64_t)(uintptr_t)diagBuf;
+                    s8Kr = io->callMethod(m2C5, 8, NULL, 0, &diagPtr, sizeof(diagPtr), NULL, NULL, NULL, NULL);
+                    for (size_t di = 0; di < 65536; di++) {
+                        if (diagBuf[di] != 0) diagNz++;
+                    }
+                    memcpy(&diagW0, diagBuf, 4);
+                    memcpy(&diagW1, diagBuf + 4, 4);
+                    free(diagBuf);
+                }
+
+                // sel=7 (8B): { uint64 ptrHistBuf } -> GetHistogram
+                uint8_t *histBuf = (uint8_t *)calloc(1, 16384);
+                kern_return_t s7Kr = (kern_return_t)0xe00002bd;
+                NSUInteger histNz = 0;
+                if (histBuf) {
+                    uint64_t histPtr = (uint64_t)(uintptr_t)histBuf;
+                    s7Kr = io->callMethod(m2C5, 7, NULL, 0, &histPtr, sizeof(histPtr), NULL, NULL, NULL, NULL);
+                    for (size_t hi = 0; hi < 16384; hi++) {
+                        if (histBuf[hi] != 0) histNz++;
+                    }
+                    free(histBuf);
+                }
+
+                // sel=4 (32B): SetCustomFilter { f0, hTaps, hPhases, mode, vTaps, vPhases, coeffPtr }
+                typedef struct {
+                    uint32_t f0; uint32_t hTaps; uint32_t hPhases;
+                    uint32_t mode; uint32_t vTaps; uint32_t vPhases;
+                    uint64_t coeffPtr;
+                } KPM2Filter32;
+                int16_t *coeffBuf = (int16_t *)calloc(1024, sizeof(int16_t));
+                kern_return_t s4Kr = (kern_return_t)0xe00002bd;
+                if (coeffBuf) {
+                    KPM2Filter32 f32 = { 1, 9, 32, 1, 9, 32, (uint64_t)(uintptr_t)coeffBuf };
+                    s4Kr = io->callMethod(m2C5, 4, NULL, 0, &f32, sizeof(f32), NULL, NULL, NULL, NULL);
+                    free(coeffBuf);
+                }
+
+                // CommApi extra payload probes
+                NSMutableArray<NSString *> *commApiExtra = [NSMutableArray array];
+                IOSurfaceRef dstComm = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+                if (dstComm && extraKeyMap[@"Comm"]) {
+                    NSData *d64 = [NSMutableData dataWithLength:64];
+                    NSArray *extraComm = @[
+                        @{ @"label": @"d0", @"val": @{ @"0": d64 } },
+                        @{ @"label": @"aData", @"val": @[ d64 ] },
+                        @{ @"label": @"dEmpty", @"val": @{} },
+                        @{ @"label": @"aEmpty", @"val": @[] }
+                    ];
+                    for (NSDictionary *ec in extraComm) {
+                        @try {
+                            kern_return_t ckr4 = fTransfer(accel, liveSurf, dstComm,
+                                                           (__bridge CFDictionaryRef)@{ extraKeyMap[@"Comm"]: ec[@"val"] },
+                                                           NULL, NULL, NULL);
+                            [commApiExtra addObject:[NSString stringWithFormat:@"%@=0x%x", ec[@"label"], (unsigned)ckr4]];
+                        } @catch (NSException *ex) {
+                            [commApiExtra addObject:[NSString stringWithFormat:@"%@=EX(%@)", ec[@"label"], ex.name]];
+                        }
+                    }
+                }
+                if (dstComm) CFRelease(dstComm);
+
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x]) s7=(0x%x,nz=%lu) s4=0x%x commEx=[%@]\n",
+                 [capsNz componentsJoinedByString:@","],
+                 (unsigned)s10Kr, (unsigned)s10OobKr,
+                 (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
+                 (unsigned)s8Kr, (unsigned long)diagNz, diagW0, diagW1,
+                 (unsigned)s7Kr, (unsigned long)histNz,
+                 (unsigned)s4Kr,
+                 [commApiExtra componentsJoinedByString:@","]];
+                io->serviceClose(m2C5);
+            }
+            if (m2S5) io->objectRelease(m2S5);
         }
         if (accel) CFRelease(accel);
     } else {

@@ -318,6 +318,80 @@
                 }
                 [report appendFormat:@"  IOSurfaceRoot connected: sel19(sid=%u)=0x%x sel36=0x%x[0x%llx,0x%llx] conn2_sel32=0x%llx(0x%x)\n",
                  realSid, k19, k36, out36[0], out36[1], vConn2, k32b];
+
+                // Phase 1C: IOSurfaceRoot Async Notification Lifecycle (27.0.1 vs 27.2 func 799/800/801/883/945 +0xf1)
+                if (io->callAsyncMethod || io->callAsyncStructMethod) {
+                    mach_port_t wakePort = MACH_PORT_NULL;
+                    kern_return_t wpAlloc = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &wakePort);
+                    kern_return_t wpRight = (wpAlloc == KERN_SUCCESS) ?
+                        mach_port_insert_right(mach_task_self(), wakePort, wakePort, MACH_MSG_TYPE_MAKE_SEND) : wpAlloc;
+                    if (wpAlloc == KERN_SUCCESS && wpRight == KERN_SUCCESS && wakePort != MACH_PORT_NULL) {
+                        uint64_t nRef[2] = { 0x4b50353430000001ULL, 0x4b50524546000001ULL };
+                        uint64_t nIn[3] = { 0x1122334455667788ULL, (uint64_t)realSid, 0x99aabbccddeeff00ULL };
+                        kern_return_t nullWakeKr = io->callMethod(srConn, 17, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
+                        kern_return_t addKr = io->callAsyncStructMethod ?
+                            io->callAsyncStructMethod(srConn, 17, wakePort, nRef, 2, nIn, sizeof(nIn), NULL, NULL) :
+                            io->callAsyncMethod(srConn, 17, wakePort, nRef, 2, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
+                        kern_return_t dupKr = io->callAsyncStructMethod ?
+                            io->callAsyncStructMethod(srConn, 17, wakePort, nRef, 2, nIn, sizeof(nIn), NULL, NULL) :
+                            io->callAsyncMethod(srConn, 17, wakePort, nRef, 2, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
+
+                        // Drive surface useCount 1->0 and purgeable transition to trigger func 801 -> notify_send
+                        IOSurfaceIncrementUseCount(probeSurf);
+                        IOSurfaceDecrementUseCount(probeSurf);
+                        uint32_t oldP = 0;
+                        IOSurfaceSetPurgeable(probeSurf, kIOSurfacePurgeableVolatile, &oldP);
+                        IOSurfaceSetPurgeable(probeSurf, kIOSurfacePurgeableNonVolatile, &oldP);
+
+                        typedef struct {
+                            mach_msg_header_t hdr;
+                            uint8_t body[256];
+                        } KPWakeRxMsg;
+                        KPWakeRxMsg rxMsg;
+                        int rxCount = 0;
+                        mach_msg_id_t firstMsgId = 0;
+                        kern_return_t firstRxKr = KERN_OPERATION_TIMED_OUT;
+                        for (int ri = 0; ri < 4; ri++) {
+                            memset(&rxMsg, 0, sizeof(rxMsg));
+                            kern_return_t rkr = mach_msg(&rxMsg.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+                                                         0, sizeof(rxMsg), wakePort, 30, MACH_PORT_NULL);
+                            if (ri == 0) firstRxKr = rkr;
+                            if (rkr == KERN_SUCCESS) {
+                                if (rxCount == 0) firstMsgId = rxMsg.hdr.msgh_id;
+                                rxCount++;
+                            } else {
+                                break;
+                            }
+                        }
+
+                        kern_return_t remKr = io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
+                        kern_return_t rem2Kr = io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
+
+                        // Safe post-close lifecycle check on an isolated second connection
+                        kp_io_connect_t srConnB = 0;
+                        kern_return_t bAddKr = KERN_FAILURE, bCloseKr = KERN_FAILURE, cAddKr = KERN_FAILURE;
+                        if (io->serviceOpen(srSvc, mach_task_self(), 0, &srConnB) == KERN_SUCCESS && srConnB) {
+                            uint64_t bIn[3] = { 0x2233445566778899ULL, (uint64_t)realSid, 0x1ULL };
+                            bAddKr = io->callAsyncStructMethod ?
+                                io->callAsyncStructMethod(srConnB, 17, wakePort, nRef, 2, bIn, sizeof(bIn), NULL, NULL) :
+                                io->callAsyncMethod(srConnB, 17, wakePort, nRef, 2, NULL, 0, bIn, sizeof(bIn), NULL, NULL, NULL, NULL);
+                            bCloseKr = io->serviceClose(srConnB);
+                            cAddKr = io->callAsyncStructMethod ?
+                                io->callAsyncStructMethod(srConn, 17, wakePort, nRef, 2, nIn, sizeof(nIn), NULL, NULL) :
+                                io->callAsyncMethod(srConn, 17, wakePort, nRef, 2, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
+                            if (cAddKr == KERN_SUCCESS) {
+                                io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
+                            }
+                        }
+
+                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x) rem=0x%x rem2=0x%x closeB=(add=0x%x,cls=0x%x,reAdd=0x%x)\n",
+                         nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, remKr, rem2Kr, bAddKr, bCloseKr, cAddKr];
+                        mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_SEND, -1);
+                        mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_RECEIVE, -1);
+                    } else if (wakePort != MACH_PORT_NULL) {
+                        mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_RECEIVE, -1);
+                    }
+                }
                 io->serviceClose(srConn);
             }
             if (probeSurf) CFRelease(probeSurf);
