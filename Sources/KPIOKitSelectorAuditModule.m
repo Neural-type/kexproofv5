@@ -1174,9 +1174,49 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 io->objectRelease(iter);
             }
         }
-        [report appendFormat:@"  IOGPU ucTypes(0..24)=[%@] children=[%@]\n",
+        [report appendFormat:@"  IOGPU ucTypes(0..64)=[%@] children=[%@]\n",
          gpuUcHits.count ? [gpuUcHits componentsJoinedByString:@","] : @"none",
          gpuChildren.count ? [gpuChildren componentsJoinedByString:@","] : @"none"];
+
+        // Probe IOGPU ucType=33 (opens with 0x0): selectors (0..63), mapMemory (0..16), and addClient(t1<->t33)
+        kp_io_connect_t gpu33Conn = 0;
+        if (io->serviceOpen(gpuSvc, mach_task_self(), 33, &gpu33Conn) == KERN_SUCCESS && gpu33Conn) {
+            NSMutableArray<NSString *> *t33Maps = [NSMutableArray array];
+            if (io->mapMemory) {
+                for (uint32_t mt = 0; mt <= 16; mt++) {
+                    mach_vm_address_t ma = 0; mach_vm_size_t ms = 0;
+                    kern_return_t mkr = io->mapMemory(gpu33Conn, mt, mach_task_self(), &ma, &ms, 1);
+                    if (mkr == KERN_SUCCESS && ma) {
+                        [t33Maps addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mt, (unsigned long long)ma, (unsigned long long)ms]];
+                        if (io->unmapMemory) io->unmapMemory(gpu33Conn, mt, mach_task_self(), ma);
+                    } else if (mkr != (kern_return_t)0xe00002c7 && mkr != (kern_return_t)0xe00002c2) {
+                        [t33Maps addObject:[NSString stringWithFormat:@"t%u=0x%x", mt, mkr]];
+                    }
+                }
+            }
+            NSMutableArray<NSString *> *t33Sels = [NSMutableArray array];
+            for (uint32_t sel = 0; sel <= 63; sel++) {
+                uint64_t sOut[4] = {0}; uint32_t oc = 4;
+                kern_return_t r0 = io->callMethod(gpu33Conn, sel, NULL, 0, NULL, 0, sOut, &oc, NULL, NULL);
+                if (r0 != (kern_return_t)0xe00002c7 && r0 != (kern_return_t)0xe00002c2) {
+                    [t33Sels addObject:[NSString stringWithFormat:@"%u(0)=0x%x(oc=%u,v=0x%llx)", sel, r0, oc, sOut[0]]];
+                    continue;
+                }
+                uint64_t s1 = 0;
+                oc = 4;
+                kern_return_t r1 = io->callMethod(gpu33Conn, sel, &s1, 1, NULL, 0, sOut, &oc, NULL, NULL);
+                if (r1 != (kern_return_t)0xe00002c7 && r1 != (kern_return_t)0xe00002c2) {
+                    [t33Sels addObject:[NSString stringWithFormat:@"%u(1)=0x%x(oc=%u,v=0x%llx)", sel, r1, oc, sOut[0]]];
+                }
+            }
+            kern_return_t ac1to33 = io->addClient ? io->addClient(gpuConn, gpu33Conn) : (kern_return_t)0xe00002c7;
+            kern_return_t ac33to1 = io->addClient ? io->addClient(gpu33Conn, gpuConn) : (kern_return_t)0xe00002c7;
+            [report appendFormat:@"  IOGPU t=33: add=(1->33:0x%x,33->1:0x%x) map=[%@] sel(0..63)=[%@]\n",
+             ac1to33, ac33to1,
+             t33Maps.count ? [t33Maps componentsJoinedByString:@","] : @"none",
+             t33Sels.count ? [t33Sels componentsJoinedByString:@","] : @"none"];
+            io->serviceClose(gpu33Conn);
+        }
 
         // Metal framework + command buffer commit on IOSurface-backed texture
         void *mtlFw = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
@@ -1264,6 +1304,36 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             kern_return_t acS2G = io->addClient(srC_ac, gpuConn);
             [report appendFormat:@"  IOConnectAddClient(gpu<->sr): gpu2sr=0x%x sr2gpu=0x%x\n", acG2S, acS2G];
             io->serviceClose(srC_ac);
+        }
+        // Probe IOGPU t=1 selectors (8,32,33,34,42,54) with live shmem handle + sel28 token + liveSid
+        uint64_t pShArgs[2] = { 0x4000, 0 }, pShOut[2] = {0}; size_t pShSz = sizeof(pShOut);
+        kern_return_t pShKr = io->callMethod(gpuConn, 12, pShArgs, 2, NULL, 0, NULL, NULL, pShOut, &pShSz);
+        uint64_t pTok[2] = {0}; uint32_t pTokCnt = 2;
+        kern_return_t pTokKr = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, pTok, &pTokCnt, NULL, NULL);
+        if (pShKr == KERN_SUCCESS && pShOut[0]) {
+            uint64_t hiVal = pShOut[1] >> 32;
+            uint64_t args42[2] = { pShOut[1], hiVal };
+            uint64_t out42[2] = {0}; uint32_t out42Cnt = 2;
+            kern_return_t k42_sh = io->callMethod(gpuConn, 42, args42, 2, NULL, 0, out42, &out42Cnt, NULL, NULL);
+            uint64_t args42_tok[2] = { pTok[0], pTok[1] };
+            out42Cnt = 2;
+            kern_return_t k42_tk = io->callMethod(gpuConn, 42, args42_tok, 2, NULL, 0, out42, &out42Cnt, NULL, NULL);
+            uint64_t args32_sh[2] = { hiVal, 0 }; uint64_t out32[2] = {0}; uint32_t out32Cnt = 2;
+            kern_return_t k32_sh = io->callMethod(gpuConn, 32, args32_sh, 2, NULL, 0, out32, &out32Cnt, NULL, NULL);
+            kern_return_t k33_sh = io->callMethod(gpuConn, 33, args32_sh, 2, NULL, 0, NULL, NULL, NULL, NULL);
+            uint64_t args54[2] = { (uint64_t)liveSid, pShOut[1] };
+            uint64_t out54[2] = {0}; uint32_t out54Cnt = 2;
+            kern_return_t k54_2 = io->callMethod(gpuConn, 54, args54, 2, NULL, 0, out54, &out54Cnt, NULL, NULL);
+            uint64_t args54_1 = (uint64_t)liveSid;
+            out54Cnt = 2;
+            kern_return_t k54_1 = io->callMethod(gpuConn, 54, &args54_1, 1, NULL, 0, out54, &out54Cnt, NULL, NULL);
+            uint32_t pShObj = 0; KPQueryRegionTopObjID((vm_address_t)pShOut[0], &pShObj, NULL);
+            KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)pShOut[0], pShOut[1], 0x4000, pShObj);
+            [report appendFormat:@"  IOGPU t=1 combos(tokKr=0x%x): sel42(sh=0x%x,tk=0x%x) sel32(hi=0x%x) sel33(hi=0x%x) sel54(1=0x%x,2=0x%x)\n",
+             pTokKr, k42_sh, k42_tk, k32_sh, k33_sh, k54_1, k54_2];
+        }
+        if (pTokKr == KERN_SUCCESS && pTok[0]) {
+            io->callMethod(gpuConn, 41, &pTok[0], 1, NULL, 0, NULL, NULL, NULL, NULL);
         }
         if (srS_ac) io->objectRelease(srS_ac);
         io->serviceClose(gpuConn);
@@ -1610,11 +1680,64 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             kern_return_t rk9 = io->callMethod(m2Conn, 9, NULL, 0, m2Dyn, s9Szs[si], NULL, NULL, NULL, NULL);
             [s9Res addObject:[NSString stringWithFormat:@"%zu=0x%x", s9Szs[si], rk9]];
         }
-        [report appendFormat:@"  M2Scaler detail: sel11=0x%x(sz=%zu,q=[0x%llx,0x%llx,0x%llx,0x%llx]) sel9=[%@]\n",
-         m2k11, m2CapsSz, m2q[0], m2q[1], m2q[2], m2q[3], [s9Res componentsJoinedByString:@","]];
+        uint32_t s9NonZero[4] = { liveSid, 64, 64, 1 };
+        kern_return_t rk9_nz16 = io->callMethod(m2Conn, 9, NULL, 0, s9NonZero, 16, NULL, NULL, NULL, NULL);
+        uint32_t s9Pair[4] = { liveSid, liveSid, 64, 64 };
+        kern_return_t rk9_pair16 = io->callMethod(m2Conn, 9, NULL, 0, s9Pair, 16, NULL, NULL, NULL, NULL);
+        [report appendFormat:@"  M2Scaler detail: sel11=0x%x(sz=%zu,q=[0x%llx,0x%llx,0x%llx,0x%llx]) sel9=[%@] nz16=0x%x pair16=0x%x\n",
+         m2k11, m2CapsSz, m2q[0], m2q[1], m2q[2], m2q[3], [s9Res componentsJoinedByString:@","], rk9_nz16, rk9_pair16];
         io->serviceClose(m2Conn);
     }
     if (m2Svc) io->objectRelease(m2Svc);
+
+    // 4) AppleJPEGDriver t=0..2 mapMemory + structured selector sweep (16..512B)
+    CFMutableDictionaryRef jpgMatch = io->matching("AppleJPEGDriver");
+    kp_io_service_t jpgSvc = jpgMatch ? io->getMatchingService(0, jpgMatch) : 0;
+    kp_io_connect_t jpgConn = 0;
+    if (jpgSvc && io->serviceOpen(jpgSvc, mach_task_self(), 0, &jpgConn) == KERN_SUCCESS && jpgConn) {
+        NSMutableArray<NSString *> *jpgMaps = [NSMutableArray array];
+        if (io->mapMemory) {
+            for (uint32_t mt = 0; mt <= 8; mt++) {
+                mach_vm_address_t ma = 0; mach_vm_size_t ms = 0;
+                kern_return_t mkr = io->mapMemory(jpgConn, mt, mach_task_self(), &ma, &ms, 1);
+                if (mkr == KERN_SUCCESS && ma) {
+                    [jpgMaps addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mt, (unsigned long long)ma, (unsigned long long)ms]];
+                    if (io->unmapMemory) io->unmapMemory(jpgConn, mt, mach_task_self(), ma);
+                } else if (mkr != (kern_return_t)0xe00002c7 && mkr != (kern_return_t)0xe00002c2) {
+                    [jpgMaps addObject:[NSString stringWithFormat:@"t%u=0x%x", mt, mkr]];
+                }
+            }
+        }
+        NSMutableArray<NSString *> *jpgHits = [NSMutableArray array];
+        uint8_t jpgIn[512] = {0};
+        if (liveSid) memcpy(jpgIn, &liveSid, sizeof(liveSid));
+        size_t jpgSzs[] = { 8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 320, 512 };
+        for (uint32_t sel = 0; sel <= 16; sel++) {
+            BOOL hit = NO;
+            for (uint32_t scCnt = 1; scCnt <= 4 && !hit; scCnt++) {
+                uint64_t jSc[4] = { (uint64_t)liveSid, 0, 0, 0 };
+                uint64_t jOut[2] = {0}; uint32_t joc = 2;
+                kern_return_t r = io->callMethod(jpgConn, sel, jSc, scCnt, NULL, 0, jOut, &joc, NULL, NULL);
+                if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                    [jpgHits addObject:[NSString stringWithFormat:@"%u(%usc)=0x%x(oc=%u)", sel, scCnt, r, joc]];
+                    hit = YES;
+                }
+            }
+            for (size_t si = 0; si < sizeof(jpgSzs) / sizeof(jpgSzs[0]) && !hit; si++) {
+                uint8_t jOutSt[128] = {0}; size_t jOst = sizeof(jOutSt);
+                kern_return_t r = io->callMethod(jpgConn, sel, NULL, 0, jpgIn, jpgSzs[si], NULL, NULL, jOutSt, &jOst);
+                if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                    [jpgHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(ost=%zu)", sel, jpgSzs[si], r, jOst]];
+                    hit = YES;
+                }
+            }
+        }
+        [report appendFormat:@"  AppleJPEGDriver t=0: map=[%@] hits(0..16)=[%@]\n",
+         jpgMaps.count ? [jpgMaps componentsJoinedByString:@","] : @"none",
+         jpgHits.count ? [jpgHits componentsJoinedByString:@","] : @"none"];
+        io->serviceClose(jpgConn);
+    }
+    if (jpgSvc) io->objectRelease(jpgSvc);
 
     if (liveSurf) CFRelease(liveSurf);
 
