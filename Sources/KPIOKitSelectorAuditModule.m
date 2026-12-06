@@ -1976,30 +1976,50 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
              (unsigned)nv12ToBgraKr, (unsigned)bgraToNv12Kr, (unsigned)trNv12Kr,
              (unsigned)scaleOptKr, (unsigned)cOptKr, (unsigned)m2Acc7, (unsigned)m2Acc9];
 
-            // Probe GetDiag / SetProperties / GetHistogram / BlitSurface / TransferSurfaceWithSwap & M2Scaler setCFProperties
-            typedef kern_return_t (*KPISASetPropsFn)(CFTypeRef, CFDictionaryRef);
-            typedef kern_return_t (*KPISAGetDiagFn)(CFTypeRef, void *, size_t *);
-            typedef kern_return_t (*KPISAGetHistFn)(CFTypeRef, IOSurfaceRef, void *, size_t *, CFDictionaryRef);
-            typedef kern_return_t (*KPISABlitFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *);
-            typedef kern_return_t (*KPISASwapFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *, void *);
-            KPISASetPropsFn fSetProps = (KPISASetPropsFn)dlsym(isaFw, "IOSurfaceAcceleratorSetProperties");
-            KPISAGetDiagFn fGetDiag = (KPISAGetDiagFn)dlsym(isaFw, "IOSurfaceAcceleratorGetDiag");
-            KPISAGetHistFn fGetHist = (KPISAGetHistFn)dlsym(isaFw, "IOSurfaceAcceleratorGetHistogram");
-            KPISABlitFn fBlit = (KPISABlitFn)dlsym(isaFw, "IOSurfaceAcceleratorBlitSurface");
-            KPISASwapFn fSwap = (KPISASwapFn)dlsym(isaFw, "IOSurfaceAcceleratorTransferSurfaceWithSwap");
-
-            kern_return_t setPropsKr = fSetProps ? fSetProps(accel, (__bridge CFDictionaryRef)isaOpts) : (kern_return_t)0xe00002c7;
-            uint8_t diagBuf[1024] = {0}; size_t diagSz = sizeof(diagBuf);
-            kern_return_t diagKr = fGetDiag ? fGetDiag(accel, diagBuf, &diagSz) : (kern_return_t)0xe00002c7;
-            uint32_t diagDw0 = 0, diagDw1 = 0;
-            memcpy(&diagDw0, diagBuf, 4); memcpy(&diagDw1, diagBuf + 4, 4);
-
-            uint32_t histBins[256] = {0}; size_t histSz = sizeof(histBins);
-            kern_return_t getHistKr = fGetHist ? fGetHist(accel, liveSurf, histBins, &histSz, (__bridge CFDictionaryRef)histOpts) : (kern_return_t)0xe00002c7;
+            // Safe IOSurfaceAccelerator .tbd option keys + Comm API / Histogram bounds + M2Scaler props & 664B config probe
+            const char *extraIsaKeys[] = {
+                "kIOSurfaceAcceleratorComm",
+                "kIOSurfaceAcceleratorHighPriority",
+                "kIOSurfaceAcceleratorReadOnly",
+                "kIOSurfaceAcceleratorHtpcLargeHeaders",
+                "kIOSurfaceAcceleratorVraScaling",
+                "kIOSurfaceAcceleratorLockInScaler",
+                "kIOSurfaceAcceleratorPixelAveraging",
+                "kIOSurfaceAcceleratorNoPowerEarlyBail",
+                "kIOSurfaceAcceleratorHistogramMaxPixelValue",
+                "kIOSurfaceAcceleratorHistogramPixelBins"
+            };
+            NSMutableDictionary *extraKeyMap = [NSMutableDictionary dictionary];
+            for (size_t ki = 0; ki < sizeof(extraIsaKeys) / sizeof(extraIsaKeys[0]); ki++) {
+                CFStringRef *kPtr = (CFStringRef *)dlsym(isaFw, extraIsaKeys[ki]);
+                if (kPtr && *kPtr) {
+                    NSString *shortName = [NSString stringWithUTF8String:extraIsaKeys[ki] + 21];
+                    extraKeyMap[shortName] = (__bridge NSString *)(*kPtr);
+                }
+            }
 
             IOSurfaceRef dstBlit = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
-            kern_return_t blitKr = (dstBlit && fBlit) ? fBlit(accel, liveSurf, dstBlit, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
-            kern_return_t swapKr = (dstBlit && fSwap) ? fSwap(accel, liveSurf, dstBlit, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+
+            // Comm API slot/type boundary via verified TransferSurface signature (27.2/27.3 diff target)
+            NSMutableArray<NSString *> *commRes = [NSMutableArray array];
+            if (dstBlit && extraKeyMap[@"Comm"]) {
+                for (int cv = 0; cv <= 3; cv++) {
+                    NSDictionary *cOpts = @{ extraKeyMap[@"Comm"]: @(cv) };
+                    kern_return_t ckr2 = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)cOpts, NULL, NULL, NULL);
+                    [commRes addObject:[NSString stringWithFormat:@"%d=0x%x", cv, (unsigned)ckr2]];
+                }
+            }
+
+            // Extra hardware flags & histogram pixel bins / max pixel value via TransferSurface
+            NSMutableDictionary *hwFlagOpts = [NSMutableDictionary dictionary];
+            if (extraKeyMap[@"HighPriority"]) hwFlagOpts[extraKeyMap[@"HighPriority"]] = @1;
+            if (extraKeyMap[@"ReadOnly"]) hwFlagOpts[extraKeyMap[@"ReadOnly"]] = @1;
+            if (extraKeyMap[@"HtpcLargeHeaders"]) hwFlagOpts[extraKeyMap[@"HtpcLargeHeaders"]] = @1;
+            if (extraKeyMap[@"VraScaling"]) hwFlagOpts[extraKeyMap[@"VraScaling"]] = @1;
+            if (extraKeyMap[@"LockInScaler"]) hwFlagOpts[extraKeyMap[@"LockInScaler"]] = @1;
+            if (extraKeyMap[@"PixelAveraging"]) hwFlagOpts[extraKeyMap[@"PixelAveraging"]] = @1;
+            if (extraKeyMap[@"NoPowerEarlyBail"]) hwFlagOpts[extraKeyMap[@"NoPowerEarlyBail"]] = @1;
+            kern_return_t hwFlagsKr = (dstBlit && hwFlagOpts.count) ? fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)hwFlagOpts, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
 
             // Histogram bin count boundary (27.3b1 diff target: bin count exceeds maximum)
             NSMutableArray<NSString *> *binRes = [NSMutableArray array];
@@ -2008,6 +2028,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 for (NSNumber *bm in binModes) {
                     NSMutableDictionary *bmOpts = [histOpts mutableCopy];
                     bmOpts[isaKeyMap[@"HistogramBinMode"]] = bm;
+                    if (extraKeyMap[@"HistogramMaxPixelValue"]) bmOpts[extraKeyMap[@"HistogramMaxPixelValue"]] = @255;
                     kern_return_t bkr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)bmOpts, NULL, NULL, NULL);
                     [binRes addObject:[NSString stringWithFormat:@"%d=0x%x", bm.intValue, (unsigned)bkr]];
                 }
@@ -2060,9 +2081,8 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 io->objectRelease(m2S3);
             }
 
-            [report appendFormat:@"  IOSurfaceAccelerator 27.3: setProps=0x%x diag=0x%x(sz=%zu,dw=[0x%x,0x%x]) getHist=0x%x(sz=%zu) blit=0x%x swap=0x%x bins=[%@] nv12Off=0x%x | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x\n",
-             (unsigned)setPropsKr, (unsigned)diagKr, diagSz, diagDw0, diagDw1,
-             (unsigned)getHistKr, histSz, (unsigned)blitKr, (unsigned)swapKr,
+            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=0x%x bins=[%@] nv12Off=0x%x | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x\n",
+             (unsigned long)extraKeyMap.count, [commRes componentsJoinedByString:@","], (unsigned)hwFlagsKr,
              [binRes componentsJoinedByString:@","], (unsigned)nv12OffKr,
              (unsigned)m2GetPropsKr, (unsigned long)m2PropsCnt, (unsigned)m2SetConnKr, (unsigned)m2SetSvcKr,
              (unsigned)m2s7_664, (unsigned)m2s9_664];

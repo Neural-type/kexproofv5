@@ -2166,6 +2166,26 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         dispatch_semaphore_signal(mSem);
                                                     });
                                                 dispatch_semaphore_wait(mSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                                if (mi == 0 && [mNxSt isEqualToString:@"LIVE"] && protocol_getMethodDescription(gsProto, getOneSel, YES, YES).name != NULL) {
+                                                    __block NSString *rbRes = @"WAIT";
+                                                    dispatch_semaphore_t rbSem = dispatch_semaphore_create(0);
+                                                    id pRb = [nxMrg remoteObjectProxyWithErrorHandler:^(NSError *err) {
+                                                        rbRes = [NSString stringWithFormat:@"RB_ERR(%ld)", (long)err.code];
+                                                        dispatch_semaphore_signal(rbSem);
+                                                    }];
+                                                    ((void (*)(id, SEL, int64_t, NSString *, NSString *, void (^)(NSDictionary *, NSData *, NSData *, NSError *)))objc_msgSend)(
+                                                        pRb, getOneSel, (int64_t)(3ULL + mi), @"com.apple.documentversions", qRegName, ^(NSDictionary *info, NSData *gd1, NSData *gd2, NSError *ge) {
+                                                            (void)gd1; (void)gd2;
+                                                            NSString *desc = info ? [[[info description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] stringByReplacingOccurrencesOfString:@"    " withString:@" "] : @"nil";
+                                                            if (desc.length > 180) desc = [[desc substringToIndex:180] stringByAppendingString:@"..."];
+                                                            rbRes = [NSString stringWithFormat:@"info=%@ err=%@",
+                                                                     desc,
+                                                                     ge ? ge.localizedDescription : @"none"];
+                                                            dispatch_semaphore_signal(rbSem);
+                                                        });
+                                                    dispatch_semaphore_wait(rbSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                                    mrgRes = [mrgRes stringByAppendingFormat:@" readback=(%@)", rbRes];
+                                                }
                                             }
                                             [nxMrg invalidate];
                                             [report appendFormat:@"  NSXPC(iso mergeInfo %@): %@ (nx=%@)\n", mLabels[mi], mrgRes, mNxSt];
@@ -2274,6 +2294,8 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 struct { const char *label; uint64_t altDoc; const char *path; } openCases[] = {
                                     { "fh+docid_minus1", (xpcDocId > 1 ? xpcDocId - 1 : 1), NULL },
                                     { "fh+docid_1", 1ULL, NULL },
+                                    { "fh+docid_5", 5ULL, NULL },
+                                    { "fh+docid_10", 10ULL, NULL },
                                     { "etc_hosts+ownDoc", xpcDocId, "/etc/hosts" }
                                 };
                                 for (size_t ci = 0; ci < sizeof(openCases) / sizeof(openCases[0]); ci++) {
