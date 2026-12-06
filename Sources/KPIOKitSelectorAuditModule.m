@@ -1587,6 +1587,7 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
             };
             uint64_t nqM0 = 0, nqM1 = 0, nqM2 = 0;
             uint64_t nqQ0 = 0, nqQ1 = 0, nqQ2 = 0;
+            NSMutableArray<NSString *> *c2Res = [NSMutableArray array];
             if (cqKr == KERN_SUCCESS && cqId != 0) {
                 uint64_t sArgs[2] = { 0x4000, 0 };
                 uint64_t cmdShm[2] = {0}, segShm[2] = {0};
@@ -1660,6 +1661,53 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                                 usleep(3000);
                             }
                         }
+                        // 3) AGX cmd_type=2 parameter validation sweeps (cmdData+0x208 -> +0x23c counts[1..15], +0x230/+0x234/+0x238)
+                        if (subHitSz > 0) {
+                            const char *c2Names[4] = { "cnt1", "max1", "oob10e", "adj1" };
+                            for (int ci = 0; ci < 4; ci++) {
+                                memset((void *)(uintptr_t)cmdShm[0], 0, 0x1000);
+                                uint32_t dataBytes = 0x488U;
+                                uint32_t ctype = 2U;
+                                uint32_t totalBytes = 8U + 0xc0U + dataBytes;
+                                uint32_t *ac = (uint32_t *)(uintptr_t)cmdShm[0];
+                                ac[0] = 0x10000U;
+                                ac[1] = 0U;
+                                uint8_t *desc = (uint8_t *)(uintptr_t)(cmdShm[0] + 8);
+                                memcpy(desc + 0x9c, &dataBytes, 4);
+                                memcpy(desc + 0xa0, &ctype, 4);
+                                uint8_t *cmdData = desc + 0xc0;
+                                uint32_t *counts = (uint32_t *)(cmdData + 0x23c);
+                                if (ci == 0) {
+                                    counts[1] = 1U;
+                                } else if (ci == 1) {
+                                    counts[1] = 0x10dU;
+                                } else if (ci == 2) {
+                                    counts[1] = 0x10eU;
+                                } else {
+                                    counts[1] = 1U;
+                                    uint32_t v28 = 1U, v2c = 1U, v30 = 1U;
+                                    memcpy(cmdData + 0x230, &v28, 4);
+                                    memcpy(cmdData + 0x234, &v2c, 4);
+                                    memcpy(cmdData + 0x238, &v30, 4);
+                                }
+                                kEnd = totalBytes;
+                                kSeg[2] = 1;
+                                kSeg[6] = 0;
+                                kSeg[7] = kEnd;
+                                kSeg[8] = 0;
+                                memcpy(cbIn + 16, &kEnd, 4);
+                                uint64_t sc25c[4] = { (uint64_t)cqId, 0, 1, (uint64_t)subHitSz };
+                                uint32_t oc25c = 1;
+                                uint64_t out25c = 0;
+                                kern_return_t r2c = io->callMethod(gpuConn, 25, sc25c, 4, cbIn, subHitSz, &out25c, &oc25c, NULL, NULL);
+                                usleep(3000);
+                                uint64_t nqPos = 0;
+                                if (nqKr == KERN_SUCCESS && nqOut[0]) {
+                                    nqPos = ((const uint64_t *)(uintptr_t)nqOut[0])[1];
+                                }
+                                [c2Res addObject:[NSString stringWithFormat:@"%s=0x%x(nq=0x%llx)", c2Names[ci], r2c, nqPos]];
+                            }
+                        }
                         free(cbIn);
                     }
                     if (nqKr == KERN_SUCCESS && nqOut[0]) {
@@ -1689,6 +1737,9 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
              resTypeHit, resHitInSz, resHitOutSz, resKr, resId, subHitSz, subKr, subOutSc,
              subAgxKr[0], subAgxKr[1], subAgxKr[2], subAgxKr[3], subAgxKr[4], subAgxKr[5],
              nqM0, nqM1, nqM2, nqQ0, nqQ1, nqQ2];
+            if (c2Res.count > 0) {
+                [report appendFormat:@"  IOGPU cmd_type2: [%@]\n", [c2Res componentsJoinedByString:@", "]];
+            }
         }
         if (pTokKr == KERN_SUCCESS && pTok[0]) {
             io->callMethod(gpuConn, 41, &pTok[0], 1, NULL, 0, NULL, NULL, NULL, NULL);
@@ -2881,6 +2932,19 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                     }
                     vm_deallocate(mach_task_self(), coeffAddr, 65536);
                 }
+                // Re-check sel[1] on m2C5 after TransferSurface completes to see if [uc+0x148] becomes populated
+                kern_return_t s1PostKr = (kern_return_t)0xe00002bd;
+                uint8_t *s1PostIn = (uint8_t *)calloc(1, 432);
+                vm_address_t s1PostBuf = 0;
+                if (s1PostIn) {
+                    if (vm_allocate(mach_task_self(), &s1PostBuf, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && s1PostBuf) {
+                        uint64_t uptr = (uint64_t)s1PostBuf;
+                        memcpy(s1PostIn, &uptr, sizeof(uptr));
+                        s1PostKr = io->callMethod(m2C5, 1, NULL, 0, s1PostIn, 432, NULL, NULL, NULL, NULL);
+                        vm_deallocate(mach_task_self(), s1PostBuf, 65536);
+                    }
+                    free(s1PostIn);
+                }
 
                 // CommApi extra payload probes
                 NSMutableArray<NSString *> *commApiExtra = [NSMutableArray array];
@@ -2906,9 +2970,9 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                 }
                 if (dstComm) CFRelease(dstComm);
 
-                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,nz=%lu) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard4k=0x%x,max16x64=0x%x,xfer=0x%x) commEx=[%@]\n",
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,nz=%lu) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard4k=0x%x,max16x64=0x%x,xfer=0x%x) commEx=[%@]\n",
                  [capsNz componentsJoinedByString:@","],
-                 (unsigned)s1Kr, (unsigned)s1FreshKr, (unsigned long)s1Nz, (unsigned)s6Kr,
+                 (unsigned)s1Kr, (unsigned)s1FreshKr, (unsigned)s1PostKr, (unsigned long)s1Nz, (unsigned)s6Kr,
                  (unsigned)s10Kr, (unsigned)s10OobKr,
                  (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
                  (unsigned)s8Kr, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],

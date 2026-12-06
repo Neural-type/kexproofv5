@@ -390,6 +390,9 @@
                         kern_return_t rem2Kr = io->callMethod(srConn, 18, NULL, 0, nIn, sizeof(nIn), NULL, NULL, NULL, NULL);
 
                         // Also re-check sel[32], sel[38], sel[41], sel[30], sel[36] on srConn itself (where lu4=0x0 bound realSid)
+                        // Dispatch table shapes (27.0.1): sel[38]: 1sc->4sc, sel[41]: 1sc->0, sel[30]: 1sc->varStructOut, sel[36]: 1sc->2sc
+                        uint32_t luW[4] = {0};
+                        if (luOut && luKr == KERN_SUCCESS) memcpy(luW, luOut, sizeof(luW));
                         uint64_t shVaAfterLu = 0; uint32_t shCntAfterLu = 1;
                         kern_return_t kShAfterLu = io->callMethod(srConn, 32, NULL, 0, NULL, 0, &shVaAfterLu, &shCntAfterLu, NULL, NULL);
                         NSUInteger nzConn1 = 0; uint64_t slotConn1 = 0;
@@ -400,16 +403,18 @@
                             }
                             if (realSid < 2048) slotConn1 = p1[realSid];
                         }
-                        uint64_t pb38In[2] = { (uint64_t)realSid, 0 };
-                        uint64_t pb38Out[4] = {0}; size_t pb38OutSz = sizeof(pb38Out);
-                        kern_return_t pb38Kr = io->callMethod(srConn, 38, NULL, 0, pb38In, sizeof(pb38In), NULL, NULL, pb38Out, &pb38OutSz);
-                        uint64_t pb41In = (uint64_t)realSid;
-                        kern_return_t pb41Kr = io->callMethod(srConn, 41, &pb41In, 1, NULL, 0, NULL, NULL, NULL, NULL);
-                        uint64_t pb30In = (uint64_t)realSid, pb30Out = 0; uint32_t pb30OutCnt = 1;
-                        kern_return_t pb30Kr = io->callMethod(srConn, 30, &pb30In, 1, NULL, 0, &pb30Out, &pb30OutCnt, NULL, NULL);
-                        uint64_t pb36In[2] = { (uint64_t)realSid, 0 };
-                        uint64_t pb36Out[2] = {0}; size_t pb36OutSz = sizeof(pb36Out);
-                        kern_return_t pb36Kr = io->callMethod(srConn, 36, pb36In, 2, NULL, 0, NULL, NULL, pb36Out, &pb36OutSz);
+                        uint64_t pbSidIn = (uint64_t)realSid;
+                        uint64_t pb38Out[4] = {0}; uint32_t pb38OutCnt = 4;
+                        kern_return_t pb38Kr = io->callMethod(srConn, 38, &pbSidIn, 1, NULL, 0, pb38Out, &pb38OutCnt, NULL, NULL);
+                        kern_return_t pb41Kr = io->callMethod(srConn, 41, &pbSidIn, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                        uint8_t *pb30StOut = (uint8_t *)calloc(1, 4096);
+                        size_t pb30StSz = pb30StOut ? 4096 : 0;
+                        kern_return_t pb30Kr = pb30StOut ? io->callMethod(srConn, 30, &pbSidIn, 1, NULL, 0, NULL, NULL, pb30StOut, &pb30StSz) : (kern_return_t)0xe00002bd;
+                        uint64_t pb30W0 = 0;
+                        if (pb30StOut && pb30StSz >= 8) memcpy(&pb30W0, pb30StOut, 8);
+                        if (pb30StOut) free(pb30StOut);
+                        uint64_t pb36Out[2] = {0}; uint32_t pb36OutCnt = 2;
+                        kern_return_t pb36Kr = io->callMethod(srConn, 36, &pbSidIn, 1, NULL, 0, pb36Out, &pb36OutCnt, NULL, NULL);
 
                         // Safe post-close lifecycle check on isolated srConnB with fresh probeSurfB (bind -> register -> close -> probe)
                         kp_io_connect_t srConnB = 0;
@@ -438,10 +443,10 @@
                         }
                         if (probeSurfB) CFRelease(probeSurfB);
 
-                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,cls=0x%x,post=0x%x)\n",
-                         luKr, nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, (unsigned)firstMsgSz,
+                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,cls=0x%x,post=0x%x)\n",
+                         luKr, luW[0], luW[1], luW[2], nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, (unsigned)firstMsgSz,
                          rxQ[0], rxQ[1], rxQ[2], rxQ[3], remKr, rem2Kr, kShAfterLu, (unsigned long)nzConn1, slotConn1,
-                         pb38Kr, pb38Out[0], pb38Out[1], pb41Kr, pb30Kr, pb30Out, pb36Kr, pb36Out[0], pb36Out[1],
+                         pb38Kr, pb38Out[0], pb38Out[1], pb41Kr, pb30Kr, pb30StSz, pb30W0, pb36Kr, pb36Out[0], pb36Out[1],
                          bLuKr, bAddKr, bCloseKr, cAddKr];
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_SEND, -1);
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_RECEIVE, -1);
