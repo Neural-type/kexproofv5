@@ -545,22 +545,28 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             uint8_t chPostZwpSurf = ((volatile uint8_t *)sBase)[8];
             IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, &lockSeed);
 
+            typedef int (*KPMincoreFn)(const void *, size_t, char *);
+            KPMincoreFn mcFn = (KPMincoreFn)dlsym(RTLD_DEFAULT, "mincore");
+
             int pPre = -1, pEmp = -1, pNv = -1;
             kern_return_t pPreKr = vm_purgable_control(mach_task_self(), shAddr, VM_PURGABLE_GET_STATE, &pPre);
             uint32_t chEmpOld = 0, chNvOld = 0;
             kern_return_t chPurgeEmp = IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableEmpty, &chEmpOld);
             kern_return_t pEmpKr = vm_purgable_control(mach_task_self(), shAddr, VM_PURGABLE_GET_STATE, &pEmp);
+            char mcEmpPreFault = -1;
+            if (mcFn) mcFn((const void *)shAddr, 16384, &mcEmpPreFault);
             vm_region_extended_info_data_t riEmp = {0};
             ra = shAddr; rs = 0; rc = VM_REGION_EXTENDED_INFO_COUNT; ro = MACH_PORT_NULL;
             vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&riEmp, &rc, &ro);
             if (ro != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro);
             uint8_t chEmpSh = ((volatile uint8_t *)shAddr)[8];
+            char mcEmpPostFault = -1;
+            if (mcFn) mcFn((const void *)shAddr, 16384, &mcEmpPostFault);
+
             kern_return_t chPurgeNv = IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableNonVolatile, &chNvOld);
             kern_return_t pNvKr = vm_purgable_control(mach_task_self(), shAddr, VM_PURGABLE_GET_STATE, &pNv);
             uint8_t chNvSh = ((volatile uint8_t *)shAddr)[8];
 
-            typedef int (*KPMincoreFn)(const void *, size_t, char *);
-            KPMincoreFn mcFn = (KPMincoreFn)dlsym(RTLD_DEFAULT, "mincore");
             char mcSh = -1, mcSurf = -1;
             if (mcFn) {
                 mcFn((const void *)shAddr, 16384, &mcSh);
@@ -569,12 +575,45 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             kern_return_t inhShare = vm_inherit(mach_task_self(), shAddr, 16384, VM_INHERIT_SHARE);
             kern_return_t inhNone = vm_inherit(mach_task_self(), shAddr, 16384, VM_INHERIT_NONE);
 
+            // Test mlock held DURING IOSurfaceSetPurgeable(Empty) + direct vm_purgable_control(SET_STATE)
+            int mlHold = mlock((void *)shAddr, 16384);
+            ((volatile uint8_t *)shAddr)[9] = 0xB3;
+            uint32_t mlPurgeOld = 0;
+            kern_return_t mlPurgeKr = IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableEmpty, &mlPurgeOld);
+            vm_region_extended_info_data_t riMlEmp = {0};
+            ra = shAddr; rs = 0; rc = VM_REGION_EXTENDED_INFO_COUNT; ro = MACH_PORT_NULL;
+            vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&riMlEmp, &rc, &ro);
+            if (ro != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro);
+            char mcMlPreFault = -1;
+            if (mcFn) mcFn((const void *)shAddr, 16384, &mcMlPreFault);
+            int pSetEmp = VM_PURGABLE_EMPTY;
+            kern_return_t pSetKr = vm_purgable_control(mach_task_self(), shAddr, VM_PURGABLE_SET_STATE, &pSetEmp);
+            uint8_t mlReadSh = ((volatile uint8_t *)shAddr)[9];
+            if (mlHold == 0) munlock((void *)shAddr, 16384);
+            uint32_t mlNvOld = 0;
+            IOSurfaceSetPurgeable(surf, kIOSurfacePurgeableNonVolatile, &mlNvOld);
+
+            // Test parent_handle sub-entry on shEntry + MAP_MEM_PURGABLE (0x100000)
+            memory_object_size_t subSz = 16384;
+            mach_port_t subEntry = MACH_PORT_NULL;
+            kern_return_t subKr = makeEntryFn(mach_task_self(), &subSz, 0, VM_PROT_READ | VM_PROT_WRITE, &subEntry, shEntry);
+            if (subEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), subEntry);
+            memory_object_size_t pMemSz = 16384;
+            mach_port_t pMemEntry = MACH_PORT_NULL;
+            kern_return_t pMemKr = makeEntryFn(mach_task_self(), &pMemSz, (memory_object_offset_t)(uintptr_t)sBase,
+                                               VM_PROT_READ | VM_PROT_WRITE | 0x100000 /* MAP_MEM_PURGABLE */, &pMemEntry, MACH_PORT_NULL);
+            if (pMemEntry != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), pMemEntry);
+
             [report appendFormat:@"  aliasChain: pre=(sr:0x%02x,sh:0x%02x) re=(0x%x,res=%u,sr:0x%02x) can=0x%x ml=%d zwp=0x%x(sh:0x%02x,surf:0x%02x) purgeEmp=(0x%x,res=%u,sh:0x%02x) nv=(0x%x,sh:0x%02x)\n",
              chPreSr, chPreSh, chRe, (unsigned)riRe.pages_resident, chMidSr,
              chCan, chMl, chZwp, chPostZwpSh, chPostZwpSurf,
              chPurgeEmp, (unsigned)riEmp.pages_resident, chEmpSh, chPurgeNv, chNvSh];
-            [report appendFormat:@"  purgableState: pre=(0x%x:%d) emp=(0x%x:%d) nv=(0x%x:%d) mincore=(sh=0x%x,surf=0x%x) vmInherit=(sh=0x%x,none=0x%x)\n",
-             pPreKr, pPre, pEmpKr, pEmp, pNvKr, pNv, (unsigned)(uint8_t)mcSh, (unsigned)(uint8_t)mcSurf, inhShare, inhNone];
+            [report appendFormat:@"  purgableState: pre=(0x%x:%d) emp=(0x%x:%d,mcPre=0x%x,mcPost=0x%x) nv=(0x%x:%d) mincore=(sh=0x%x,surf=0x%x) vmInherit=(sh=0x%x,none=0x%x)\n",
+             pPreKr, pPre, pEmpKr, pEmp, (unsigned)(uint8_t)mcEmpPreFault, (unsigned)(uint8_t)mcEmpPostFault,
+             pNvKr, pNv, (unsigned)(uint8_t)mcSh, (unsigned)(uint8_t)mcSurf, inhShare, inhNone];
+            [report appendFormat:@"  mlockPurge: ml=%d purgeKr=0x%x(res=%u,mc=0x%x,b9=0x%02x) setPurge=0x%x | parentEntry=0x%x mapPurg=0x%x\n",
+             mlHold, mlPurgeKr, (unsigned)riMlEmp.pages_resident, (unsigned)(uint8_t)mcMlPreFault, mlReadSh,
+             pSetKr, subKr, pMemKr];
         }
 
         if (shRemapCow) vm_deallocate(mach_task_self(), shRemapCow, 16384);

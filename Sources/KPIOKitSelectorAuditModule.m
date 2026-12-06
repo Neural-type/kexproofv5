@@ -397,7 +397,7 @@
     IOSurfaceRef liveSurf = IOSurfaceCreate((__bridge CFDictionaryRef)sProps);
     uint32_t liveSid = liveSurf ? IOSurfaceGetID(liveSurf) : 0;
 
-    // 1) IOGPU t=1 connected probe (sel[28], sel[41], post-call mapMemory, sid sweep)
+    // 1) IOGPU t=1 connected probe (sel[28], sel[41], post-call mapMemory, sid sweep, multi-size structs & scalars)
     CFMutableDictionaryRef gpuMatch = io->matching("IOGPU");
     kp_io_service_t gpuSvc = gpuMatch ? io->getMatchingService(0, gpuMatch) : 0;
     kp_io_connect_t gpuConn = 0;
@@ -427,6 +427,7 @@
 
         NSMutableArray<NSString *> *sidHits = [NSMutableArray array];
         NSMutableArray<NSString *> *st64Hits = [NSMutableArray array];
+        NSMutableArray<NSString *> *richHits = [NSMutableArray array];
         if (liveSid) {
             struct { uint32_t sc; size_t st; } os[] = { {0,0}, {1,0}, {2,0}, {0,16}, {0,64} };
             uint8_t gpuIn64[64] = {0};
@@ -460,14 +461,58 @@
                     }
                 }
             }
+            // Sweep 2..4 scalar counts and varied struct input sizes (16..256B) on IOGPU t=1
+            uint64_t scArgs[4] = { (uint64_t)liveSid, g28a[1], 0, 0 };
+            size_t inSizes[] = { 16, 24, 32, 48, 80, 96, 128, 256 };
+            struct { uint32_t sc; size_t st; } richOut[] = { {1,0}, {2,0}, {0,16}, {0,64}, {0,128}, {0,256}, {0,0} };
+            uint8_t inDyn[256] = {0};
+            memcpy(inDyn, &liveSid, sizeof(liveSid));
+            memcpy(inDyn + 8, &g28a[1], sizeof(uint64_t));
+            for (uint32_t sel = 0; sel <= 55; sel++) {
+                if (sel == 28 || sel == 34 || sel == 41) continue;
+                BOOL hit = NO;
+                for (uint32_t scCnt = 2; scCnt <= 4 && !hit; scCnt++) {
+                    for (size_t oi = 0; oi < sizeof(richOut) / sizeof(richOut[0]); oi++) {
+                        uint64_t ob[4] = {0};
+                        uint8_t sb[256] = {0};
+                        uint32_t oc = richOut[oi].sc;
+                        size_t stc = richOut[oi].st;
+                        kern_return_t r = io->callMethod(gpuConn, sel, scArgs, scCnt, NULL, 0,
+                                                         oc ? ob : NULL, oc ? &oc : NULL,
+                                                         stc ? sb : NULL, stc ? &stc : NULL);
+                        if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                            [richHits addObject:[NSString stringWithFormat:@"%u(%usc)=0x%x(sc=%u,st=%zu)", sel, scCnt, r, oc, stc]];
+                            hit = YES;
+                            break;
+                        }
+                    }
+                }
+                for (size_t si = 0; si < sizeof(inSizes) / sizeof(inSizes[0]) && !hit; si++) {
+                    for (size_t oi = 0; oi < sizeof(richOut) / sizeof(richOut[0]); oi++) {
+                        uint64_t ob[4] = {0};
+                        uint8_t sb[256] = {0};
+                        uint32_t oc = richOut[oi].sc;
+                        size_t stc = richOut[oi].st;
+                        kern_return_t r = io->callMethod(gpuConn, sel, NULL, 0, inDyn, inSizes[si],
+                                                         oc ? ob : NULL, oc ? &oc : NULL,
+                                                         stc ? sb : NULL, stc ? &stc : NULL);
+                        if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                            [richHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(sc=%u,st=%zu)", sel, inSizes[si], r, oc, stc]];
+                            hit = YES;
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        [report appendFormat:@"  IOGPU t=1(sid=%u): sel28a=0x%x[0x%llx,0x%llx] sel28b=0x%x[0x%llx,0x%llx] sel41=(0:0x%x,sid:0x%x) postMap=[%@] sidHits=[%@] st64Hits=[%@]\n",
+        [report appendFormat:@"  IOGPU t=1(sid=%u): sel28a=0x%x[0x%llx,0x%llx] sel28b=0x%x[0x%llx,0x%llx] sel41=(0:0x%x,sid:0x%x) postMap=[%@] sidHits=[%@] st64Hits=[%@] richHits=[%@]\n",
          liveSid, k28a, g28a[0], g28a[1], k28b, g28b[0], g28b[1], k41_0, k41_s,
          gpuMaps.count ? [gpuMaps componentsJoinedByString:@","] : @"none",
          [sidHits componentsJoinedByString:@","],
-         [st64Hits componentsJoinedByString:@","]];
+         [st64Hits componentsJoinedByString:@","],
+         richHits.count ? [richHits componentsJoinedByString:@","] : @"none"];
 
-        // Metal framework baseline + sel[28] counter check
+        // Metal framework + command buffer commit on IOSurface-backed texture
         void *mtlFw = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
         typedef id (*KPMtlDefaultDevFn)(void);
         KPMtlDefaultDevFn mtlCreate = mtlFw ? (KPMtlDefaultDevFn)dlsym(mtlFw, "MTLCreateSystemDefaultDevice") : NULL;
@@ -485,11 +530,41 @@
                 mtlTex = ((id (*)(id, SEL, id, IOSurfaceRef, NSUInteger))[mtlDev methodForSelector:newTexIoSel])(mtlDev, newTexIoSel, desc, liveSurf, 0);
             }
         }
+        BOOL cmdDone = NO;
+        NSInteger cmdStatus = -1;
+        SEL bufLenSel = NSSelectorFromString(@"newBufferWithLength:options:");
+        id mtlBuf = (mtlDev && [mtlDev respondsToSelector:bufLenSel]) ? ((id (*)(id, SEL, NSUInteger, NSUInteger))[mtlDev methodForSelector:bufLenSel])(mtlDev, bufLenSel, 16384, 0) : nil;
+        if (mtlQ && mtlBuf) {
+            SEL cbSel = NSSelectorFromString(@"commandBuffer");
+            SEL blitSel = NSSelectorFromString(@"blitCommandEncoder");
+            SEL fillSel = NSSelectorFromString(@"fillBuffer:range:value:");
+            SEL endEncSel = NSSelectorFromString(@"endEncoding");
+            SEL commitSel = NSSelectorFromString(@"commit");
+            SEL waitSel = NSSelectorFromString(@"waitUntilCompleted");
+            SEL stSel = NSSelectorFromString(@"status");
+            id cb = [mtlQ respondsToSelector:cbSel] ? ((id (*)(id, SEL))[mtlQ methodForSelector:cbSel])(mtlQ, cbSel) : nil;
+            id enc = (cb && [cb respondsToSelector:blitSel]) ? ((id (*)(id, SEL))[cb methodForSelector:blitSel])(cb, blitSel) : nil;
+            if (enc && [enc respondsToSelector:fillSel] && [enc respondsToSelector:endEncSel]) {
+                ((void (*)(id, SEL, id, NSRange, uint8_t))[enc methodForSelector:fillSel])(enc, fillSel, mtlBuf, NSMakeRange(0, 64), 0x5E);
+                ((void (*)(id, SEL))[enc methodForSelector:endEncSel])(enc, endEncSel);
+            }
+            if (cb && [cb respondsToSelector:commitSel]) {
+                ((void (*)(id, SEL))[cb methodForSelector:commitSel])(cb, commitSel);
+                if ([cb respondsToSelector:waitSel]) {
+                    ((void (*)(id, SEL))[cb methodForSelector:waitSel])(cb, waitSel);
+                }
+                if ([cb respondsToSelector:stSel]) {
+                    cmdStatus = ((NSInteger (*)(id, SEL))[cb methodForSelector:stSel])(cb, stSel);
+                }
+                cmdDone = YES;
+            }
+        }
         uint64_t g28c[2] = {0};
         uint32_t c28c = 2;
         kern_return_t k28c = io->callMethod(gpuConn, 28, NULL, 0, NULL, 0, g28c, &c28c, NULL, NULL);
-        [report appendFormat:@"  Metal(dev=%@ queue=%d ioTex=%d) postSel28=0x%x[0x%llx,0x%llx]\n",
-         mtlDev ? NSStringFromClass([mtlDev class]) : @"nil", mtlQ != nil, mtlTex != nil, k28c, g28c[0], g28c[1]];
+        [report appendFormat:@"  Metal(dev=%@ queue=%d ioTex=%d cmd=%d(st=%ld)) postSel28=0x%x[0x%llx,0x%llx]\n",
+         mtlDev ? NSStringFromClass([mtlDev class]) : @"nil", mtlQ != nil, mtlTex != nil, cmdDone, (long)cmdStatus, k28c, g28c[0], g28c[1]];
+        mtlBuf = nil;
         mtlTex = nil;
         mtlQ = nil;
         mtlDev = nil;
@@ -518,12 +593,40 @@
         }
         uint64_t sidArg = (uint64_t)liveSid;
         uint64_t sid2[2] = { (uint64_t)liveSid, 0 };
+        uint64_t sid2_1[2] = { (uint64_t)liveSid, 1 };
         uint64_t o36[2] = {0}; uint32_t c36 = 2;
         kern_return_t k30 = io->callMethod(srConn2, 30, &sidArg, 1, NULL, 0, NULL, NULL, NULL, NULL);
         kern_return_t k36 = io->callMethod(srConn2, 36, &sidArg, 1, NULL, 0, o36, &c36, NULL, NULL);
         kern_return_t k37 = io->callMethod(srConn2, 37, sid2, 2, NULL, 0, NULL, NULL, NULL, NULL);
-        [report appendFormat:@"  IOSurfaceRoot t=0 map=[%@] sel30=0x%x sel36=0x%x[0x%llx,0x%llx] sel37=0x%x\n",
-         srMaps.count ? [srMaps componentsJoinedByString:@","] : @"none", k30, k36, o36[0], o36[1], k37];
+        kern_return_t k37_1 = io->callMethod(srConn2, 37, sid2_1, 2, NULL, 0, NULL, NULL, NULL, NULL);
+        NSMutableArray<NSString *> *srRichHits = [NSMutableArray array];
+        uint8_t srDyn[256] = {0};
+        if (liveSid) memcpy(srDyn, &liveSid, sizeof(liveSid));
+        size_t srInSz[] = { 16, 24, 32, 48, 80, 96, 128, 256 };
+        struct { uint32_t sc; size_t st; } srOut[] = { {1,0}, {2,0}, {0,16}, {0,64}, {0,128}, {0,256}, {0,0} };
+        for (uint32_t sel = 0; sel <= 47; sel++) {
+            if (sel == 1 || sel == 19 || sel == 30 || sel == 32 || sel == 36 || sel == 37) continue;
+            BOOL hit = NO;
+            for (size_t si = 0; si < sizeof(srInSz) / sizeof(srInSz[0]) && !hit; si++) {
+                for (size_t oi = 0; oi < sizeof(srOut) / sizeof(srOut[0]); oi++) {
+                    uint64_t ob[4] = {0};
+                    uint8_t sb[256] = {0};
+                    uint32_t oc = srOut[oi].sc;
+                    size_t stc = srOut[oi].st;
+                    kern_return_t r = io->callMethod(srConn2, sel, NULL, 0, srDyn, srInSz[si],
+                                                     oc ? ob : NULL, oc ? &oc : NULL,
+                                                     stc ? sb : NULL, stc ? &stc : NULL);
+                    if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
+                        [srRichHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(sc=%u,st=%zu)", sel, srInSz[si], r, oc, stc]];
+                        hit = YES;
+                        break;
+                    }
+                }
+            }
+        }
+        [report appendFormat:@"  IOSurfaceRoot t=0 map=[%@] sel30=0x%x sel36=0x%x[0x%llx,0x%llx] sel37=(0x%x,0x%x) rich=[%@]\n",
+         srMaps.count ? [srMaps componentsJoinedByString:@","] : @"none", k30, k36, o36[0], o36[1], k37, k37_1,
+         srRichHits.count ? [srRichHits componentsJoinedByString:@","] : @"none"];
         io->serviceClose(srConn2);
     }
     if (srSvc2) io->objectRelease(srSvc2);
