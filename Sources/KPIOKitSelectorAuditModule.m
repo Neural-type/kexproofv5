@@ -190,7 +190,6 @@
     }
 
     io->serviceClose(conn);
-    io->objectRelease(svc);
 
     NSMutableString *line = [NSMutableString string];
     [line appendFormat:@"  %-24s t=%u svcCls=%@ ucCls=%@ %@\n",
@@ -208,8 +207,9 @@
     if (probeGetters && (strcmp(serviceName, "IOHIDEventService") == 0 ||
                          strcmp(serviceName, "IOGPU") == 0 ||
                          strcmp(serviceName, "AGXAccelerator") == 0 ||
-                         strcmp(serviceName, "AppleM2ScalerCSCDriver") == 0) && ucType <= 2) {
-        // Re-open or test 1-scalar(0) and 64B-struct(0) input shapes up to min(maxSel, 63)
+                         strcmp(serviceName, "AppleM2ScalerCSCDriver") == 0 ||
+                         strcmp(serviceName, "AppleJPEGDriver") == 0) && ucType <= 2) {
+        // Test 1-scalar(0) and 64B-struct(0) input shapes up to min(maxSel, 63) while svc is still retained
         kp_io_connect_t sConn = 0;
         if (io->serviceOpen(svc, mach_task_self(), ucType, &sConn) == KERN_SUCCESS && sConn) {
             NSMutableArray<NSString *> *in1Hits = [NSMutableArray array];
@@ -243,6 +243,7 @@
             }
         }
     }
+    io->objectRelease(svc);
     if (getterSamples.count > 0) {
         [line appendFormat:@"\n    getter_vals: %@", [getterSamples componentsJoinedByString:@" "]];
     }
@@ -338,7 +339,7 @@
                                                         ucType:targets[i].ucType
                                                         maxSel:targets[i].maxSel
                                                   probeGetters:targets[i].getters
-                                                     timeoutMs:2600
+                                                     timeoutMs:3500
                                                            api:io]];
     }
 

@@ -42,6 +42,8 @@ typedef int64_t (*KPXPCDictGetInt64Fn)(xpc_object_t dict, const char *key);
 typedef xpc_type_t (*KPXPCGetTypeFn)(xpc_object_t obj);
 typedef const char *(*KPXPCTypeGetNameFn)(xpc_type_t type);
 typedef char *(*KPXPCCopyDescFn)(xpc_object_t obj);
+typedef xpc_object_t (*KPXPCRetainFn)(xpc_object_t obj);
+typedef void (*KPXPCReleaseFn)(xpc_object_t obj);
 
 typedef struct {
     BOOL ready;
@@ -59,6 +61,8 @@ typedef struct {
     KPXPCGetTypeFn getType;
     KPXPCTypeGetNameFn typeName;
     KPXPCCopyDescFn copyDesc;
+    KPXPCRetainFn retain;
+    KPXPCReleaseFn release;
 } KPXPCAPI;
 
 static const KPXPCAPI *KPGetXPCAPI(void) {
@@ -79,6 +83,8 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         api.getType = (KPXPCGetTypeFn)dlsym(RTLD_DEFAULT, "xpc_get_type");
         api.typeName = (KPXPCTypeGetNameFn)dlsym(RTLD_DEFAULT, "xpc_type_get_name");
         api.copyDesc = (KPXPCCopyDescFn)dlsym(RTLD_DEFAULT, "xpc_copy_description");
+        api.retain = (KPXPCRetainFn)dlsym(RTLD_DEFAULT, "xpc_retain");
+        api.release = (KPXPCReleaseFn)dlsym(RTLD_DEFAULT, "xpc_release");
         api.ready = (api.create && api.setHandler && api.resume && api.cancel &&
                      api.sendWithReply && api.dictCreate && api.getType && api.typeName);
     });
@@ -126,11 +132,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     return [NSString stringWithFormat:@"type=%s %@", tname ?: "?", dstr];
 }
 
-- (NSString *)sendDict:(xpc_object_t)msg onConn:(xpc_connection_t)conn timeoutMs:(int64_t)timeoutMs api:(const KPXPCAPI *)xpc outRawReply:(xpc_object_t _Nullable * _Nullable)outRawReply {
+- (NSString *)sendDict:(xpc_object_t)msg onConn:(xpc_connection_t)conn timeoutMs:(int64_t)timeoutMs api:(const KPXPCAPI *)xpc onRawReply:(void (^ _Nullable)(xpc_object_t reply))onRawReply {
     if (!conn) return @"conn=NULL";
 
     __block NSString *replySummary = @"TIMEOUT";
-    __block xpc_object_t captured = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
     xpc->setHandler(conn, ^(xpc_object_t event) {
@@ -140,20 +145,19 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
 
     dispatch_queue_t rq = dispatch_queue_create("com.stealth.kexproofv5.xpc", DISPATCH_QUEUE_SERIAL);
     xpc->sendWithReply(conn, msg, rq, ^(xpc_object_t reply) {
-        captured = reply;
+        if (onRawReply && reply) onRawReply(reply);
         replySummary = [self formatReply:reply api:xpc];
         dispatch_semaphore_signal(sem);
     });
 
     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeoutMs * NSEC_PER_MSEC));
-    if (outRawReply) *outRawReply = captured;
     xpc->cancel(conn);
     return replySummary;
 }
 
 - (NSString *)sendDict:(xpc_object_t)msg toService:(const char *)name timeoutMs:(int64_t)timeoutMs api:(const KPXPCAPI *)xpc {
     xpc_connection_t conn = xpc->create(name, NULL, 0);
-    return [self sendDict:msg onConn:conn timeoutMs:timeoutMs api:xpc outRawReply:NULL];
+    return [self sendDict:msg onConn:conn timeoutMs:timeoutMs api:xpc onRawReply:nil];
 }
 
 - (NSString *)probeService:(const char *)name note:(const char *)note api:(const KPXPCAPI *)xpc {
@@ -225,22 +229,29 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
         xpc_object_t cm1 = xpc->dictCreate(NULL, NULL, 0);
         xpc->dictSetString(cm1, "op", "ping");
         xpc_connection_t cmConn = xpc->create("com.apple.coremedia.mediaplaybackd.bytestream.xpc", NULL, 0);
-        xpc_object_t cmRaw = nil;
-        NSString *cmReply = [self sendDict:cm1 onConn:cmConn timeoutMs:1200 api:xpc outRawReply:&cmRaw];
-        [report appendFormat:@"  mediaplaybackd [op=ping] -> %@\n", cmReply];
-        if (cmRaw && xpc->dictGetValue && xpc->createFromEndpoint) {
-            xpc_object_t ep = xpc->dictGetValue(cmRaw, ".ProcessStateMonitorEndpoint");
-            int64_t tok = xpc->dictGetInt64 ? xpc->dictGetInt64(cmRaw, ".Token") : -1;
-            int64_t errRet = xpc->dictGetInt64 ? xpc->dictGetInt64(cmRaw, ".ErrorReturn") : 0;
-            const char *epType = (ep && xpc->getType) ? xpc->typeName(xpc->getType(ep)) : "none";
-            [report appendFormat:@"  mediaplaybackd parsed: token=%lld err=%lld epType=%s\n", tok, errRet, epType ?: "?"];
-            if (ep && epType && strcmp(epType, "endpoint") == 0) {
-                xpc_connection_t subConn = xpc->createFromEndpoint(ep);
-                xpc_object_t subPing = xpc->dictCreate(NULL, NULL, 0);
-                xpc->dictSetString(subPing, "kp_probe", "ping");
-                NSString *subReply = [self sendDict:subPing onConn:subConn timeoutMs:1200 api:xpc outRawReply:NULL];
-                [report appendFormat:@"  mediaplaybackd subEndpoint [kp_probe=ping] -> %@\n", subReply];
+        __block xpc_connection_t subConn = NULL;
+        __block int64_t tok = -1;
+        __block int64_t errRet = 0;
+        __block NSString *epTypeStr = @"none";
+        NSString *cmReply = [self sendDict:cm1 onConn:cmConn timeoutMs:1200 api:xpc onRawReply:^(xpc_object_t cmRaw) {
+            if (xpc->dictGetValue && xpc->createFromEndpoint) {
+                xpc_object_t ep = xpc->dictGetValue(cmRaw, ".ProcessStateMonitorEndpoint");
+                tok = xpc->dictGetInt64 ? xpc->dictGetInt64(cmRaw, ".Token") : -1;
+                errRet = xpc->dictGetInt64 ? xpc->dictGetInt64(cmRaw, ".ErrorReturn") : 0;
+                const char *epType = (ep && xpc->getType) ? xpc->typeName(xpc->getType(ep)) : "none";
+                epTypeStr = epType ? [NSString stringWithUTF8String:epType] : @"?";
+                if (ep && epType && strcmp(epType, "endpoint") == 0) {
+                    subConn = xpc->createFromEndpoint(ep);
+                }
             }
+        }];
+        [report appendFormat:@"  mediaplaybackd [op=ping] -> %@\n", cmReply];
+        [report appendFormat:@"  mediaplaybackd parsed: token=%lld err=%lld epType=%@\n", tok, errRet, epTypeStr];
+        if (subConn) {
+            xpc_object_t subPing = xpc->dictCreate(NULL, NULL, 0);
+            xpc->dictSetString(subPing, "kp_probe", "ping");
+            NSString *subReply = [self sendDict:subPing onConn:subConn timeoutMs:1200 api:xpc onRawReply:nil];
+            [report appendFormat:@"  mediaplaybackd subEndpoint [kp_probe=ping] -> %@\n", subReply];
         }
         xpc_object_t cm2 = xpc->dictCreate(NULL, NULL, 0);
         xpc->dictSetString(cm2, "MessageType", "Ping");
@@ -410,25 +421,49 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 dispatch_semaphore_wait(aSem, dispatch_time(DISPATCH_TIME_NOW, 1200 * NSEC_PER_MSEC));
                                 [report appendFormat:@"  GS createAddition=%@\n", addDesc];
                                 if (createdAdd) {
+                                    Class gsAddCls = [createdAdd class];
+                                    unsigned int gaCnt = 0;
+                                    Method *gaMethods = gsAddCls ? class_copyMethodList(gsAddCls, &gaCnt) : NULL;
+                                    NSMutableArray<NSString *> *gaNames = [NSMutableArray array];
+                                    if (gaMethods) {
+                                        for (unsigned int gi = 0; gi < gaCnt && gi < 18; gi++) {
+                                            [gaNames addObject:NSStringFromSelector(method_getName(gaMethods[gi]))];
+                                        }
+                                        free(gaMethods);
+                                    }
+                                    [report appendFormat:@"  GSAddition methods(%u): [%@]\n", gaCnt, [gaNames componentsJoinedByString:@", "]];
+
                                     SEL urlSel = NSSelectorFromString(@"url");
                                     NSURL *addURL = [createdAdd respondsToSelector:urlSel] ? ((NSURL *(*)(id, SEL))[createdAdd methodForSelector:urlSel])(createdAdd, urlSel) : nil;
                                     NSNumber *addSize = nil;
+                                    id sbExt = nil;
                                     @try { addSize = [createdAdd valueForKey:@"size"]; } @catch (NSException *e) { (void)e; }
+                                    @try { sbExt = [createdAdd valueForKey:@"sandboxExtension"]; } @catch (NSException *e) { (void)e; }
                                     struct stat addSt = {0};
                                     int addLs = addURL ? lstat(addURL.fileSystemRepresentation, &addSt) : -1;
-                                    [report appendFormat:@"  GS addMeta: url=%@ sz=%@ lstat=%d(uid=%u,mode=0%o,nlink=%u)\n",
-                                     addURL ? addURL.path : @"nil", addSize ?: @"?", addLs,
+                                    [report appendFormat:@"  GS addMeta: url=%@ sz=%@ sbExt=%@ lstat=%d(uid=%u,mode=0%o,nlink=%u)\n",
+                                     addURL ? addURL.path : @"nil", addSize ?: @"?",
+                                     sbExt ? NSStringFromClass([sbExt class]) : @"nil", addLs,
                                      (unsigned)addSt.st_uid, (unsigned)addSt.st_mode, (unsigned)addSt.st_nlink];
 
                                     SEL repSel = NSSelectorFromString(@"replaceDocumentWithContentsOfAddition:preservingCurrentVersionWithCreationInfo:createdAddition:error:");
                                     if ([allocStore respondsToSelector:repSel]) {
                                         NSError *repErr = nil;
                                         id preservedAdd = nil;
-                                        NSURL *(*rFn)(id, SEL, id, NSDictionary *, id *, NSError **) =
-                                            (NSURL *(*)(id, SEL, id, NSDictionary *, id *, NSError **))[allocStore methodForSelector:repSel];
-                                        NSURL *repURL = rFn(allocStore, repSel, createdAdd, nil, &preservedAdd, &repErr);
-                                        [report appendFormat:@"  GS replaceDoc=%@ err=%@\n",
-                                         repURL ? repURL.path : @"nil", repErr ? repErr.localizedDescription : @"none"];
+                                        BOOL (*rFn)(id, SEL, id, NSDictionary *, id *, NSError **) =
+                                            (BOOL (*)(id, SEL, id, NSDictionary *, id *, NSError **))[allocStore methodForSelector:repSel];
+                                        NSDictionary *presInfo = @{
+                                            @"kGSAdditionName": @"kp_prev1",
+                                            @"kGSAdditionNameSpace": @"com.apple.documentversions"
+                                        };
+                                        BOOL repOk = rFn(allocStore, repSel, createdAdd, presInfo, &preservedAdd, &repErr);
+                                        NSURL *presURL = (preservedAdd && [preservedAdd respondsToSelector:urlSel]) ?
+                                            ((NSURL *(*)(id, SEL))[preservedAdd methodForSelector:urlSel])(preservedAdd, urlSel) : nil;
+                                        [report appendFormat:@"  GS replaceDoc=%@ preserved=%@(url=%@) err=%@\n",
+                                         repOk ? @"YES" : @"NO",
+                                         preservedAdd ? [preservedAdd description] : @"nil",
+                                         presURL ? presURL.path : @"nil",
+                                         repErr ? repErr.localizedDescription : @"none"];
                                     }
                                 }
 
@@ -667,6 +702,41 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
     }
     [report appendFormat:@"  sb=0 Frameworks: CoreMedia=%p(FigBS=%p) MediaToolbox=%p(FigBSF=%p) MobileAsset=%p(classes=%u:[%@])\n",
      cmFw, figCreate, mtFw, figXpc, maFw, maCnt, [maSample componentsJoinedByString:@","]];
+
+    // Inspect MAAssetQuery methods & run a benign query against com.apple.mobileassetd
+    Class maQueryCls = NSClassFromString(@"MAAssetQuery");
+    if (maQueryCls) {
+        unsigned int mqCnt = 0;
+        Method *mqMethods = class_copyMethodList(maQueryCls, &mqCnt);
+        NSMutableArray<NSString *> *mqNames = [NSMutableArray array];
+        if (mqMethods) {
+            for (unsigned int qi = 0; qi < mqCnt && qi < 12; qi++) {
+                [mqNames addObject:NSStringFromSelector(method_getName(mqMethods[qi]))];
+            }
+            free(mqMethods);
+        }
+        [report appendFormat:@"  MAAssetQuery methods(%u): [%@]\n", mqCnt, [mqNames componentsJoinedByString:@", "]];
+        SEL initTypeSel = NSSelectorFromString(@"initWithType:");
+        SEL queryMetaSel = NSSelectorFromString(@"queryMetaData:");
+        if ([maQueryCls instancesRespondToSelector:initTypeSel] && [maQueryCls instancesRespondToSelector:queryMetaSel]) {
+            id qInst = [maQueryCls alloc];
+            id (*initFn)(id, SEL, NSString *) = (id (*)(id, SEL, NSString *))[qInst methodForSelector:initTypeSel];
+            qInst = initFn(qInst, initTypeSel, @"com.apple.MobileAsset.Font7");
+            if (qInst) {
+                __block NSString *maRes = @"TIMEOUT";
+                dispatch_semaphore_t maSem = dispatch_semaphore_create(0);
+                void (*qFn)(id, SEL, void (^)(NSInteger)) = (void (*)(id, SEL, void (^)(NSInteger)))[qInst methodForSelector:queryMetaSel];
+                qFn(qInst, queryMetaSel, ^(NSInteger result) {
+                    NSArray *results = nil;
+                    @try { results = [qInst valueForKey:@"results"]; } @catch (NSException *e) { (void)e; }
+                    maRes = [NSString stringWithFormat:@"res=%ld count=%lu", (long)result, (unsigned long)results.count];
+                    dispatch_semaphore_signal(maSem);
+                });
+                dispatch_semaphore_wait(maSem, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
+                [report appendFormat:@"  MAAssetQuery(Font7): %@\n", maRes];
+            }
+        }
+    }
 
     Class mcmAppCls = NSClassFromString(@"MCMAppDataContainer");
     if (mcmAppCls) {

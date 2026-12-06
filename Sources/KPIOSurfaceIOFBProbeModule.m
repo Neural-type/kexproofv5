@@ -230,11 +230,17 @@
                  [nzHits componentsJoinedByString:@","]];
             }
 
-            // Probe IOSurfaceRoot 1-scalar & 2-scalar signatures using non-existent sid=0x7FFFFFFF
+            // Probe IOSurfaceRoot 1-scalar & 2-scalar signatures using real surfaceID (non-destructive, excluding release=sel[1])
+            IOSurfaceRef probeSurf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+            uint32_t realSid = probeSurf ? IOSurfaceGetID(probeSurf) : 0x7FFFFFFFU;
             NSMutableArray<NSString *> *s1Hits = [NSMutableArray array];
             NSMutableArray<NSString *> *s2Hits = [NSMutableArray array];
+            NSMutableArray<NSString *> *stHits = [NSMutableArray array];
+            uint8_t inSt64[64] = {0};
+            memcpy(inSt64, &realSid, sizeof(realSid));
             for (uint32_t sel = 0; sel <= 47; sel++) {
-                uint64_t in1 = 0x7FFFFFFFULL;
+                if (sel == 1) continue; // skip release_surface selector on active handle
+                uint64_t in1 = (uint64_t)realSid;
                 uint64_t outBuf[4] = {0};
                 uint32_t outCnt = 4;
                 uint8_t stBuf[256] = {0};
@@ -243,16 +249,26 @@
                 if (r1 != (kern_return_t)0xe00002c2 && r1 != (kern_return_t)0xe00002c7) {
                     [s1Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r1, outCnt, stCnt]];
                 }
-                uint64_t in2[2] = { 0x7FFFFFFFULL, 0 };
+                uint64_t in2[2] = { (uint64_t)realSid, 0 };
                 outCnt = 4;
                 stCnt = sizeof(stBuf);
                 kern_return_t r2 = io->callMethod(srConn, sel, in2, 2, NULL, 0, outBuf, &outCnt, stBuf, &stCnt);
                 if (r2 != (kern_return_t)0xe00002c2 && r2 != (kern_return_t)0xe00002c7) {
                     [s2Hits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, r2, outCnt, stCnt]];
                 }
+                outCnt = 4;
+                stCnt = sizeof(stBuf);
+                kern_return_t rs = io->callMethod(srConn, sel, NULL, 0, inSt64, sizeof(inSt64), outBuf, &outCnt, stBuf, &stCnt);
+                if (rs != (kern_return_t)0xe00002c2 && rs != (kern_return_t)0xe00002c7) {
+                    [stHits addObject:[NSString stringWithFormat:@"%u=0x%x(sc=%u,st=%zu)", sel, rs, outCnt, stCnt]];
+                }
             }
-            [report appendFormat:@"  IOSurfaceRoot(sid=0x7fffffff) 1-sc=[%@] 2-sc=[%@]\n",
-             [s1Hits componentsJoinedByString:@","], [s2Hits componentsJoinedByString:@","]];
+            if (probeSurf) CFRelease(probeSurf);
+            [report appendFormat:@"  IOSurfaceRoot(sid=%u) 1-sc=[%@] 2-sc=[%@] st64=[%@]\n",
+             realSid,
+             [s1Hits componentsJoinedByString:@","],
+             [s2Hits componentsJoinedByString:@","],
+             [stHits componentsJoinedByString:@","]];
             io->serviceClose(srConn);
         }
         if (srSvc) io->objectRelease(srSvc);

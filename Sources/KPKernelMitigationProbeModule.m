@@ -3,6 +3,7 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <dlfcn.h>
 #import <mach/mach.h>
+#import <sys/mman.h>
 #import <sys/sysctl.h>
 #import <unistd.h>
 
@@ -309,6 +310,40 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
         kern_return_t srProtRoKr = (srRemap != 0) ? vm_protect(mach_task_self(), srRemap, 16384, FALSE, VM_PROT_READ) : KERN_INVALID_ADDRESS;
         kern_return_t srProtRwKr = (srRemap != 0) ? vm_protect(mach_task_self(), srRemap, 16384, FALSE, VM_PROT_READ | VM_PROT_WRITE) : KERN_INVALID_ADDRESS;
 
+        // Inspect vm_region_64, vm_purgable_control, mincore, and vm_copy across IOSurface & shared aliases
+        void (^describeRegion)(vm_address_t, NSMutableArray<NSString *> *, const char *) = ^(vm_address_t vma, NSMutableArray<NSString *> *outArr, const char *tag) {
+            if (!vma) {
+                [outArr addObject:[NSString stringWithFormat:@"%s=nil", tag]];
+                return;
+            }
+            vm_address_t qa = vma;
+            vm_size_t qs = 0;
+            vm_region_extended_info_data_t qi = {0};
+            mach_msg_type_number_t qc = VM_REGION_EXTENDED_INFO_COUNT;
+            mach_port_t qo = MACH_PORT_NULL;
+            kern_return_t qk = vm_region_64(mach_task_self(), &qa, &qs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&qi, &qc, &qo);
+            if (qo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), qo);
+            int pState = -1;
+            kern_return_t pk = vm_purgable_control(mach_task_self(), vma, VM_PURGABLE_GET_STATE, &pState);
+            char mcVec = -1;
+            int mcRc = mincore((const void *)vma, 16384, &mcVec);
+            [outArr addObject:[NSString stringWithFormat:@"%s(qk=0x%x,sm=%u,ref=%u,ext=%u,res=%u,purg=0x%x/%d,mc=%d/0x%x)",
+                               tag, qk, (unsigned)qi.share_mode, (unsigned)qi.ref_count,
+                               (unsigned)qi.external_pager, (unsigned)qi.pages_resident,
+                               pk, pState, mcRc, (unsigned)(uint8_t)mcVec]];
+        };
+        NSMutableArray<NSString *> *regDetails = [NSMutableArray array];
+        describeRegion((vm_address_t)(uintptr_t)sBase, regDetails, "sBase");
+        describeRegion(shAddr, regDetails, "shAddr");
+        describeRegion(srRemap, regDetails, "srRemap");
+        describeRegion(cpRoAddr, regDetails, "cpRo");
+
+        vm_address_t vcDst = 0;
+        kern_return_t vcAlloc = vm_allocate(mach_task_self(), &vcDst, 16384, VM_FLAGS_ANYWHERE);
+        kern_return_t vcKr = (vcAlloc == KERN_SUCCESS && vcDst) ? vm_copy(mach_task_self(), (vm_address_t)(uintptr_t)sBase, 16384, vcDst) : vcAlloc;
+        uint8_t vcByte1 = (vcKr == KERN_SUCCESS && vcDst) ? ((volatile uint8_t *)vcDst)[1] : 0;
+        if (vcDst) vm_deallocate(mach_task_self(), vcDst, 16384);
+
         // 2-page (32768B) IOSurface offset=16384 memory entry & vm_map boundary check
         NSDictionary *s2Props = @{
             (__bridge NSString *)kIOSurfaceWidth: @128,
@@ -366,6 +401,8 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          shMekr, shMapKr, shSurfPost, shCowKr, shCowSurfPost, zwpKr, postDontneedByte, postZwpByte];
         [report appendFormat:@"  surf2Page: me0=0x%x me1Off16k=0x%x mapOff16k=0x%x page1Surf=0x%02x | srProt(RO=0x%x,RW=0x%x)\n",
          p2Me0, p2Me1, p2Map1, p2Page1Surf, srProtRoKr, srProtRwKr];
+        [report appendFormat:@"  vmCopy(surf->anon): kr=0x%x byte1=0x%02x\n  aliasMeta: %@\n",
+         vcKr, vcByte1, [regDetails componentsJoinedByString:@" "]];
         [report appendFormat:@"  extRemap(copy=1): kr=0x%x(cur=0x%x max=0x%x) regionExt=0x%x(sm=%u ref=%u res=%u prot=0x%x)\n",
          erkr, eCur, eMax, qekr, (unsigned)extInfo.share_mode, (unsigned)extInfo.ref_count,
          (unsigned)extInfo.pages_resident, (unsigned)extInfo.protection];
