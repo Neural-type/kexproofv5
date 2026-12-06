@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 #import <mach/mach.h>
 #import <mach-o/getsect.h>
 #import <mach-o/loader.h>

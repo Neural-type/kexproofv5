@@ -2477,13 +2477,25 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 [report appendFormat:@"  GSProtocol hintDocIDCreation sig: %s\n", hintMd.types ?: "none"];
                                 id docIdObj2 = nil;
                                 @try { docIdObj2 = [xpcStore valueForKey:@"documentID"]; } @catch (NSException *exDoc) { (void)exDoc; }
+                                typedef id (*KPGSIfaceFn3)(void);
+                                KPGSIfaceFn3 gsIfaceFn3 = (KPGSIfaceFn3)dlsym(RTLD_DEFAULT, "GSDaemonInterface");
+                                id nsIface = (gsIfaceFn3 ? gsIfaceFn3() : nil) ?: [ifaceCls interfaceWithProtocol:gsProto];
+                                if (!gsIfaceFn3 || !gsIfaceFn3()) {
+                                    @try {
+                                        NSMutableSet *nsReplyCls = [replyClasses mutableCopy];
+                                        Class gsAddCls2 = NSClassFromString(@"GSAddition");
+                                        if (gsAddCls2) [nsReplyCls addObject:gsAddCls2];
+                                        [nsIface setClasses:nsReplyCls forSelector:listStSel2 argumentIndex:0 ofReply:YES];
+                                        [nsIface setClasses:nsReplyCls forSelector:listStSel2 argumentIndex:1 ofReply:YES];
+                                    } @catch (NSException *exIf) { (void)exIf; }
+                                }
                                 // Test hintDocIDCreationForFileHandle: on a fresh temp file
                                 NSString *hintTmpP = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_hint_%d.txt", getpid()]];
                                 [@"hint_body" writeToFile:hintTmpP atomically:YES encoding:NSUTF8StringEncoding error:nil];
                                 NSFileHandle *hintFh = [NSFileHandle fileHandleForReadingAtPath:hintTmpP];
                                 if (hintFh && hintMd.name != NULL) {
                                     id nxHint = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
-                                    [nxHint setRemoteObjectInterface:openIface];
+                                    [nxHint setRemoteObjectInterface:nsIface];
                                     __block NSString *hSt = @"LIVE";
                                     dispatch_semaphore_t hSem = dispatch_semaphore_create(0);
                                     [nxHint setInterruptionHandler:^{ hSt = @"INTERRUPTED"; dispatch_semaphore_signal(hSem); }];
@@ -2506,7 +2518,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 NSArray<NSString *> *extraNs = @[ @"com.apple.FileProvider", @"com.apple.bird", @"com.apple.DocumentManager" ];
                                 for (NSString *ns in extraNs) {
                                     id nxNs = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
-                                    [nxNs setRemoteObjectInterface:openIface];
+                                    [nxNs setRemoteObjectInterface:nsIface];
                                     __block NSString *nsSt = @"LIVE", *nsRes = @"WAIT";
                                     __block NSNumber *nsSid = nil;
                                     dispatch_semaphore_t nsOpenSem = dispatch_semaphore_create(0);
