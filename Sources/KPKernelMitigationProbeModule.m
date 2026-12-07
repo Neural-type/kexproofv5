@@ -1760,11 +1760,38 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             if (pA[1] >= 0) close(pA[1]);
             if (pB[0] >= 0) close(pB[0]);
             if (pB[1] >= 0) close(pB[1]);
+
+            // Non-SCM_RIGHTS cmsghdr variants (uipc_send old#12342 diff in 27.2)
+            uint8_t cbufBadT[CMSG_SPACE(sizeof(int))];
+            memset(cbufBadT, 0, sizeof(cbufBadT));
+            struct cmsghdr *cmBadT = (struct cmsghdr *)cbufBadT;
+            cmBadT->cmsg_level = SOL_SOCKET;
+            cmBadT->cmsg_type = 2;
+            cmBadT->cmsg_len = CMSG_LEN(sizeof(int));
+            struct msghdr msgBadT;
+            memset(&msgBadT, 0, sizeof(msgBadT));
+            msgBadT.msg_iov = &iovB;
+            msgBadT.msg_iovlen = 1;
+            msgBadT.msg_control = cbufBadT;
+            msgBadT.msg_controllen = sizeof(cbufBadT);
+            errno = 0;
+            ssize_t badTypeRc = sendmsg(batchSp[0], &msgBadT, 0);
+            int badTypeErr = (badTypeRc >= 0) ? 0 : errno;
+
+            cmBadT->cmsg_level = 0;
+            cmBadT->cmsg_type = SCM_RIGHTS;
+            errno = 0;
+            ssize_t badLvlRc = sendmsg(batchSp[0], &msgBadT, 0);
+            int badLvlErr = (badLvlRc >= 0) ? 0 : errno;
+
             close(batchSp[0]);
             close(batchSp[1]);
+            [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd | batch=%d sentB=%zd badT=%zd(%d) badL=%zd(%d))\n",
+             spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc, batchRc, sentBatch, badTypeRc, badTypeErr, badLvlRc, badLvlErr];
+        } else {
+            [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd | batch=%d sentB=%zd)\n",
+             spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc, batchRc, sentBatch];
         }
-        [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd | batch=%d sentB=%zd)\n",
-         spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc, batchRc, sentBatch];
     }
 
     [report appendString:@"\n--- Phase 3C: vm_remap Flag Boundary Check (27.0.1 vs 27.2) ---\n"];
@@ -1914,6 +1941,39 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             }
             [report appendFormat:@"  vm_ro_msync: roOvw=0x%x(%x/%x) msync=[sync=%d(%d),inv=%d(%d),huge=%d(%d)]\n",
              roOvwKr, roC, roM, msSyncRc, msSyncErr, msInvRc, msInvErr, msBadRc, msBadErr];
+
+            // Multi-page VM_FLAGS_OVERWRITE failure path (vm_map_remap old#2990 sp+0x70 cleanup diff in 27.2)
+            vm_address_t ovSrc2 = 0, ovDst2 = 0;
+            kern_return_t ovFailKr = (kern_return_t)0xdead;
+            kern_return_t ovRegKr = (kern_return_t)0xdead;
+            vm_prot_t ovC2 = 0, ovM2 = 0;
+            uint32_t ovSm = 0, ovRef = 0;
+            vm_size_t ovRegSz = 0;
+            if (vm_allocate(mach_task_self(), &ovSrc2, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS &&
+                vm_allocate(mach_task_self(), &ovDst2, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+                *(volatile uint8_t *)ovSrc2 = 0x6A;
+                *(volatile uint8_t *)(ovSrc2 + vrSz) = 0x6B;
+                *(volatile uint8_t *)ovDst2 = 0x7A;
+                // Seal page 1 of src to VM_PROT_READ only, request VM_PROT_NONE->RW or deallocate page 1 of dst to trigger mid-overwrite error
+                vm_deallocate(mach_task_self(), ovDst2 + vrSz, vrSz);
+                ovFailKr = vm_remap(mach_task_self(), &ovDst2, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
+                                    mach_task_self(), ovSrc2, FALSE, &ovC2, &ovM2, VM_INHERIT_NONE);
+                vm_address_t rAddr = ovDst2;
+                vm_region_basic_info_data_64_t rInfo;
+                mach_msg_type_number_t rCnt = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t rObj = MACH_PORT_NULL;
+                ovRegKr = vm_region_64(mach_task_self(), &rAddr, &ovRegSz, VM_REGION_BASIC_INFO_64,
+                                       (vm_region_info_t)&rInfo, &rCnt, &rObj);
+                if (ovRegKr == KERN_SUCCESS) {
+                    ovSm = rInfo.shared;
+                    ovRef = rInfo.reserved;
+                    if (rObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), rObj);
+                }
+            }
+            if (ovSrc2) vm_deallocate(mach_task_self(), ovSrc2, vrSz * 2);
+            if (ovDst2) vm_deallocate(mach_task_self(), ovDst2, vrSz);
+            [report appendFormat:@"  vm_remap_ovw_fail: kr=0x%x(%x/%x) reg=(0x%x,sz=0x%lx,sh=%u,res=%u)\n",
+             ovFailKr, ovC2, ovM2, ovRegKr, (unsigned long)ovRegSz, ovSm, ovRef];
 
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
@@ -2120,16 +2180,63 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
         if (nfd >= 0 && necpActionFn && addRc >= 0) {
             necpActionFn(nfd, 2 /* REMOVE */, cid, sizeof(cid), NULL, 0);
         }
+        // Malformed TLV length + UDP endpoint checks (27.0.1 lacks necp_set_socket_resolver_signature_from_parameters; new in 27.2)
+        int badTlv0Rc = -1, badTlv0Err = 0, badTlvBigRc = -1, badTlvBigErr = 0;
+        int udpAddRc = -1, udpAddErr = 0, udpResRc = -1, udpResErr = 0, udpNexRc = -1, udpNexErr = 0;
+        if (nfd >= 0 && necpActionFn) {
+            uuid_t badCid0 = {0}, badCidBig = {0}, udpCid = {0};
+            uint8_t bad0[16] = {0};
+            bad0[0] = 0xcb;
+            errno = 0;
+            badTlv0Rc = necpActionFn(nfd, 1, badCid0, sizeof(badCid0), bad0, 8);
+            badTlv0Err = (badTlv0Rc >= 0) ? 0 : errno;
+            if (badTlv0Rc >= 0) necpActionFn(nfd, 2, badCid0, sizeof(badCid0), NULL, 0);
+
+            uint8_t badBig[16] = {0};
+            badBig[0] = 0xcb;
+            uint32_t bigLen = 0xfffffff0U;
+            memcpy(badBig + 1, &bigLen, 4);
+            errno = 0;
+            badTlvBigRc = necpActionFn(nfd, 1, badCidBig, sizeof(badCidBig), badBig, sizeof(badBig));
+            badTlvBigErr = (badTlvBigRc >= 0) ? 0 : errno;
+            if (badTlvBigRc >= 0) necpActionFn(nfd, 2, badCidBig, sizeof(badCidBig), NULL, 0);
+
+            uint8_t udpBuf[128] = {0};
+            size_t uPos = 0;
+            struct sockaddr_in uLsa, uRsa;
+            memset(&uLsa, 0, sizeof(uLsa));
+            uLsa.sin_len = sizeof(uLsa); uLsa.sin_family = AF_INET; uLsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            memset(&uRsa, 0, sizeof(uRsa));
+            uRsa.sin_len = sizeof(uRsa); uRsa.sin_family = AF_INET; uRsa.sin_port = htons(53); uRsa.sin_addr.s_addr = htonl(0x01010101U);
+            uint32_t uLen = 28, pLenU = 1;
+            udpBuf[uPos++] = 200; memcpy(udpBuf + uPos, &uLen, 4); uPos += 4; memcpy(udpBuf + uPos, &uLsa, sizeof(uLsa)); uPos += 28;
+            udpBuf[uPos++] = 201; memcpy(udpBuf + uPos, &uLen, 4); uPos += 4; memcpy(udpBuf + uPos, &uRsa, sizeof(uRsa)); uPos += 28;
+            udpBuf[uPos++] = 230; memcpy(udpBuf + uPos, &pLenU, 4); uPos += 4; udpBuf[uPos++] = IPPROTO_UDP;
+            errno = 0;
+            udpAddRc = necpActionFn(nfd, 1, udpCid, sizeof(udpCid), udpBuf, uPos);
+            udpAddErr = (udpAddRc >= 0) ? 0 : errno;
+            if (udpAddRc >= 0) {
+                uint8_t uRes[256] = {0}, uNex[64] = {0};
+                errno = 0;
+                udpResRc = necpActionFn(nfd, 4, udpCid, sizeof(udpCid), uRes, sizeof(uRes));
+                udpResErr = (udpResRc >= 0) ? 0 : errno;
+                errno = 0;
+                udpNexRc = necpActionFn(nfd, 6, udpCid, sizeof(udpCid), uNex, sizeof(uNex));
+                udpNexErr = (udpNexRc >= 0) ? 0 : errno;
+                necpActionFn(nfd, 2, udpCid, sizeof(udpCid), NULL, 0);
+            }
+        }
         if (nfd >= 0) close(nfd);
         [report appendFormat:@"  necp: syms=(%d,%d) open=(fd=%d,e=%d) add=(%d,e=%d,cid0=%02x) acts=[%@] sock=%d(%d) so[0x1111=(%d,%d,g=%d/%d:%02x),0x1120=(%d,%d),0x1109=(%d,%d)]\n",
          necpOpenFn != NULL, necpActionFn != NULL, nfd, nErr, addRc, addErr, cid[0],
          [actRes componentsJoinedByString:@","],
          sockRc, sockErr, soUuidRc, soUuidErr, gUuidRc, gUuidErr, gotUuid[0],
          soListenRc, soListenErr, soAttrRc, soAttrErr];
-        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@]\n",
+        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@] | tlvBad=[z=%d(%d),big=%d(%d)] udp=[add=%d(%d),res=%d(%d),nex=%d(%d)]\n",
          epAddRc, epAddErr, epResLen, epResErr, epResTag, epFlowRc, epFlowErr, epNex16Rc, epNex16Err,
          epNex64Rc, epNex64Err, epRemFlowRc, epRemFlowErr, epListenRc, epListenErr, epConnRc, epConnErr,
-         [epActs componentsJoinedByString:@","]];
+         [epActs componentsJoinedByString:@","],
+         badTlv0Rc, badTlv0Err, badTlvBigRc, badTlvBigErr, udpAddRc, udpAddErr, udpResRc, udpResErr, udpNexRc, udpNexErr];
     }
 
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
