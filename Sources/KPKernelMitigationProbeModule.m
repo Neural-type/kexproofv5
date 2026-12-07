@@ -5,6 +5,7 @@
 #import <dlfcn.h>
 #import <mach/mach.h>
 #import <sys/mman.h>
+#import <sys/socket.h>
 #import <sys/stat.h>
 #import <sys/sysctl.h>
 #import <fcntl.h>
@@ -1647,6 +1648,120 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
         mach_port_destroy(mach_task_self(), qport);
     } else {
         [report appendFormat:@"  mach_port_allocate failed: 0x%x\n", palloc];
+    }
+
+    [report appendString:@"\n--- Phase 3B: AF_UNIX SCM_RIGHTS & unp_gc / fg_removeuipc Boundary ---\n"];
+    {
+        int sv[2] = { -1, -1 };
+        int spRc = socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+        int spErr = (spRc == 0) ? 0 : errno;
+        ssize_t sent1 = -1, recv1 = -1, sentCyc = -1;
+        int rxFd = -1, peekFlags = 0;
+        if (spRc == 0) {
+            int pfd[2] = { -1, -1 };
+            pipe(pfd);
+            uint8_t cbuf[CMSG_SPACE(sizeof(int) * 2)];
+            memset(cbuf, 0, sizeof(cbuf));
+            char data1 = 'K';
+            struct iovec iov1 = { .iov_base = &data1, .iov_len = 1 };
+            struct msghdr msg1;
+            memset(&msg1, 0, sizeof(msg1));
+            msg1.msg_iov = &iov1;
+            msg1.msg_iovlen = 1;
+            msg1.msg_control = cbuf;
+            msg1.msg_controllen = CMSG_SPACE(sizeof(int));
+            struct cmsghdr *cm1 = CMSG_FIRSTHDR(&msg1);
+            cm1->cmsg_level = SOL_SOCKET;
+            cm1->cmsg_type = SCM_RIGHTS;
+            cm1->cmsg_len = CMSG_LEN(sizeof(int));
+            int sendFd = (pfd[0] >= 0) ? pfd[0] : sv[0];
+            memcpy(CMSG_DATA(cm1), &sendFd, sizeof(int));
+            sent1 = sendmsg(sv[0], &msg1, 0);
+            if (pfd[0] >= 0) close(pfd[0]);
+            if (pfd[1] >= 0) close(pfd[1]);
+
+            uint8_t rcbuf[CMSG_SPACE(sizeof(int) * 4)];
+            memset(rcbuf, 0, sizeof(rcbuf));
+            char rdata = 0;
+            struct iovec riov = { .iov_base = &rdata, .iov_len = 1 };
+            struct msghdr rmsg;
+            memset(&rmsg, 0, sizeof(rmsg));
+            rmsg.msg_iov = &riov;
+            rmsg.msg_iovlen = 1;
+            rmsg.msg_control = rcbuf;
+            rmsg.msg_controllen = sizeof(rcbuf);
+            recv1 = recvmsg(sv[1], &rmsg, 0);
+            peekFlags = rmsg.msg_flags;
+            struct cmsghdr *rcm = CMSG_FIRSTHDR(&rmsg);
+            if (rcm && rcm->cmsg_level == SOL_SOCKET && rcm->cmsg_type == SCM_RIGHTS &&
+                rcm->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                memcpy(&rxFd, CMSG_DATA(rcm), sizeof(int));
+                if (rxFd >= 0) close(rxFd);
+            }
+            close(sv[0]);
+            close(sv[1]);
+        }
+        // Closed self-referential socketpair cycle to exercise unp_gc / fg_removeuipc
+        int cyc[2] = { -1, -1 };
+        int cycRc = socketpair(AF_UNIX, SOCK_STREAM, 0, cyc);
+        if (cycRc == 0) {
+            uint8_t cbuf2[CMSG_SPACE(sizeof(int) * 2)];
+            memset(cbuf2, 0, sizeof(cbuf2));
+            char data2 = 'G';
+            struct iovec iov2 = { .iov_base = &data2, .iov_len = 1 };
+            struct msghdr msg2;
+            memset(&msg2, 0, sizeof(msg2));
+            msg2.msg_iov = &iov2;
+            msg2.msg_iovlen = 1;
+            msg2.msg_control = cbuf2;
+            msg2.msg_controllen = CMSG_SPACE(sizeof(int) * 2);
+            struct cmsghdr *cm2 = CMSG_FIRSTHDR(&msg2);
+            cm2->cmsg_level = SOL_SOCKET;
+            cm2->cmsg_type = SCM_RIGHTS;
+            cm2->cmsg_len = CMSG_LEN(sizeof(int) * 2);
+            memcpy(CMSG_DATA(cm2), cyc, sizeof(int) * 2);
+            sentCyc = sendmsg(cyc[0], &msg2, 0);
+            close(cyc[0]);
+            close(cyc[1]);
+        }
+        [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd)\n",
+         spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc];
+    }
+
+    [report appendString:@"\n--- Phase 3C: vm_remap Flag Boundary Check (27.0.1 vs 27.2) ---\n"];
+    {
+        vm_address_t vrSrc = 0;
+        kern_return_t vrAlloc = vm_allocate(mach_task_self(), &vrSrc, ps, VM_FLAGS_ANYWHERE);
+        if (vrAlloc == KERN_SUCCESS && vrSrc) {
+            *(volatile uint8_t *)vrSrc = 0x5A;
+            vm_protect(mach_task_self(), vrSrc, ps, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+            const int flagList[6] = {
+                VM_FLAGS_ANYWHERE,
+                VM_FLAGS_ANYWHERE | 0x20,      /* RESILIENT_CODESIGN */
+                VM_FLAGS_ANYWHERE | 0x40,      /* RESILIENT_MEDIA */
+                VM_FLAGS_ANYWHERE | 0x100,     /* bit 8 */
+                VM_FLAGS_ANYWHERE | 0x4000,    /* OVERWRITE */
+                VM_FLAGS_ANYWHERE | 0x100000   /* RETURN_DATA_ADDR */
+            };
+            const char *flagNames[6] = { "any", "resCS", "resMed", "bit8", "ovw", "retData" };
+            NSMutableArray<NSString *> *vrOut = [NSMutableArray array];
+            for (int fi = 0; fi < 6; fi++) {
+                vm_address_t dst = 0;
+                kern_return_t dkr = KERN_SUCCESS;
+                if (flagList[fi] & 0x4000) {
+                    dkr = vm_allocate(mach_task_self(), &dst, ps, VM_FLAGS_ANYWHERE);
+                }
+                vm_prot_t rc = 0, rm = 0;
+                kern_return_t rkr = (dkr == KERN_SUCCESS) ?
+                    vm_remap(mach_task_self(), &dst, ps, 0, flagList[fi], mach_task_self(), vrSrc, FALSE, &rc, &rm, VM_INHERIT_NONE) : dkr;
+                [vrOut addObject:[NSString stringWithFormat:@"%s=0x%x(%x/%x)", flagNames[fi], rkr, rc, rm]];
+                if (dst && (rkr == KERN_SUCCESS || (flagList[fi] & 0x4000))) {
+                    vm_deallocate(mach_task_self(), dst, ps);
+                }
+            }
+            [report appendFormat:@"  vm_remap_flags: [%@]\n", [vrOut componentsJoinedByString:@", "]];
+            vm_deallocate(mach_task_self(), vrSrc, ps);
+        }
     }
 
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
