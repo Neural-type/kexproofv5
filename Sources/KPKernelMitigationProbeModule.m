@@ -5,9 +5,12 @@
 #import <dlfcn.h>
 #import <mach/mach.h>
 #import <netinet/in.h>
+#import <net/if.h>
 #import <arpa/inet.h>
 #import <sys/ioctl.h>
 #import <sys/mman.h>
+#import <sys/mount.h>
+#import <sys/resource.h>
 #import <sys/socket.h>
 #import <sys/stat.h>
 #import <sys/sysctl.h>
@@ -2063,6 +2066,91 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             [report appendFormat:@"  vm_remap_ovw_cases: wired=(ml=%d,kr=0x%x:%x/%x,reg=0x%x) splitNone=(kr=0x%x:%x/%x,rcs=0x%x:%x/%x,b=0x%02x)\n",
              wMlock, wKr, wC, wM, wRegKr, spOvwKr, spC, spM, spRcsKr, spC2, spM2, spDstByte];
 
+            // Probe VM_FLAGS_PERMANENT (0x10000) and RLIMIT_AS failure paths in vm_map_remap (old#2990 sp+0x70 cleanup diff)
+            IOSurfaceRef leakSurf = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                (id)kIOSurfaceWidth: @64,
+                (id)kIOSurfaceHeight: @128,
+                (id)kIOSurfaceBytesPerElement: @4,
+                (id)kIOSurfaceAllocSize: @(vrSz * 2)
+            });
+            kern_return_t permAllocKr = (kern_return_t)0xdead, permOvwKr = (kern_return_t)0xdead, rlimOvwKr = (kern_return_t)0xdead;
+            uint32_t refPre = 0, refPostPerm = 0, refPostRlim = 0;
+            int rlimRc = -1, rlimErr = 0;
+            if (leakSurf) {
+                IOSurfaceLock(leakSurf, 0, NULL);
+                void *lBase = IOSurfaceGetBaseAddress(leakSurf);
+                if (lBase) memset(lBase, 0x51, vrSz * 2);
+                IOSurfaceUnlock(leakSurf, 0, NULL);
+
+                vm_address_t lSrc = 0;
+                vm_prot_t lC = 0, lM = 0;
+                kern_return_t lMapKr = lBase ?
+                    vm_remap(mach_task_self(), &lSrc, vrSz * 2, 0, VM_FLAGS_ANYWHERE,
+                             mach_task_self(), (vm_address_t)lBase, FALSE, &lC, &lM, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+                if (lMapKr == KERN_SUCCESS && lSrc) {
+                    vm_region_extended_info_data_t rei0 = {0};
+                    vm_address_t ra0 = lSrc; vm_size_t rs0 = 0;
+                    mach_msg_type_number_t rc0 = VM_REGION_EXTENDED_INFO_COUNT;
+                    mach_port_t ro0 = MACH_PORT_NULL;
+                    if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                        refPre = rei0.ref_count;
+                        if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                    }
+
+                    vm_address_t permDst = 0;
+                    permAllocKr = vm_allocate(mach_task_self(), &permDst, vrSz, VM_FLAGS_ANYWHERE | 0x10000 /* VM_FLAGS_PERMANENT */);
+                    if (permAllocKr == KERN_SUCCESS && permDst) {
+                        for (int pi = 0; pi < 5; pi++) {
+                            vm_prot_t pC = 0, pM = 0;
+                            vm_address_t pTarget = permDst;
+                            permOvwKr = vm_remap(mach_task_self(), &pTarget, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                                 mach_task_self(), lSrc, FALSE, &pC, &pM, VM_INHERIT_NONE);
+                            if (permOvwKr == KERN_SUCCESS) break;
+                        }
+                        ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                        if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                            refPostPerm = rei0.ref_count;
+                            if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                        }
+                    }
+
+                    vm_address_t rDst = 0;
+                    if (vm_allocate(mach_task_self(), &rDst, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && rDst) {
+                        vm_deallocate(mach_task_self(), rDst + vrSz, vrSz);
+                        struct rlimit oldLim = {0, 0};
+                        if (getrlimit(RLIMIT_AS, &oldLim) == 0) {
+                            struct rlimit tightLim = { (rlim_t)vrSz, oldLim.rlim_max };
+                            errno = 0;
+                            rlimRc = setrlimit(RLIMIT_AS, &tightLim);
+                            rlimErr = (rlimRc == 0) ? 0 : errno;
+                            if (rlimRc == 0) {
+                                for (int ri = 0; ri < 5; ri++) {
+                                    vm_prot_t rC2 = 0, rM2 = 0;
+                                    vm_address_t rTarget = rDst;
+                                    rlimOvwKr = vm_remap(mach_task_self(), &rTarget, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
+                                                         mach_task_self(), lSrc, FALSE, &rC2, &rM2, VM_INHERIT_NONE);
+                                    if (rlimOvwKr == KERN_SUCCESS) break;
+                                }
+                                setrlimit(RLIMIT_AS, &oldLim);
+                            }
+                        }
+                        ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                        if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                            refPostRlim = rei0.ref_count;
+                            if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                        }
+                        vm_deallocate(mach_task_self(), rDst, vrSz);
+                    }
+                    vm_deallocate(mach_task_self(), lSrc, vrSz * 2);
+                }
+                CFRelease(leakSurf);
+            }
+            struct statfs sfs;
+            memset(&sfs, 0, sizeof(sfs));
+            statfs(NSTemporaryDirectory().fileSystemRepresentation, &sfs);
+            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) tmpfs=(%s)\n",
+             permAllocKr, permOvwKr, refPre, refPostPerm, rlimRc, rlimErr, rlimOvwKr, refPostRlim, sfs.f_fstypename];
+
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
     }
@@ -2254,6 +2342,8 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
 
                 int csfd = socket(AF_INET, SOCK_STREAM, 0);
                 int postConnRes = -1, postConnResErr = 0, postConnUpd = -1, postConnUpdErr = 0;
+                int postFlowRc = -1, postFlowErr = 0, postNexRc = -1, postNexErr = 0;
+                NSMutableString *post4Hex = [NSMutableString stringWithString:@"none"];
                 if (csfd >= 0) {
                     int nb = fcntl(csfd, F_GETFL, 0);
                     if (nb >= 0) fcntl(csfd, F_SETFL, nb | O_NONBLOCK);
@@ -2265,13 +2355,32 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     errno = 0;
                     postConnRes = necpActionFn(nfd, 4, cid2, sizeof(cid2), pcBuf, sizeof(pcBuf));
                     postConnResErr = (postConnRes >= 0) ? 0 : errno;
+                    if (postConnRes > 0) {
+                        [post4Hex setString:@""];
+                        int dumpLen = (postConnRes > 16) ? 16 : postConnRes;
+                        for (int bi = 0; bi < dumpLen; bi++) {
+                            [post4Hex appendFormat:@"%02x", pcBuf[bi]];
+                        }
+                    }
                     errno = 0;
                     postConnUpd = necpActionFn(nfd, 5, cid2, sizeof(cid2), pcBuf, sizeof(pcBuf));
                     postConnUpdErr = (postConnUpd >= 0) ? 0 : errno;
+
+                    uint8_t pfBuf[64] = {0};
+                    errno = 0;
+                    postFlowRc = necpActionFn(nfd, 17, cid2, sizeof(cid2), pfBuf, sizeof(pfBuf));
+                    postFlowErr = (postFlowRc >= 0) ? 0 : errno;
+
+                    uint8_t pnBuf[64] = {0};
+                    errno = 0;
+                    postNexRc = necpActionFn(nfd, 6, cid2, sizeof(cid2), pnBuf, sizeof(pnBuf));
+                    postNexErr = (postNexRc >= 0) ? 0 : errno;
                     close(csfd);
                 }
-                [epActs addObject:[NSString stringWithFormat:@"post4=%d(%d)", postConnRes, postConnResErr]];
+                [epActs addObject:[NSString stringWithFormat:@"post4=%d(%d:%@)", postConnRes, postConnResErr, post4Hex]];
                 [epActs addObject:[NSString stringWithFormat:@"post5=%d(%d)", postConnUpd, postConnUpdErr]];
+                [epActs addObject:[NSString stringWithFormat:@"post17=%d(%d)", postFlowRc, postFlowErr]];
+                [epActs addObject:[NSString stringWithFormat:@"post6=%d(%d)", postNexRc, postNexErr]];
                 necpActionFn(nfd, 2 /* REMOVE */, cid2, sizeof(cid2), NULL, 0);
             }
         }
@@ -2281,6 +2390,9 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
         // Malformed TLV length + UDP endpoint checks (27.0.1 lacks necp_set_socket_resolver_signature_from_parameters; new in 27.2)
         int badTlv0Rc = -1, badTlv0Err = 0, badTlvBigRc = -1, badTlvBigErr = 0;
         int udpAddRc = -1, udpAddErr = 0, udpResRc = -1, udpResErr = 0, udpNexRc = -1, udpNexErr = 0;
+        int udpPostFlowRc = -1, udpPostFlowErr = 0, udpPostNexRc = -1, udpPostNexErr = 0;
+        int mc4AddRc = -1, mc4AddErr = 0, mc4DropRc = -1, mc4DropErr = 0;
+        int mc6JoinRc = -1, mc6JoinErr = 0, mc6LeaveRc = -1, mc6LeaveErr = 0;
         if (nfd >= 0 && necpActionFn) {
             uuid_t badCid0 = {0}, badCidBig = {0}, udpCid = {0};
             uint8_t bad0[16] = {0};
@@ -2321,7 +2433,51 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                 errno = 0;
                 udpNexRc = necpActionFn(nfd, 6, udpCid, sizeof(udpCid), uNex, sizeof(uNex));
                 udpNexErr = (udpNexRc >= 0) ? 0 : errno;
+
+                int usfd = socket(AF_INET, SOCK_DGRAM, 0);
+                if (usfd >= 0) {
+                    setsockopt(usfd, SOL_SOCKET, 0x1111, udpCid, sizeof(udpCid));
+                    connect(usfd, (struct sockaddr *)&uRsa, sizeof(uRsa));
+                    uint8_t ufBuf[64] = {0}, unBuf[64] = {0};
+                    errno = 0;
+                    udpPostFlowRc = necpActionFn(nfd, 17, udpCid, sizeof(udpCid), ufBuf, sizeof(ufBuf));
+                    udpPostFlowErr = (udpPostFlowRc >= 0) ? 0 : errno;
+                    errno = 0;
+                    udpPostNexRc = necpActionFn(nfd, 6, udpCid, sizeof(udpCid), unBuf, sizeof(unBuf));
+                    udpPostNexErr = (udpPostNexRc >= 0) ? 0 : errno;
+                    close(usfd);
+                }
                 necpActionFn(nfd, 2, udpCid, sizeof(udpCid), NULL, 0);
+            }
+        }
+        {
+            int m4 = socket(AF_INET, SOCK_DGRAM, 0);
+            if (m4 >= 0) {
+                struct ip_mreq mr4;
+                memset(&mr4, 0, sizeof(mr4));
+                inet_pton(AF_INET, "224.0.0.251", &mr4.imr_multiaddr);
+                mr4.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
+                errno = 0;
+                mc4AddRc = setsockopt(m4, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr4, sizeof(mr4));
+                mc4AddErr = (mc4AddRc == 0) ? 0 : errno;
+                errno = 0;
+                mc4DropRc = setsockopt(m4, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mr4, sizeof(mr4));
+                mc4DropErr = (mc4DropRc == 0) ? 0 : errno;
+                close(m4);
+            }
+            int m6 = socket(AF_INET6, SOCK_DGRAM, 0);
+            if (m6 >= 0) {
+                struct ipv6_mreq mr6;
+                memset(&mr6, 0, sizeof(mr6));
+                inet_pton(AF_INET6, "ff02::fb", &mr6.ipv6mr_multiaddr);
+                mr6.ipv6mr_interface = if_nametoindex("lo0");
+                errno = 0;
+                mc6JoinRc = setsockopt(m6, IPPROTO_IPV6, IPV6_JOIN_GROUP, &mr6, sizeof(mr6));
+                mc6JoinErr = (mc6JoinRc == 0) ? 0 : errno;
+                errno = 0;
+                mc6LeaveRc = setsockopt(m6, IPPROTO_IPV6, IPV6_LEAVE_GROUP, &mr6, sizeof(mr6));
+                mc6LeaveErr = (mc6LeaveRc == 0) ? 0 : errno;
+                close(m6);
             }
         }
         if (nfd >= 0) close(nfd);
@@ -2330,11 +2486,13 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          [actRes componentsJoinedByString:@","],
          sockRc, sockErr, soUuidRc, soUuidErr, gUuidRc, gUuidErr, gotUuid[0],
          soListenRc, soListenErr, soAttrRc, soAttrErr];
-        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@] | tlvBad=[z=%d(%d),big=%d(%d)] udp=[add=%d(%d),res=%d(%d),nex=%d(%d)]\n",
+        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@] | tlvBad=[z=%d(%d),big=%d(%d)] udp=[add=%d(%d),res=%d(%d),nex=%d(%d),pf=%d(%d),pn=%d(%d)] mcast=[v4=%d(%d)/%d(%d),v6=%d(%d)/%d(%d)]\n",
          epAddRc, epAddErr, epResLen, epResErr, epResTag, epFlowRc, epFlowErr, epNex16Rc, epNex16Err,
          epNex64Rc, epNex64Err, epRemFlowRc, epRemFlowErr, epListenRc, epListenErr, epConnRc, epConnErr,
          [epActs componentsJoinedByString:@","],
-         badTlv0Rc, badTlv0Err, badTlvBigRc, badTlvBigErr, udpAddRc, udpAddErr, udpResRc, udpResErr, udpNexRc, udpNexErr];
+         badTlv0Rc, badTlv0Err, badTlvBigRc, badTlvBigErr, udpAddRc, udpAddErr, udpResRc, udpResErr, udpNexRc, udpNexErr,
+         udpPostFlowRc, udpPostFlowErr, udpPostNexRc, udpPostNexErr,
+         mc4AddRc, mc4AddErr, mc4DropRc, mc4DropErr, mc6JoinRc, mc6JoinErr, mc6LeaveRc, mc6LeaveErr];
     }
 
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
