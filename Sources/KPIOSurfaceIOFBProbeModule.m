@@ -469,7 +469,7 @@
                                 __block atomic_int gate = 0;
                                 dispatch_group_async(rGrp, rQ, ^{
                                     uint64_t rRef[2] = { 0x4b50373500000001ULL + (uint64_t)ri, 0 };
-                                    uint64_t rIn[3] = { 0x3344556677889900ULL + (uint64_t)ri, (uint64_t)bSid, 0x2ULL };
+                                    uint64_t rIn[3] = { 0x3344556677889900ULL + (uint64_t)ri, (uint64_t)bSid, 0x99aabbccddeeff00ULL };
                                     atomic_fetch_add_explicit(&gate, 1, memory_order_release);
                                     while (atomic_load_explicit(&gate, memory_order_acquire) < 3) {
                                     }
@@ -483,6 +483,9 @@
                                     while (atomic_load_explicit(&gate, memory_order_acquire) < 3) {
                                     }
                                     if (probeSurfB) {
+                                        uint64_t bUcSc[2] = { (uint64_t)bSid, 0 };
+                                        io->callMethod(srConn, 14, bUcSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                                        io->callMethod(srConn, 15, bUcSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
                                         uint32_t tOldP = 0;
                                         IOSurfaceIncrementUseCount(probeSurfB);
                                         IOSurfaceDecrementUseCount(probeSurfB);
@@ -522,8 +525,11 @@
                                     break;
                                 }
                             }
-                            // Trigger post-close surface transition to verify whether any node survived stop()
+                            // Trigger post-close surface transition (sel=14/15 + userspace) to verify whether any node survived stop()
                             if (probeSurfB) {
+                                uint64_t bUcSc[2] = { (uint64_t)bSid, 0 };
+                                io->callMethod(srConn, 14, bUcSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                                io->callMethod(srConn, 15, bUcSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
                                 uint32_t rOldP = 0;
                                 IOSurfaceIncrementUseCount(probeSurfB);
                                 IOSurfaceDecrementUseCount(probeSurfB);

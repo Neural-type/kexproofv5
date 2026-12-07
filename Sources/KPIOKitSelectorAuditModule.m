@@ -2388,10 +2388,11 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     [report appendFormat:@"  IOGPU spill_iso: [%@]\n", [isoRes componentsJoinedByString:@", "]];
                 }
 
-                // Bounded 12x concurrent IOGPUCommandQueue submit (sel=25 kc_sleep2) vs sel=7 / IOServiceClose (IOGPUFamily old#1040)
+                // Bounded 12x concurrent IOGPUCommandQueue submit (sel=25 kc_sleep2) vs IOServiceClose (6x) / sel=7+close (6x) (IOGPUFamily old#1040)
                 {
-                    int srOk = 0, srInv = 0, srErr = 0;
-                    kern_return_t srFirstErr = KERN_SUCCESS;
+                    int srClsOk = 0, srClsInv = 0, srClsErr = 0;
+                    int srDelOk = 0, srDelInv = 0, srDelErr = 0;
+                    kern_return_t srFirstClsErr = KERN_SUCCESS, srFirstDelErr = KERN_SUCCESS;
                     dispatch_queue_t sQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
                     dispatch_group_t sGrp = dispatch_group_create();
                     for (int sri = 0; sri < 12; sri++) {
@@ -2452,7 +2453,10 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     while (atomic_load_explicit(&sGate, memory_order_acquire) < 2) {
                                     }
                                     if ((sri & 3) == 1) usleep(1);
-                                    thSubKr = io->callMethod(sConn, 25, sSc25, 4, sCbIn, subHitSz, &sOut25, &sOc25, NULL, NULL);
+                                    for (int qbi = 0; qbi < 3; qbi++) {
+                                        kern_return_t bkr = io->callMethod(sConn, 25, sSc25, 4, sCbIn, subHitSz, &sOut25, &sOc25, NULL, NULL);
+                                        if (qbi == 0) thSubKr = bkr;
+                                    }
                                 });
                                 while (atomic_load_explicit(&sGate, memory_order_acquire) < 1) {
                                 }
@@ -2469,13 +2473,14 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 if (sRetKr == KERN_SUCCESS) {
                                     mach_port_deallocate(mach_task_self(), sConn);
                                 }
-                                if (thSubKr == KERN_SUCCESS) {
-                                    srOk++;
-                                } else if (thSubKr == (kern_return_t)0x10000003 || thSubKr == (kern_return_t)0x10000004 || thSubKr == (kern_return_t)0xe00002c0) {
-                                    srInv++;
+                                if (sri & 1) {
+                                    if (thSubKr == KERN_SUCCESS) srDelOk++;
+                                    else if (thSubKr == (kern_return_t)0x10000003 || thSubKr == (kern_return_t)0x10000004 || thSubKr == (kern_return_t)0xe00002c0) srDelInv++;
+                                    else { if (srDelErr == 0) srFirstDelErr = thSubKr; srDelErr++; }
                                 } else {
-                                    if (srErr == 0) srFirstErr = thSubKr;
-                                    srErr++;
+                                    if (thSubKr == KERN_SUCCESS) srClsOk++;
+                                    else if (thSubKr == (kern_return_t)0x10000003 || thSubKr == (kern_return_t)0x10000004 || thSubKr == (kern_return_t)0xe00002c0) srClsInv++;
+                                    else { if (srClsErr == 0) srFirstClsErr = thSubKr; srClsErr++; }
                                 }
                                 free(sCbIn);
                             } else {
@@ -2495,8 +2500,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             KPDeallocateIfSameObj((vm_address_t)sNqOut[0], 0x8000, snqo);
                         }
                     }
-                    [report appendFormat:@"  IOGPU sched_race: [ok=%d,inv=%d,err=%d:0x%x]\n",
-                     srOk, srInv, srErr, srFirstErr];
+                    [report appendFormat:@"  IOGPU sched_race: [cls=(ok=%d,inv=%d,err=%d:0x%x), del=(ok=%d,inv=%d,err=%d:0x%x)]\n",
+                     srClsOk, srClsInv, srClsErr, srFirstClsErr, srDelOk, srDelInv, srDelErr, srFirstDelErr];
                 }
             }
         }
