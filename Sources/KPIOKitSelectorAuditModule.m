@@ -1705,10 +1705,6 @@ static void KPReleaseIOGPUShmem(const KPIOKitAPI *io,
                             }
                             if (cqTmpIn) free(cqTmpIn);
                         }
-                        [c2Res addObject:[NSString stringWithFormat:@"ev26=(kr=0x%x,p=0x%x)", evPortKr, evPort26]];
-                        if (evPort26 != 0) {
-                            mach_port_deallocate(mach_task_self(), (mach_port_t)evPort26);
-                        }
                         // 3) AGX cmd_type=2/3/6/1/7 branch & IKOT 0x26 shared-event probes (fresh cq per test + 0x0c IODataQueue decode)
                         uint32_t evPort26 = 0;
                         kern_return_t evPortKr = (kern_return_t)0xe00002c7;
