@@ -4,6 +4,8 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <dlfcn.h>
 #import <mach/mach.h>
+#import <netinet/in.h>
+#import <arpa/inet.h>
 #import <sys/mman.h>
 #import <sys/socket.h>
 #import <sys/stat.h>
@@ -1725,8 +1727,44 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             close(cyc[0]);
             close(cyc[1]);
         }
-        [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd)\n",
-         spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc];
+        // Unread multi-fd SCM_RIGHTS batch closed on receiver side (fg_removeuipc / sorflush path)
+        int batchSp[2] = { -1, -1 };
+        int batchRc = socketpair(AF_UNIX, SOCK_STREAM, 0, batchSp);
+        ssize_t sentBatch = -1;
+        if (batchRc == 0) {
+            int fds[4] = { -1, -1, -1, -1 };
+            int pA[2] = { -1, -1 }, pB[2] = { -1, -1 };
+            pipe(pA);
+            pipe(pB);
+            fds[0] = (pA[0] >= 0) ? pA[0] : batchSp[0];
+            fds[1] = (pA[1] >= 0) ? pA[1] : batchSp[0];
+            fds[2] = (pB[0] >= 0) ? pB[0] : batchSp[1];
+            fds[3] = (pB[1] >= 0) ? pB[1] : batchSp[1];
+            uint8_t cbufB[CMSG_SPACE(sizeof(int) * 4)];
+            memset(cbufB, 0, sizeof(cbufB));
+            char dataB = 'B';
+            struct iovec iovB = { .iov_base = &dataB, .iov_len = 1 };
+            struct msghdr msgB;
+            memset(&msgB, 0, sizeof(msgB));
+            msgB.msg_iov = &iovB;
+            msgB.msg_iovlen = 1;
+            msgB.msg_control = cbufB;
+            msgB.msg_controllen = CMSG_SPACE(sizeof(int) * 4);
+            struct cmsghdr *cmB = CMSG_FIRSTHDR(&msgB);
+            cmB->cmsg_level = SOL_SOCKET;
+            cmB->cmsg_type = SCM_RIGHTS;
+            cmB->cmsg_len = CMSG_LEN(sizeof(int) * 4);
+            memcpy(CMSG_DATA(cmB), fds, sizeof(int) * 4);
+            sentBatch = sendmsg(batchSp[0], &msgB, 0);
+            if (pA[0] >= 0) close(pA[0]);
+            if (pA[1] >= 0) close(pA[1]);
+            if (pB[0] >= 0) close(pB[0]);
+            if (pB[1] >= 0) close(pB[1]);
+            close(batchSp[0]);
+            close(batchSp[1]);
+        }
+        [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd | batch=%d sentB=%zd)\n",
+         spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc, batchRc, sentBatch];
     }
 
     [report appendString:@"\n--- Phase 3C: vm_remap Flag Boundary Check (27.0.1 vs 27.2) ---\n"];
@@ -1836,6 +1874,47 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
              ovwFixedKr, ovwRc, ovwRm, ovwByte, ovwSrcPost, ovwResCsKr, ovw2Rc, ovw2Rm,
              jitPtr, jitErr, jitRemapKr, jrC, jrM, jitCopyKr, jcC, jcM,
              surfOvwKr, soC, soM, surfOvwAfter, surfBaseAfter];
+
+            // RO/RW overwrite protection check + ubc_msync (MS_INVALIDATE | MS_SYNC) boundary check
+            vm_address_t roSrc = 0, rwDst = 0;
+            kern_return_t roOvwKr = (kern_return_t)0xdead;
+            vm_prot_t roC = 0, roM = 0;
+            if (vm_allocate(mach_task_self(), &roSrc, vrSz, VM_FLAGS_ANYWHERE) == KERN_SUCCESS &&
+                vm_allocate(mach_task_self(), &rwDst, vrSz, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+                *(volatile uint8_t *)roSrc = 0x24;
+                vm_protect(mach_task_self(), roSrc, vrSz, FALSE, VM_PROT_READ);
+                *(volatile uint8_t *)rwDst = 0x12;
+                roOvwKr = vm_remap(mach_task_self(), &rwDst, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                   mach_task_self(), roSrc, FALSE, &roC, &roM, VM_INHERIT_NONE);
+            }
+            if (roSrc) vm_deallocate(mach_task_self(), roSrc, vrSz);
+            if (rwDst) vm_deallocate(mach_task_self(), rwDst, vrSz);
+
+            NSString *msPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"kp5_msync_probe.bin"];
+            int mfd = open(msPath.fileSystemRepresentation, O_CREAT | O_RDWR | O_TRUNC, 0600);
+            int msSyncRc = -1, msSyncErr = 0, msInvRc = -1, msInvErr = 0, msBadRc = -1, msBadErr = 0;
+            if (mfd >= 0) {
+                ftruncate(mfd, (off_t)vrSz);
+                void *mptr = mmap(NULL, vrSz, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+                if (mptr != MAP_FAILED && mptr) {
+                    *(volatile uint8_t *)mptr = 0xA5;
+                    errno = 0;
+                    msSyncRc = msync(mptr, vrSz, MS_SYNC);
+                    msSyncErr = (msSyncRc == 0) ? 0 : errno;
+                    errno = 0;
+                    msInvRc = msync(mptr, vrSz, MS_SYNC | MS_INVALIDATE);
+                    msInvErr = (msInvRc == 0) ? 0 : errno;
+                    errno = 0;
+                    msBadRc = msync(mptr, (size_t)0xfffffffffffff000ULL, MS_SYNC | MS_INVALIDATE);
+                    msBadErr = (msBadRc == 0) ? 0 : errno;
+                    munmap(mptr, vrSz);
+                }
+                close(mfd);
+                unlink(msPath.fileSystemRepresentation);
+            }
+            [report appendFormat:@"  vm_ro_msync: roOvw=0x%x(%x/%x) msync=[sync=%d(%d),inv=%d(%d),huge=%d(%d)]\n",
+             roOvwKr, roC, roM, msSyncRc, msSyncErr, msInvRc, msInvErr, msBadRc, msBadErr];
+
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
     }
@@ -1878,7 +1957,16 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     errno = 0;
                     int rc = necpActionFn(nfd, probeActs[ai], cid, sizeof(cid), actBuf, actBufSz);
                     int ae = (rc >= 0) ? 0 : errno;
-                    [actRes addObject:[NSString stringWithFormat:@"a%u=%d(%d)", probeActs[ai], rc, ae]];
+                    if (probeActs[ai] == 3 && rc > 0) {
+                        int dumpLen = (rc > 16) ? 16 : rc;
+                        NSMutableString *hex = [NSMutableString string];
+                        for (int bi = 0; bi < dumpLen; bi++) {
+                            [hex appendFormat:@"%02x", actBuf[bi]];
+                        }
+                        [actRes addObject:[NSString stringWithFormat:@"a3=%d(0:%@)", rc, hex]];
+                    } else {
+                        [actRes addObject:[NSString stringWithFormat:@"a%u=%d(%d)", probeActs[ai], rc, ae]];
+                    }
                 }
             }
         }
@@ -1912,6 +2000,123 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             soAttrErr = (soAttrRc == 0) ? 0 : errno;
             close(sfd);
         }
+
+        // Full endpoint TLVs: LOCAL_ADDRESS(200,28B), REMOTE_ADDRESS(201,28B), IP_PROTOCOL(230,1B), RESOLVER_SIG(203)
+        int epAddRc = -1, epAddErr = ENOSYS;
+        int epFlowRc = -1, epFlowErr = 0, epNex16Rc = -1, epNex16Err = 0, epNex64Rc = -1, epNex64Err = 0;
+        int epRemFlowRc = -1, epRemFlowErr = 0, epResLen = -1, epResErr = 0;
+        int epListenRc = -1, epListenErr = 0, epConnRc = -1, epConnErr = 0;
+        uint8_t epResTag = 0;
+        NSMutableArray<NSString *> *epActs = [NSMutableArray array];
+        uuid_t cid2;
+        memset(cid2, 0, sizeof(cid2));
+        if (nfd >= 0 && necpActionFn) {
+            uint8_t epBuf[128];
+            memset(epBuf, 0, sizeof(epBuf));
+            size_t pos = 0;
+
+            struct sockaddr_in lsa;
+            memset(&lsa, 0, sizeof(lsa));
+            lsa.sin_len = sizeof(lsa);
+            lsa.sin_family = AF_INET;
+            lsa.sin_port = htons(0);
+            lsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            epBuf[pos++] = 200; // LOCAL_ADDRESS
+            uint32_t lLen = 28;
+            memcpy(epBuf + pos, &lLen, 4); pos += 4;
+            memcpy(epBuf + pos, &lsa, sizeof(lsa)); pos += 28;
+
+            struct sockaddr_in rsa;
+            memset(&rsa, 0, sizeof(rsa));
+            rsa.sin_len = sizeof(rsa);
+            rsa.sin_family = AF_INET;
+            rsa.sin_port = htons(443);
+            rsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            epBuf[pos++] = 201; // REMOTE_ADDRESS
+            uint32_t rLen = 28;
+            memcpy(epBuf + pos, &rLen, 4); pos += 4;
+            memcpy(epBuf + pos, &rsa, sizeof(rsa)); pos += 28;
+
+            epBuf[pos++] = 230; // IP_PROTOCOL (1 byte)
+            uint32_t pLen = 1;
+            memcpy(epBuf + pos, &pLen, 4); pos += 4;
+            epBuf[pos++] = IPPROTO_TCP;
+
+            const char *dom = "kp5.domain.local";
+            uint32_t dLen = (uint32_t)strlen(dom) + 1;
+            epBuf[pos++] = 0xcb; // tag 203
+            memcpy(epBuf + pos, &dLen, 4); pos += 4;
+            memcpy(epBuf + pos, dom, dLen); pos += dLen;
+
+            errno = 0;
+            epAddRc = necpActionFn(nfd, 1 /* ADD */, cid2, sizeof(cid2), epBuf, pos);
+            epAddErr = (epAddRc >= 0) ? 0 : errno;
+
+            if (epAddRc >= 0) {
+                uint8_t rBuf[256] = {0};
+                errno = 0;
+                epResLen = necpActionFn(nfd, 4 /* COPY_RESULT */, cid2, sizeof(cid2), rBuf, sizeof(rBuf));
+                epResErr = (epResLen >= 0) ? 0 : errno;
+                if (epResLen > 0) epResTag = rBuf[0];
+
+                uint8_t fBuf[64] = {0};
+                errno = 0;
+                epFlowRc = necpActionFn(nfd, 17 /* FLOW_ADD */, cid2, sizeof(cid2), fBuf, sizeof(fBuf));
+                epFlowErr = (epFlowRc >= 0) ? 0 : errno;
+
+                uint8_t n16[16] = {0};
+                errno = 0;
+                epNex16Rc = necpActionFn(nfd, 6 /* REQUEST_NEXUS */, cid2, sizeof(cid2), n16, sizeof(n16));
+                epNex16Err = (epNex16Rc >= 0) ? 0 : errno;
+
+                uint8_t n64[64] = {0};
+                errno = 0;
+                epNex64Rc = necpActionFn(nfd, 6 /* REQUEST_NEXUS */, cid2, sizeof(cid2), n64, sizeof(n64));
+                epNex64Err = (epNex64Rc >= 0) ? 0 : errno;
+
+                const uint32_t extraActs[9] = { 7, 12, 13, 20, 21, 22, 23, 24, 27 };
+                for (int ei = 0; ei < 9; ei++) {
+                    uint8_t eBuf[128] = {0};
+                    errno = 0;
+                    int rc = necpActionFn(nfd, extraActs[ei], cid2, sizeof(cid2), eBuf, sizeof(eBuf));
+                    int ee = (rc >= 0) ? 0 : errno;
+                    [epActs addObject:[NSString stringWithFormat:@"a%u=%d(%d)", extraActs[ei], rc, ee]];
+                }
+
+                errno = 0;
+                epRemFlowRc = necpActionFn(nfd, 18 /* FLOW_REMOVE */, cid2, sizeof(cid2), NULL, 0);
+                epRemFlowErr = (epRemFlowRc >= 0) ? 0 : errno;
+
+                int lsfd = socket(AF_INET, SOCK_STREAM, 0);
+                if (lsfd >= 0) {
+                    struct sockaddr_in bsa;
+                    memset(&bsa, 0, sizeof(bsa));
+                    bsa.sin_len = sizeof(bsa);
+                    bsa.sin_family = AF_INET;
+                    bsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    bsa.sin_port = htons(0);
+                    if (bind(lsfd, (struct sockaddr *)&bsa, sizeof(bsa)) == 0) {
+                        listen(lsfd, 1);
+                    }
+                    errno = 0;
+                    epListenRc = setsockopt(lsfd, SOL_SOCKET, 0x1120, cid2, sizeof(cid2));
+                    epListenErr = (epListenRc == 0) ? 0 : errno;
+                    close(lsfd);
+                }
+
+                int csfd = socket(AF_INET, SOCK_STREAM, 0);
+                if (csfd >= 0) {
+                    int nb = fcntl(csfd, F_GETFL, 0);
+                    if (nb >= 0) fcntl(csfd, F_SETFL, nb | O_NONBLOCK);
+                    setsockopt(csfd, SOL_SOCKET, 0x1111, cid2, sizeof(cid2));
+                    errno = 0;
+                    epConnRc = connect(csfd, (struct sockaddr *)&rsa, sizeof(rsa));
+                    epConnErr = (epConnRc == 0) ? 0 : errno;
+                    close(csfd);
+                }
+                necpActionFn(nfd, 2 /* REMOVE */, cid2, sizeof(cid2), NULL, 0);
+            }
+        }
         if (nfd >= 0 && necpActionFn && addRc >= 0) {
             necpActionFn(nfd, 2 /* REMOVE */, cid, sizeof(cid), NULL, 0);
         }
@@ -1921,6 +2126,10 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          [actRes componentsJoinedByString:@","],
          sockRc, sockErr, soUuidRc, soUuidErr, gUuidRc, gUuidErr, gotUuid[0],
          soListenRc, soListenErr, soAttrRc, soAttrErr];
+        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@]\n",
+         epAddRc, epAddErr, epResLen, epResErr, epResTag, epFlowRc, epFlowErr, epNex16Rc, epNex16Err,
+         epNex64Rc, epNex64Err, epRemFlowRc, epRemFlowErr, epListenRc, epListenErr, epConnRc, epConnErr,
+         [epActs componentsJoinedByString:@","]];
     }
 
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
