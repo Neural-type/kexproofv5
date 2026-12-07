@@ -6,6 +6,7 @@
 #import <mach/mach.h>
 #import <netinet/in.h>
 #import <arpa/inet.h>
+#import <sys/ioctl.h>
 #import <sys/mman.h>
 #import <sys/socket.h>
 #import <sys/stat.h>
@@ -1784,10 +1785,39 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             ssize_t badLvlRc = sendmsg(batchSp[0], &msgBadT, 0);
             int badLvlErr = (badLvlRc >= 0) ? 0 : errno;
 
+            int fionAvail = -1;
+            int fionRc = ioctl(batchSp[1], FIONREAD, &fionAvail);
+            uint8_t pCbuf[CMSG_SPACE(sizeof(int) * 4)];
+            memset(pCbuf, 0, sizeof(pCbuf));
+            char pData = 0;
+            struct iovec pIov = { .iov_base = &pData, .iov_len = 1 };
+            struct msghdr pMsg;
+            memset(&pMsg, 0, sizeof(pMsg));
+            pMsg.msg_iov = &pIov;
+            pMsg.msg_iovlen = 1;
+            pMsg.msg_control = pCbuf;
+            pMsg.msg_controllen = sizeof(pCbuf);
+            ssize_t peekRc = recvmsg(batchSp[1], &pMsg, MSG_PEEK);
+            int peekFds = 0;
+            struct cmsghdr *pCm = CMSG_FIRSTHDR(&pMsg);
+            if (pCm && pCm->cmsg_level == SOL_SOCKET && pCm->cmsg_type == SCM_RIGHTS &&
+                pCm->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                peekFds = (int)((pCm->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+                int *pFdArr = (int *)CMSG_DATA(pCm);
+                for (int fi = 0; fi < peekFds && fi < 4; fi++) {
+                    if (pFdArr[fi] >= 0) close(pFdArr[fi]);
+                }
+            }
+            int shutRc = shutdown(batchSp[1], SHUT_RD);
+            errno = 0;
+            ssize_t postShutRc = sendmsg(batchSp[0], &msgB, 0);
+            int postShutErr = (postShutRc >= 0) ? 0 : errno;
+
             close(batchSp[0]);
             close(batchSp[1]);
-            [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd | batch=%d sentB=%zd badT=%zd(%d) badL=%zd(%d))\n",
-             spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc, batchRc, sentBatch, badTypeRc, badTypeErr, badLvlRc, badLvlErr];
+            [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd | batch=%d sentB=%zd badT=%zd(%d) badL=%zd(%d) peek=%zd(q=%d,fds=%d,fion=%d:%d) shut=%d->%zd(%d))\n",
+             spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc, batchRc, sentBatch, badTypeRc, badTypeErr, badLvlRc, badLvlErr,
+             peekRc, pMsg.msg_flags, peekFds, fionRc, fionAvail, shutRc, postShutRc, postShutErr];
         } else {
             [report appendFormat:@"  uipc(sp=%d/%d sent1=%zd recv1=%zd rxFd=%d mflg=0x%x | cyc=%d sentCyc=%zd | batch=%d sentB=%zd)\n",
              spRc, spErr, sent1, recv1, rxFd, peekFlags, cycRc, sentCyc, batchRc, sentBatch];
@@ -1975,6 +2005,64 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             [report appendFormat:@"  vm_remap_ovw_fail: kr=0x%x(%x/%x) reg=(0x%x,sz=0x%lx,sh=%u,res=%u)\n",
              ovFailKr, ovC2, ovM2, ovRegKr, (unsigned long)ovRegSz, ovSm, ovRef];
 
+            // Targeted mid-overwrite failure paths in vm_map_remap (old#2990 sp+0x70 cleanup diff)
+            vm_address_t wSrc = 0, wDst = 0;
+            kern_return_t wKr = (kern_return_t)0xdead, wRegKr = (kern_return_t)0xdead;
+            int wMlock = -1;
+            vm_prot_t wC = 0, wM = 0;
+            if (vm_allocate(mach_task_self(), &wSrc, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS &&
+                vm_allocate(mach_task_self(), &wDst, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+                *(volatile uint8_t *)wSrc = 0x41;
+                *(volatile uint8_t *)(wSrc + vrSz) = 0x42;
+                *(volatile uint8_t *)wDst = 0x51;
+                *(volatile uint8_t *)(wDst + vrSz) = 0x52;
+                wMlock = mlock((void *)(wDst + vrSz), vrSz);
+                wKr = vm_remap(mach_task_self(), &wDst, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
+                               mach_task_self(), wSrc, FALSE, &wC, &wM, VM_INHERIT_NONE);
+                vm_address_t wqa = wDst;
+                vm_size_t wqs = 0;
+                vm_region_basic_info_data_64_t wqi;
+                mach_msg_type_number_t wqc = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t wqo = MACH_PORT_NULL;
+                wRegKr = vm_region_64(mach_task_self(), &wqa, &wqs, VM_REGION_BASIC_INFO_64,
+                                      (vm_region_info_t)&wqi, &wqc, &wqo);
+                if (wqo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), wqo);
+                if (wMlock == 0) munlock((void *)(wDst + vrSz), vrSz);
+            }
+            if (wSrc) vm_deallocate(mach_task_self(), wSrc, vrSz * 2);
+            if (wDst) vm_deallocate(mach_task_self(), wDst, vrSz * 2);
+
+            // Split-protection 2-page source with VM_PROT_NONE on page 1 + IOSurface overwrite
+            vm_address_t spSrc = 0, spDst = 0;
+            kern_return_t spOvwKr = (kern_return_t)0xdead, spRcsKr = (kern_return_t)0xdead;
+            vm_prot_t spC = 0, spM = 0, spC2 = 0, spM2 = 0;
+            uint8_t spDstByte = 0;
+            if (vm_allocate(mach_task_self(), &spSrc, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS &&
+                vm_allocate(mach_task_self(), &spDst, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
+                *(volatile uint8_t *)spSrc = 0x61;
+                *(volatile uint8_t *)spDst = 0x71;
+                *(volatile uint8_t *)(spDst + vrSz) = 0x72;
+                vm_protect(mach_task_self(), spSrc + vrSz, vrSz, FALSE, VM_PROT_NONE);
+                spOvwKr = vm_remap(mach_task_self(), &spDst, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
+                                   mach_task_self(), spSrc, FALSE, &spC, &spM, VM_INHERIT_NONE);
+                spRcsKr = vm_remap(mach_task_self(), &spDst, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4020,
+                                   mach_task_self(), spSrc, FALSE, &spC2, &spM2, VM_INHERIT_NONE);
+                vm_address_t sqa = spDst;
+                vm_size_t sqs = 0;
+                vm_region_basic_info_data_64_t sqi;
+                mach_msg_type_number_t sqc = VM_REGION_BASIC_INFO_COUNT_64;
+                mach_port_t sqo = MACH_PORT_NULL;
+                if (vm_region_64(mach_task_self(), &sqa, &sqs, VM_REGION_BASIC_INFO_64,
+                                 (vm_region_info_t)&sqi, &sqc, &sqo) == KERN_SUCCESS) {
+                    if (sqo != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), sqo);
+                    if (sqi.protection & VM_PROT_READ) spDstByte = *(volatile uint8_t *)spDst;
+                }
+            }
+            if (spSrc) vm_deallocate(mach_task_self(), spSrc, vrSz * 2);
+            if (spDst) vm_deallocate(mach_task_self(), spDst, vrSz * 2);
+            [report appendFormat:@"  vm_remap_ovw_cases: wired=(ml=%d,kr=0x%x:%x/%x,reg=0x%x) splitNone=(kr=0x%x:%x/%x,rcs=0x%x:%x/%x,b=0x%02x)\n",
+             wMlock, wKr, wC, wM, wRegKr, spOvwKr, spC, spM, spRcsKr, spC2, spM2, spDstByte];
+
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
     }
@@ -2134,8 +2222,8 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                 epNex64Rc = necpActionFn(nfd, 6 /* REQUEST_NEXUS */, cid2, sizeof(cid2), n64, sizeof(n64));
                 epNex64Err = (epNex64Rc >= 0) ? 0 : errno;
 
-                const uint32_t extraActs[9] = { 7, 12, 13, 20, 21, 22, 23, 24, 27 };
-                for (int ei = 0; ei < 9; ei++) {
+                const uint32_t extraActs[12] = { 7, 8, 12, 13, 16, 20, 21, 22, 23, 24, 25, 26 };
+                for (int ei = 0; ei < 12; ei++) {
                     uint8_t eBuf[128] = {0};
                     errno = 0;
                     int rc = necpActionFn(nfd, extraActs[ei], cid2, sizeof(cid2), eBuf, sizeof(eBuf));
@@ -2165,6 +2253,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                 }
 
                 int csfd = socket(AF_INET, SOCK_STREAM, 0);
+                int postConnRes = -1, postConnResErr = 0, postConnUpd = -1, postConnUpdErr = 0;
                 if (csfd >= 0) {
                     int nb = fcntl(csfd, F_GETFL, 0);
                     if (nb >= 0) fcntl(csfd, F_SETFL, nb | O_NONBLOCK);
@@ -2172,8 +2261,17 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     errno = 0;
                     epConnRc = connect(csfd, (struct sockaddr *)&rsa, sizeof(rsa));
                     epConnErr = (epConnRc == 0) ? 0 : errno;
+                    uint8_t pcBuf[256] = {0};
+                    errno = 0;
+                    postConnRes = necpActionFn(nfd, 4, cid2, sizeof(cid2), pcBuf, sizeof(pcBuf));
+                    postConnResErr = (postConnRes >= 0) ? 0 : errno;
+                    errno = 0;
+                    postConnUpd = necpActionFn(nfd, 5, cid2, sizeof(cid2), pcBuf, sizeof(pcBuf));
+                    postConnUpdErr = (postConnUpd >= 0) ? 0 : errno;
                     close(csfd);
                 }
+                [epActs addObject:[NSString stringWithFormat:@"post4=%d(%d)", postConnRes, postConnResErr]];
+                [epActs addObject:[NSString stringWithFormat:@"post5=%d(%d)", postConnUpd, postConnUpdErr]];
                 necpActionFn(nfd, 2 /* REMOVE */, cid2, sizeof(cid2), NULL, 0);
             }
         }
