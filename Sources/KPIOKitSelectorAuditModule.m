@@ -35,9 +35,9 @@ static BOOL KPQueryRegionTopObjID(vm_address_t addr, uint32_t *outObjID, vm_size
     mach_port_t obj = MACH_PORT_NULL;
     kern_return_t kr = vm_region_64(mach_task_self(), &qa, &qsz, VM_REGION_TOP_INFO, (vm_region_info_t)&ti, &cnt, &obj);
     if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);
-    if (kr == KERN_SUCCESS && qa == addr) {
+    if (kr == KERN_SUCCESS && qa <= addr && addr < (qa + qsz)) {
         if (outObjID) *outObjID = ti.obj_id;
-        if (outSize) *outSize = qsz;
+        if (outSize) *outSize = (qa + qsz) - addr;
         return YES;
     }
     return NO;

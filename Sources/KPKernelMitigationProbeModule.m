@@ -10,6 +10,7 @@
 #import <sys/sysctl.h>
 #import <fcntl.h>
 #import <unistd.h>
+#import <uuid/uuid.h>
 
 typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 typedef kern_return_t (*KPMakeMemEntry64Fn)(vm_map_t target_task, memory_object_size_t *size, memory_object_offset_t offset, vm_prot_t permission, mach_port_t *object_handle, mach_port_t parent_handle);
@@ -1763,6 +1764,73 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             [report appendFormat:@"  vm_remap_flags: [%@]\n", [vrOut componentsJoinedByString:@", "]];
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
+    }
+
+    [report appendString:@"\n--- Phase 3D: NECP Client & Resolver Signature Surface (27.0.1 vs 27.2) ---\n"];
+    {
+        typedef int (*KPNecpOpenFn)(int flags);
+        typedef int (*KPNecpClientActionFn)(int necp_fd, uint32_t action, uuid_t client_id, size_t client_id_len, uint8_t *buffer, size_t buffer_size);
+        KPNecpOpenFn necpOpenFn = (KPNecpOpenFn)dlsym(RTLD_DEFAULT, "necp_open");
+        KPNecpClientActionFn necpActionFn = (KPNecpClientActionFn)dlsym(RTLD_DEFAULT, "necp_client_action");
+        int nfd = -1, nErr = ENOSYS;
+        if (necpOpenFn) {
+            errno = 0;
+            nfd = necpOpenFn(0);
+            nErr = (nfd >= 0) ? 0 : errno;
+        }
+        int addRc = -1, addErr = ENOSYS, listRc = -1, listErr = ENOSYS;
+        int sockRc = -1, sockErr = 0;
+        int soUuidRc = -1, soUuidErr = 0, soListenRc = -1, soListenErr = 0, soAttrRc = -1, soAttrErr = 0;
+        uuid_t cid;
+        memset(cid, 0, sizeof(cid));
+        if (nfd >= 0 && necpActionFn) {
+            // NECP_CLIENT_ACTION_ADD = 1 with minimal TLV (type=0xcb resolver signature)
+            uint8_t addBuf[32] = {0};
+            addBuf[0] = 0xcb; // NECP_CLIENT_PARAMETER_RESOLVER_TAG
+            uint32_t tlvLen = 8;
+            memcpy(addBuf + 1, &tlvLen, 4);
+            memcpy(addBuf + 5, "kp5test", 7);
+            errno = 0;
+            addRc = necpActionFn(nfd, 1 /* ADD */, cid, sizeof(cid), addBuf, 13);
+            addErr = (addRc >= 0) ? 0 : errno;
+
+            // NECP_CLIENT_ACTION_LIST = 9 (probe list/readback)
+            uint8_t listBuf[64] = {0};
+            errno = 0;
+            listRc = necpActionFn(nfd, 9 /* LIST */, NULL, 0, listBuf, sizeof(listBuf));
+            listErr = (listRc >= 0) ? 0 : errno;
+        }
+        int sfd = socket(AF_INET, SOCK_STREAM, 0);
+        sockErr = (sfd >= 0) ? 0 : errno;
+        sockRc = sfd;
+        if (sfd >= 0) {
+            uuid_t useId;
+            if (addRc >= 0) {
+                memcpy(useId, cid, sizeof(uuid_t));
+            } else {
+                memset(useId, 0x11, sizeof(uuid_t));
+            }
+            errno = 0;
+            soUuidRc = setsockopt(sfd, SOL_SOCKET, 0x1111 /* SO_NECP_CLIENTUUID */, useId, sizeof(useId));
+            soUuidErr = (soUuidRc == 0) ? 0 : errno;
+
+            errno = 0;
+            soListenRc = setsockopt(sfd, SOL_SOCKET, 0x1120 /* SO_NECP_LISTENUUID */, useId, sizeof(useId));
+            soListenErr = (soListenRc == 0) ? 0 : errno;
+
+            const char *attrStr = "kp5.domain=local";
+            errno = 0;
+            soAttrRc = setsockopt(sfd, SOL_SOCKET, 0x1109 /* SO_NECP_ATTRIBUTES */, attrStr, (socklen_t)strlen(attrStr));
+            soAttrErr = (soAttrRc == 0) ? 0 : errno;
+            close(sfd);
+        }
+        if (nfd >= 0 && necpActionFn && addRc >= 0) {
+            necpActionFn(nfd, 2 /* REMOVE */, cid, sizeof(cid), NULL, 0);
+        }
+        if (nfd >= 0) close(nfd);
+        [report appendFormat:@"  necp: syms=(%d,%d) open=(fd=%d,e=%d) add=(%d,e=%d,cid0=%02x) list=(%d,e=%d) sock=%d(%d) so[0x1111=(%d,%d),0x1120=(%d,%d),0x1109=(%d,%d)]\n",
+         necpOpenFn != NULL, necpActionFn != NULL, nfd, nErr, addRc, addErr, cid[0], listRc, listErr,
+         sockRc, sockErr, soUuidRc, soUuidErr, soListenRc, soListenErr, soAttrRc, soAttrErr];
     }
 
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
