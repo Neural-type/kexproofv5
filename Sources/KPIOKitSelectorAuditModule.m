@@ -2452,7 +2452,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     atomic_store_explicit(&sGate, 1, memory_order_release);
                                     while (atomic_load_explicit(&sGate, memory_order_acquire) < 2) {
                                     }
-                                    if ((sri & 3) == 1) usleep(1);
+                                    if ((sri & 3) == 0 || (sri & 3) == 1) usleep(1);
                                     for (int qbi = 0; qbi < 3; qbi++) {
                                         kern_return_t bkr = io->callMethod(sConn, 25, sSc25, 4, sCbIn, subHitSz, &sOut25, &sOc25, NULL, NULL);
                                         if (qbi == 0) thSubKr = bkr;
@@ -2461,7 +2461,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 while (atomic_load_explicit(&sGate, memory_order_acquire) < 1) {
                                 }
                                 atomic_store_explicit(&sGate, 2, memory_order_release);
-                                if ((sri & 3) == 2) usleep(1);
+                                if (((sri >> 1) & 1) != 0) usleep(2);
                                 if (sri & 1) {
                                     uint64_t delSCq = (uint64_t)sCqId;
                                     io->callMethod(sConn, 7, &delSCq, 1, NULL, 0, NULL, NULL, NULL, NULL);

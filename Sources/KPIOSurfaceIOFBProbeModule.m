@@ -434,6 +434,8 @@
                                 uint64_t bLuIn = (uint64_t)bSid;
                                 luOutSz = 0xc68;
                                 bLuKr = io->callMethod(srConnB, 4, &bLuIn, 1, NULL, 0, NULL, NULL, luOut, &luOutSz);
+                                size_t srBLuSz = 0xc68;
+                                io->callMethod(srConn, 4, &bLuIn, 1, NULL, 0, NULL, NULL, luOut, &srBLuSz);
                             }
                             uint64_t bIn[3] = { 0x2233445566778899ULL, (uint64_t)bSid, 0x1ULL };
                             bAddKr = io->callAsyncStructMethod ?
@@ -484,6 +486,8 @@
                                     }
                                     if (probeSurfB) {
                                         uint64_t bUcSc[2] = { (uint64_t)bSid, 0 };
+                                        io->callMethod(rConn, 14, bUcSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                                        io->callMethod(rConn, 15, bUcSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
                                         io->callMethod(srConn, 14, bUcSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
                                         io->callMethod(srConn, 15, bUcSc, 2, NULL, 0, NULL, NULL, NULL, NULL);
                                         uint32_t tOldP = 0;
