@@ -1670,6 +1670,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             uint32_t agxNqSt[6] = { 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU, 0xffffffffU };
             uint64_t nqM0 = 0, nqM1 = 0, nqM2 = 0;
             uint64_t nqQ0 = 0, nqQ1 = 0, nqQ2 = 0;
+            vm_size_t nqRegSz = 0;
             NSMutableArray<NSString *> *c2Res = [NSMutableArray array];
             NSMutableArray<NSString *> *kcRes = [NSMutableArray array];
             if (cqKr == KERN_SUCCESS && cqId != 0) {
@@ -2240,6 +2241,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)cmdShm[0], cmdShm[1], 0x4000, o1);
                     KPReleaseIOGPUShmem(io, gpuConn, (vm_address_t)segShm[0], segShm[1], 0x4000, o2);
                 }
+                if (nqKr == KERN_SUCCESS && nqOut[0]) {
+                    KPQueryRegionTopObjID((vm_address_t)nqOut[0], NULL, &nqRegSz);
+                }
                 if (nqKr == KERN_SUCCESS && nqId != 0) {
                     uint64_t delNqSc = (uint64_t)nqId;
                     io->callMethod(gpuConn, 15, &delNqSc, 1, NULL, 0, NULL, NULL, NULL, NULL);
@@ -2262,10 +2266,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
                 uint64_t delSc = (uint64_t)cqId;
                 io->callMethod(gpuConn, 7, &delSc, 1, NULL, 0, NULL, NULL, NULL, NULL);
-            }
-            vm_size_t nqRegSz = 0;
-            if (nqKr == KERN_SUCCESS && nqOut[0]) {
-                KPQueryRegionTopObjID((vm_address_t)nqOut[0], NULL, &nqRegSz);
             }
             [report appendFormat:@"  IOGPU deep: getters=[s2=0x%x(w=%x,%x,%x),s3=0x%x(0x%llx),s4=0x%x,s5=0x%x,s16=0x%x(0x%llx),s17=0x%x(0x%x),s21=0x%x] sel6(sz=%u,kr=0x%x,qid=%u,shm=0x%llx) sel14(kr=0x%x,nq=%u,shm=0x%llx,reg=0x%lx) sel24=0x%x sel8(t=0x%x,in=%u,out=%u,kr=0x%x,rid=%u) sel25(sz=%u,kr=0x%x,out=0x%llx,agx=[0:%x(0x%x),1:%x(0x%x),2:%x(0x%x),3:%x(0x%x),6:%x(0x%x),7:%x(0x%x)],nqM=[0x%llx,0x%llx,0x%llx],nq=[0x%llx,0x%llx,0x%llx])\n",
              gk2, g2w0, g2w1, g2w2, gk3, gOut3, gk4, gk5, gk16, gOut16, gk17, gOut17, gk21,

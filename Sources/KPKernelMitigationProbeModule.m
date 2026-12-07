@@ -1762,6 +1762,80 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                 }
             }
             [report appendFormat:@"  vm_remap_flags: [%@]\n", [vrOut componentsJoinedByString:@", "]];
+
+            // Fixed-address OVERWRITE (0x4000 without ANYWHERE) and MAP_JIT -> vm_remap checks (27.0.1 vs 27.2)
+            vm_address_t fixedDst = 0;
+            kern_return_t fdAlloc = vm_allocate(mach_task_self(), &fixedDst, vrSz, VM_FLAGS_ANYWHERE);
+            kern_return_t ovwFixedKr = (kern_return_t)0xdead, ovwResCsKr = (kern_return_t)0xdead;
+            vm_prot_t ovwRc = 0, ovwRm = 0, ovw2Rc = 0, ovw2Rm = 0;
+            uint8_t ovwByte = 0, ovwSrcPost = 0;
+            if (fdAlloc == KERN_SUCCESS && fixedDst) {
+                *(volatile uint8_t *)fixedDst = 0x11;
+                ovwFixedKr = vm_remap(mach_task_self(), &fixedDst, vrSz, 0, VM_FLAGS_FIXED | 0x4000 /* OVERWRITE */,
+                                      mach_task_self(), vrSrc, FALSE, &ovwRc, &ovwRm, VM_INHERIT_NONE);
+                if (ovwFixedKr == KERN_SUCCESS) {
+                    ovwByte = *(volatile uint8_t *)fixedDst;
+                    *(volatile uint8_t *)fixedDst = 0x7E;
+                    ovwSrcPost = *(volatile uint8_t *)vrSrc;
+                }
+                ovwResCsKr = vm_remap(mach_task_self(), &fixedDst, vrSz, 0, VM_FLAGS_FIXED | 0x4020 /* OVERWRITE|RES_CS */,
+                                      mach_task_self(), vrSrc, TRUE, &ovw2Rc, &ovw2Rm, VM_INHERIT_NONE);
+                vm_deallocate(mach_task_self(), fixedDst, vrSz);
+            }
+
+            void *jitPtr = mmap(NULL, vrSz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_ANON | MAP_PRIVATE | 0x800 /* MAP_JIT */, -1, 0);
+            int jitErr = (jitPtr == MAP_FAILED) ? errno : 0;
+            kern_return_t jitRemapKr = (kern_return_t)0xdead, jitCopyKr = (kern_return_t)0xdead;
+            vm_prot_t jrC = 0, jrM = 0, jcC = 0, jcM = 0;
+            if (jitPtr != MAP_FAILED && jitPtr) {
+                vm_address_t jDst = 0, jDst2 = 0;
+                jitRemapKr = vm_remap(mach_task_self(), &jDst, vrSz, 0, VM_FLAGS_ANYWHERE | 0x20,
+                                      mach_task_self(), (vm_address_t)jitPtr, FALSE, &jrC, &jrM, VM_INHERIT_NONE);
+                jitCopyKr = vm_remap(mach_task_self(), &jDst2, vrSz, 0, VM_FLAGS_ANYWHERE | 0x20,
+                                     mach_task_self(), (vm_address_t)jitPtr, TRUE, &jcC, &jcM, VM_INHERIT_NONE);
+                if (jDst && jitRemapKr == KERN_SUCCESS) vm_deallocate(mach_task_self(), jDst, vrSz);
+                if (jDst2 && jitCopyKr == KERN_SUCCESS) vm_deallocate(mach_task_self(), jDst2, vrSz);
+                munmap(jitPtr, vrSz);
+            }
+
+            // Overwrite over IOSurface-mapped region (sm=5 external object)
+            NSDictionary *surfOpts = @{
+                (id)kIOSurfaceWidth: @64,
+                (id)kIOSurfaceHeight: @64,
+                (id)kIOSurfaceBytesPerElement: @4,
+                (id)kIOSurfaceAllocSize: @(vrSz)
+            };
+            IOSurfaceRef remSurf = IOSurfaceCreate((__bridge CFDictionaryRef)surfOpts);
+            kern_return_t surfOvwKr = (kern_return_t)0xdead;
+            vm_prot_t soC = 0, soM = 0;
+            uint8_t surfOvwAfter = 0, surfBaseAfter = 0;
+            if (remSurf) {
+                IOSurfaceLock(remSurf, 0, NULL);
+                uint8_t *sb = (uint8_t *)IOSurfaceGetBaseAddress(remSurf);
+                if (sb) *sb = 0x33;
+                IOSurfaceUnlock(remSurf, 0, NULL);
+                vm_address_t surfMapDst = 0;
+                vm_prot_t smC = 0, smM = 0;
+                kern_return_t smKr = vm_remap(mach_task_self(), &surfMapDst, vrSz, 0, VM_FLAGS_ANYWHERE,
+                                              mach_task_self(), (vm_address_t)sb, FALSE, &smC, &smM, VM_INHERIT_NONE);
+                if (smKr == KERN_SUCCESS && surfMapDst) {
+                    surfOvwKr = vm_remap(mach_task_self(), &surfMapDst, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                         mach_task_self(), vrSrc, FALSE, &soC, &soM, VM_INHERIT_NONE);
+                    if (surfOvwKr == KERN_SUCCESS) {
+                        *(volatile uint8_t *)surfMapDst = 0x99;
+                        surfOvwAfter = *(volatile uint8_t *)surfMapDst;
+                        IOSurfaceLock(remSurf, kIOSurfaceLockReadOnly, NULL);
+                        surfBaseAfter = sb ? *sb : 0;
+                        IOSurfaceUnlock(remSurf, kIOSurfaceLockReadOnly, NULL);
+                    }
+                    vm_deallocate(mach_task_self(), surfMapDst, vrSz);
+                }
+                CFRelease(remSurf);
+            }
+            [report appendFormat:@"  vm_remap_ovw_jit: fixed=(0x%x:%x/%x,b=0x%02x->0x%02x,rcs=0x%x:%x/%x) jit=(%p,e=%d,sh=0x%x:%x/%x,cp=0x%x:%x/%x) surfOvw=(0x%x:%x/%x,m=0x%02x,sb=0x%02x)\n",
+             ovwFixedKr, ovwRc, ovwRm, ovwByte, ovwSrcPost, ovwResCsKr, ovw2Rc, ovw2Rm,
+             jitPtr, jitErr, jitRemapKr, jrC, jrM, jitCopyKr, jcC, jcM,
+             surfOvwKr, soC, soM, surfOvwAfter, surfBaseAfter];
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
     }
@@ -1778,15 +1852,17 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             nfd = necpOpenFn(0);
             nErr = (nfd >= 0) ? 0 : errno;
         }
-        int addRc = -1, addErr = ENOSYS, listRc = -1, listErr = ENOSYS;
+        int addRc = -1, addErr = ENOSYS;
         int sockRc = -1, sockErr = 0;
         int soUuidRc = -1, soUuidErr = 0, soListenRc = -1, soListenErr = 0, soAttrRc = -1, soAttrErr = 0;
+        int gUuidRc = -1, gUuidErr = 0;
         uuid_t cid;
         memset(cid, 0, sizeof(cid));
+        NSMutableArray<NSString *> *actRes = [NSMutableArray array];
         if (nfd >= 0 && necpActionFn) {
-            // NECP_CLIENT_ACTION_ADD = 1 with minimal TLV (type=0xcb resolver signature)
+            // NECP_CLIENT_ACTION_ADD = 1 with minimal TLV (type=0xcb)
             uint8_t addBuf[32] = {0};
-            addBuf[0] = 0xcb; // NECP_CLIENT_PARAMETER_RESOLVER_TAG
+            addBuf[0] = 0xcb;
             uint32_t tlvLen = 8;
             memcpy(addBuf + 1, &tlvLen, 4);
             memcpy(addBuf + 5, "kp5test", 7);
@@ -1794,15 +1870,22 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             addRc = necpActionFn(nfd, 1 /* ADD */, cid, sizeof(cid), addBuf, 13);
             addErr = (addRc >= 0) ? 0 : errno;
 
-            // NECP_CLIENT_ACTION_LIST = 9 (probe list/readback)
-            uint8_t listBuf[64] = {0};
-            errno = 0;
-            listRc = necpActionFn(nfd, 9 /* LIST */, NULL, 0, listBuf, sizeof(listBuf));
-            listErr = (listRc >= 0) ? 0 : errno;
+            if (addRc >= 0) {
+                const uint32_t probeActs[11] = { 3, 4, 5, 6, 8, 9, 11, 14, 15, 17, 19 };
+                for (int ai = 0; ai < 11; ai++) {
+                    uint8_t actBuf[128] = {0};
+                    size_t actBufSz = (probeActs[ai] == 6) ? 64 : sizeof(actBuf);
+                    errno = 0;
+                    int rc = necpActionFn(nfd, probeActs[ai], cid, sizeof(cid), actBuf, actBufSz);
+                    int ae = (rc >= 0) ? 0 : errno;
+                    [actRes addObject:[NSString stringWithFormat:@"a%u=%d(%d)", probeActs[ai], rc, ae]];
+                }
+            }
         }
         int sfd = socket(AF_INET, SOCK_STREAM, 0);
         sockErr = (sfd >= 0) ? 0 : errno;
         sockRc = sfd;
+        uuid_t gotUuid = {0};
         if (sfd >= 0) {
             uuid_t useId;
             if (addRc >= 0) {
@@ -1813,6 +1896,11 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             errno = 0;
             soUuidRc = setsockopt(sfd, SOL_SOCKET, 0x1111 /* SO_NECP_CLIENTUUID */, useId, sizeof(useId));
             soUuidErr = (soUuidRc == 0) ? 0 : errno;
+
+            socklen_t gLen = sizeof(gotUuid);
+            errno = 0;
+            gUuidRc = getsockopt(sfd, SOL_SOCKET, 0x1111, gotUuid, &gLen);
+            gUuidErr = (gUuidRc == 0) ? 0 : errno;
 
             errno = 0;
             soListenRc = setsockopt(sfd, SOL_SOCKET, 0x1120 /* SO_NECP_LISTENUUID */, useId, sizeof(useId));
@@ -1828,9 +1916,11 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             necpActionFn(nfd, 2 /* REMOVE */, cid, sizeof(cid), NULL, 0);
         }
         if (nfd >= 0) close(nfd);
-        [report appendFormat:@"  necp: syms=(%d,%d) open=(fd=%d,e=%d) add=(%d,e=%d,cid0=%02x) list=(%d,e=%d) sock=%d(%d) so[0x1111=(%d,%d),0x1120=(%d,%d),0x1109=(%d,%d)]\n",
-         necpOpenFn != NULL, necpActionFn != NULL, nfd, nErr, addRc, addErr, cid[0], listRc, listErr,
-         sockRc, sockErr, soUuidRc, soUuidErr, soListenRc, soListenErr, soAttrRc, soAttrErr];
+        [report appendFormat:@"  necp: syms=(%d,%d) open=(fd=%d,e=%d) add=(%d,e=%d,cid0=%02x) acts=[%@] sock=%d(%d) so[0x1111=(%d,%d,g=%d/%d:%02x),0x1120=(%d,%d),0x1109=(%d,%d)]\n",
+         necpOpenFn != NULL, necpActionFn != NULL, nfd, nErr, addRc, addErr, cid[0],
+         [actRes componentsJoinedByString:@","],
+         sockRc, sockErr, soUuidRc, soUuidErr, gUuidRc, gUuidErr, gotUuid[0],
+         soListenRc, soListenErr, soAttrRc, soAttrErr];
     }
 
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
