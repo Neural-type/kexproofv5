@@ -10,6 +10,7 @@
 #import "KPAudioCompressionProbeModule.h"
 #import "KPANEInterfaceProbeModule.h"
 #import "KPKernelMitigationProbeModule.h"
+#import "KPCinderSurfaceProbeModule.h"
 #import "KPLog.h"
 #import "KPLogTerminalView.h"
 #import "KPLogViewController.h"
@@ -107,6 +108,7 @@
         [[KPAudioCompressionProbeModule alloc] init],
         [[KPANEInterfaceProbeModule alloc] init],
         [[KPKernelMitigationProbeModule alloc] init],
+        [[KPCinderSurfaceProbeModule alloc] init],
     ];
     NSMutableArray<NSMutableArray<id<KPTestModule>> *> *groups = [NSMutableArray array];
     for (NSUInteger index = 0; index < self.sectionTitles.count; index++) {
