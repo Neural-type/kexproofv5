@@ -1730,11 +1730,12 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
 
     [report appendString:@"\n--- Phase 3C: vm_remap Flag Boundary Check (27.0.1 vs 27.2) ---\n"];
     {
+        vm_size_t vrSz = (vm_size_t)(pagesize ? pagesize : 16384ULL);
         vm_address_t vrSrc = 0;
-        kern_return_t vrAlloc = vm_allocate(mach_task_self(), &vrSrc, ps, VM_FLAGS_ANYWHERE);
+        kern_return_t vrAlloc = vm_allocate(mach_task_self(), &vrSrc, vrSz, VM_FLAGS_ANYWHERE);
         if (vrAlloc == KERN_SUCCESS && vrSrc) {
             *(volatile uint8_t *)vrSrc = 0x5A;
-            vm_protect(mach_task_self(), vrSrc, ps, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+            vm_protect(mach_task_self(), vrSrc, vrSz, FALSE, VM_PROT_READ | VM_PROT_WRITE);
             const int flagList[6] = {
                 VM_FLAGS_ANYWHERE,
                 VM_FLAGS_ANYWHERE | 0x20,      /* RESILIENT_CODESIGN */
@@ -1749,18 +1750,18 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                 vm_address_t dst = 0;
                 kern_return_t dkr = KERN_SUCCESS;
                 if (flagList[fi] & 0x4000) {
-                    dkr = vm_allocate(mach_task_self(), &dst, ps, VM_FLAGS_ANYWHERE);
+                    dkr = vm_allocate(mach_task_self(), &dst, vrSz, VM_FLAGS_ANYWHERE);
                 }
                 vm_prot_t rc = 0, rm = 0;
                 kern_return_t rkr = (dkr == KERN_SUCCESS) ?
-                    vm_remap(mach_task_self(), &dst, ps, 0, flagList[fi], mach_task_self(), vrSrc, FALSE, &rc, &rm, VM_INHERIT_NONE) : dkr;
+                    vm_remap(mach_task_self(), &dst, vrSz, 0, flagList[fi], mach_task_self(), vrSrc, FALSE, &rc, &rm, VM_INHERIT_NONE) : dkr;
                 [vrOut addObject:[NSString stringWithFormat:@"%s=0x%x(%x/%x)", flagNames[fi], rkr, rc, rm]];
                 if (dst && (rkr == KERN_SUCCESS || (flagList[fi] & 0x4000))) {
-                    vm_deallocate(mach_task_self(), dst, ps);
+                    vm_deallocate(mach_task_self(), dst, vrSz);
                 }
             }
             [report appendFormat:@"  vm_remap_flags: [%@]\n", [vrOut componentsJoinedByString:@", "]];
-            vm_deallocate(mach_task_self(), vrSrc, ps);
+            vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
     }
 
