@@ -15,6 +15,7 @@
 #import <sys/stat.h>
 #import <sys/sysctl.h>
 #import <fcntl.h>
+#import <stdatomic.h>
 #import <unistd.h>
 #import <uuid/uuid.h>
 
@@ -1610,6 +1611,109 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                         if (ctfd >= 0) close(ctfd);
                         unlink(cwPath.fileSystemRepresentation);
                     }
+                    // Phase 2C.9: APFS F_PUNCHHOLE boundary (27.0.1 apfs old#1003 vs 27.2 new#1005)
+                    {
+                        typedef struct {
+                            uint32_t fp_flags;
+                            uint32_t reserved;
+                            off_t fp_offset;
+                            off_t fp_length;
+                        } KPPunchholeArg;
+                        enum { KP_F_PUNCHHOLE = 99 };
+                        NSString *phPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                                            [NSString stringWithFormat:@"kp5_ph_%d.bin", getpid()]];
+                        unlink(phPath.fileSystemRepresentation);
+                        int phFd = open(phPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                        int phBasicRc = -1, phBasicErr = -1, phEofRc = -1, phEofErr = -1;
+                        uint8_t phB0 = 0, phB1 = 0, phB2 = 0, phEofB1 = 0;
+                        off_t phStatSz = -1;
+                        int phRaceOk = 0, phRaceEinval = 0, phRaceOther = 0, phVmBad = 0;
+                        if (phFd >= 0) {
+                            uint8_t *phFill = (uint8_t *)malloc(ps * 4);
+                            if (phFill) {
+                                memset(phFill, 0xAA, ps * 4);
+                                ssize_t wrSz = write(phFd, phFill, ps * 4);
+                                fsync(phFd);
+                                if (wrSz == (ssize_t)(ps * 4)) {
+                                    KPPunchholeArg ph1 = { 0, 0, (off_t)ps, (off_t)ps };
+                                    errno = 0;
+                                    phBasicRc = fcntl(phFd, KP_F_PUNCHHOLE, &ph1);
+                                    phBasicErr = (phBasicRc == 0) ? 0 : errno;
+                                    pread(phFd, &phB0, 1, 0);
+                                    pread(phFd, &phB1, 1, (off_t)ps);
+                                    pread(phFd, &phB2, 1, (off_t)(ps * 2));
+
+                                    // Past-EOF punch after shrink (dstream vs file_size mismatch path in 27.0.1 vs 27.2)
+                                    ftruncate(phFd, (off_t)(ps * 2));
+                                    void *phMap = mmap(NULL, ps * 4, PROT_READ, MAP_SHARED, phFd, 0);
+                                    KPPunchholeArg ph2 = { 0, 0, (off_t)ps, (off_t)(ps * 4) };
+                                    errno = 0;
+                                    phEofRc = fcntl(phFd, KP_F_PUNCHHOLE, &ph2);
+                                    phEofErr = (phEofRc == 0) ? 0 : errno;
+                                    struct stat phSt = {0};
+                                    if (fstat(phFd, &phSt) == 0) phStatSz = phSt.st_size;
+                                    if (phMap != MAP_FAILED) {
+                                        vm_size_t phGot = 0;
+                                        vm_read_overwrite(mach_task_self(), (vm_address_t)phMap + ps, 1, (vm_address_t)&phEofB1, &phGot);
+                                        munmap(phMap, ps * 4);
+                                    }
+
+                                    // Bounded 16x concurrent F_PUNCHHOLE vs ftruncate/pwrite + mmap readback
+                                    dispatch_queue_t phQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+                                    for (int phi = 0; phi < 16; phi++) {
+                                        ftruncate(phFd, (off_t)(ps * 4));
+                                        pwrite(phFd, phFill, ps * 2, 0);
+                                        void *rMap = mmap(NULL, ps * 4, PROT_READ, MAP_PRIVATE, phFd, 0);
+                                        __block atomic_int phGate = 0;
+                                        __block int thPhRc = -1, thPhErr = 0;
+                                        dispatch_group_t phGrp = dispatch_group_create();
+                                        dispatch_group_async(phGrp, phQ, ^{
+                                            KPPunchholeArg rPh = { 0, 0, (off_t)ps, (off_t)(ps * 2) };
+                                            atomic_store_explicit(&phGate, 1, memory_order_release);
+                                            while (atomic_load_explicit(&phGate, memory_order_acquire) < 2) {
+                                            }
+                                            errno = 0;
+                                            thPhRc = fcntl(phFd, KP_F_PUNCHHOLE, &rPh);
+                                            thPhErr = (thPhRc == 0) ? 0 : errno;
+                                        });
+                                        while (atomic_load_explicit(&phGate, memory_order_acquire) < 1) {
+                                        }
+                                        atomic_store_explicit(&phGate, 2, memory_order_release);
+                                        if (phi & 1) {
+                                            ftruncate(phFd, (off_t)ps);
+                                            ftruncate(phFd, (off_t)(ps * 3));
+                                        } else {
+                                            uint8_t b55 = 0x55;
+                                            pwrite(phFd, &b55, 1, (off_t)ps);
+                                        }
+                                        dispatch_group_wait(phGrp, DISPATCH_TIME_FOREVER);
+                                        if (thPhRc == 0) {
+                                            phRaceOk++;
+                                        } else if (thPhErr == EINVAL) {
+                                            phRaceEinval++;
+                                        } else {
+                                            phRaceOther++;
+                                        }
+                                        if (rMap != MAP_FAILED) {
+                                            uint8_t rb = 0;
+                                            vm_size_t rg = 0;
+                                            if (vm_read_overwrite(mach_task_self(), (vm_address_t)rMap + ps, 1, (vm_address_t)&rb, &rg) != KERN_SUCCESS) {
+                                                phVmBad++;
+                                            }
+                                            munmap(rMap, ps * 4);
+                                        }
+                                    }
+                                }
+                                free(phFill);
+                            }
+                            close(phFd);
+                            unlink(phPath.fileSystemRepresentation);
+                        }
+                        [report appendFormat:@"  fileSnapPunchHole(cmd=%d): basic=(%d/%d,b=[0x%02x,0x%02x,0x%02x]) eof=(%d/%d,sz=%lld,b1=0x%02x) race16=(ok=%d,einval=%d,oth=%d,vmBad=%d)\n",
+                         KP_F_PUNCHHOLE, phBasicRc, phBasicErr, phB0, phB1, phB2,
+                         phEofRc, phEofErr, (long long)phStatSz, phEofB1,
+                         phRaceOk, phRaceEinval, phRaceOther, phVmBad];
+                    }
                 }
 
                 if (seAddr) vm_deallocate(mach_task_self(), seAddr, ps * 2);
@@ -2078,6 +2182,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             kern_return_t rmMakeKr = (kern_return_t)0xdead, rmOvw1Kr = (kern_return_t)0xdead, rmOvw16Kr = (kern_return_t)0xdead;
             kern_return_t rcsMakeKr = (kern_return_t)0xdead, rcsOvwKr = (kern_return_t)0xdead;
             kern_return_t anonOvw1Kr = (kern_return_t)0xdead, anonOvw16Kr = (kern_return_t)0xdead;
+            kern_return_t rmSrcKr = (kern_return_t)0xdead, rmSrc40Kr = (kern_return_t)0xdead, f49Kr = (kern_return_t)0xdead;
             uint32_t refPre = 0, refPostPerm = 0, refPostRlim = 0, refRm1 = 0, refRm16 = 0;
             uint32_t anonRefPre = 0, anonRef1 = 0, anonRef16 = 0;
             int rlimRc = -1, rlimErr = 0;
@@ -2184,6 +2289,21 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                                 }
                                 vm_deallocate(mach_task_self(), anonSrc, vrSz * 2);
                             }
+                            // Probe rmTarget as source (bit22 set) and 0x4049 flag bitmask
+                            vm_address_t rmDst = 0;
+                            if (vm_allocate(mach_task_self(), &rmDst, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && rmDst) {
+                                vm_prot_t dC = 0, dM = 0;
+                                vm_address_t dT = rmDst;
+                                rmSrcKr = vm_remap(mach_task_self(), &dT, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
+                                                   mach_task_self(), rmTarget, FALSE, &dC, &dM, VM_INHERIT_NONE);
+                                dT = rmDst;
+                                rmSrc40Kr = vm_remap(mach_task_self(), &dT, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000 | 0x40,
+                                                     mach_task_self(), rmTarget, FALSE, &dC, &dM, VM_INHERIT_NONE);
+                                dT = rmDst;
+                                f49Kr = vm_remap(mach_task_self(), &dT, vrSz * 2, 0, 0x4049,
+                                                 mach_task_self(), lSrc, FALSE, &dC, &dM, VM_INHERIT_NONE);
+                                vm_deallocate(mach_task_self(), rmDst, vrSz * 2);
+                            }
                             vm_deallocate(mach_task_self(), rmTarget, vrSz * 2);
                         }
                         // Also probe RESILIENT_CODESIGN (0x20) target overwrite
@@ -2235,10 +2355,11 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             struct statfs sfs;
             memset(&sfs, 0, sizeof(sfs));
             statfs(NSTemporaryDirectory().fileSystemRepresentation, &sfs);
-            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) resCS=(mk=0x%x,ovw=0x%x) tmpfs=(%s)\n",
+            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x) resCS=(mk=0x%x,ovw=0x%x) tmpfs=(%s)\n",
              permAllocKr, permOvwKr, refPre, refPostPerm, rlimRc, rlimErr, rlimOvwKr, refPostRlim,
              rmMakeKr, rmOvw1Kr, rmOvw16Kr, refPre, refRm1, refRm16,
              anonOvw1Kr, anonOvw16Kr, anonRefPre, anonRef1, anonRef16,
+             rmSrcKr, rmSrc40Kr, f49Kr,
              rcsMakeKr, rcsOvwKr, sfs.f_fstypename];
 
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
@@ -2541,6 +2662,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             }
         }
         int mc4ChurnOk = 0, mc6ChurnOk = 0, mc4SrcOk = 0, mc6GrpOk = 0;
+        int mc4BlkOk = 0, mc6SrcOk = 0, mc4RaceOk = 0, mc6RaceOk = 0;
         {
             int m4 = socket(AF_INET, SOCK_DGRAM, 0);
             if (m4 >= 0) {
@@ -2551,6 +2673,19 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                 errno = 0;
                 mc4AddRc = setsockopt(m4, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr4, sizeof(mr4));
                 mc4AddErr = (mc4AddRc == 0) ? 0 : errno;
+                if (mc4AddRc == 0) {
+#ifdef IP_BLOCK_SOURCE
+                    struct ip_mreq_source blk4;
+                    memset(&blk4, 0, sizeof(blk4));
+                    blk4.imr_multiaddr = mr4.imr_multiaddr;
+                    inet_pton(AF_INET, "127.0.0.3", &blk4.imr_sourceaddr);
+                    blk4.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
+                    if (setsockopt(m4, IPPROTO_IP, IP_BLOCK_SOURCE, &blk4, sizeof(blk4)) == 0) {
+                        mc4BlkOk++;
+                        setsockopt(m4, IPPROTO_IP, IP_UNBLOCK_SOURCE, &blk4, sizeof(blk4));
+                    }
+#endif
+                }
                 errno = 0;
                 mc4DropRc = setsockopt(m4, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mr4, sizeof(mr4));
                 mc4DropErr = (mc4DropRc == 0) ? 0 : errno;
@@ -2582,6 +2717,43 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     close(c4);
                 }
             }
+            // Bounded 24x shared-group concurrent IPv4 join/drop/close (igmp_flush_relq / in_joingroup refcnt path)
+            {
+                dispatch_queue_t mQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+                for (int ri = 0; ri < 24; ri++) {
+                    int sA = socket(AF_INET, SOCK_DGRAM, 0);
+                    int sB = socket(AF_INET, SOCK_DGRAM, 0);
+                    if (sA >= 0 && sB >= 0) {
+                        struct ip_mreq rm4;
+                        memset(&rm4, 0, sizeof(rm4));
+                        inet_pton(AF_INET, "239.255.2.2", &rm4.imr_multiaddr);
+                        rm4.imr_interface.s_addr = htonl(INADDR_LOOPBACK);
+                        setsockopt(sA, IPPROTO_IP, IP_ADD_MEMBERSHIP, &rm4, sizeof(rm4));
+                        setsockopt(sB, IPPROTO_IP, IP_ADD_MEMBERSHIP, &rm4, sizeof(rm4));
+                        __block atomic_int mGate = 0;
+                        __block int bOk = 0;
+                        dispatch_group_t mGrp = dispatch_group_create();
+                        dispatch_group_async(mGrp, mQ, ^{
+                            atomic_store_explicit(&mGate, 1, memory_order_release);
+                            while (atomic_load_explicit(&mGate, memory_order_acquire) < 2) {
+                            }
+                            if (ri & 1) setsockopt(sB, IPPROTO_IP, IP_DROP_MEMBERSHIP, &rm4, sizeof(rm4));
+                            close(sB);
+                            bOk = 1;
+                        });
+                        while (atomic_load_explicit(&mGate, memory_order_acquire) < 1) {
+                        }
+                        atomic_store_explicit(&mGate, 2, memory_order_release);
+                        if (!(ri & 1)) setsockopt(sA, IPPROTO_IP, IP_DROP_MEMBERSHIP, &rm4, sizeof(rm4));
+                        close(sA);
+                        dispatch_group_wait(mGrp, DISPATCH_TIME_FOREVER);
+                        mc4RaceOk += bOk;
+                    } else {
+                        if (sA >= 0) close(sA);
+                        if (sB >= 0) close(sB);
+                    }
+                }
+            }
             int m6 = socket(AF_INET6, SOCK_DGRAM, 0);
             if (m6 >= 0) {
                 struct ipv6_mreq mr6;
@@ -2606,6 +2778,23 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     mc6GrpOk++;
                     setsockopt(m6, IPPROTO_IPV6, MCAST_LEAVE_GROUP, &gr6, sizeof(gr6));
                 }
+#ifdef MCAST_JOIN_SOURCE_GROUP
+                struct group_source_req gsr6;
+                memset(&gsr6, 0, sizeof(gsr6));
+                gsr6.gsr_interface = if_nametoindex("lo0");
+                struct sockaddr_in6 *g6 = (struct sockaddr_in6 *)&gsr6.gsr_group;
+                g6->sin6_len = sizeof(*g6);
+                g6->sin6_family = AF_INET6;
+                inet_pton(AF_INET6, "ff02::1:ff00:56", &g6->sin6_addr);
+                struct sockaddr_in6 *src6 = (struct sockaddr_in6 *)&gsr6.gsr_source;
+                src6->sin6_len = sizeof(*src6);
+                src6->sin6_family = AF_INET6;
+                inet_pton(AF_INET6, "::1", &src6->sin6_addr);
+                if (setsockopt(m6, IPPROTO_IPV6, MCAST_JOIN_SOURCE_GROUP, &gsr6, sizeof(gsr6)) == 0) {
+                    mc6SrcOk++;
+                    setsockopt(m6, IPPROTO_IPV6, MCAST_LEAVE_SOURCE_GROUP, &gsr6, sizeof(gsr6));
+                }
+#endif
                 close(m6);
             }
             for (int mi = 0; mi < 16; mi++) {
@@ -2623,6 +2812,44 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     close(c6);
                 }
             }
+            // Bounded 24x shared-group concurrent IPv6 join/leave/close (in6m_remref / mld_flush_relq path)
+            {
+                dispatch_queue_t m6Q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+                unsigned loIdx = if_nametoindex("lo0");
+                for (int ri = 0; ri < 24; ri++) {
+                    int s6A = socket(AF_INET6, SOCK_DGRAM, 0);
+                    int s6B = socket(AF_INET6, SOCK_DGRAM, 0);
+                    if (s6A >= 0 && s6B >= 0) {
+                        struct ipv6_mreq rm6;
+                        memset(&rm6, 0, sizeof(rm6));
+                        inet_pton(AF_INET6, "ff02::201", &rm6.ipv6mr_multiaddr);
+                        rm6.ipv6mr_interface = loIdx;
+                        setsockopt(s6A, IPPROTO_IPV6, IPV6_JOIN_GROUP, &rm6, sizeof(rm6));
+                        setsockopt(s6B, IPPROTO_IPV6, IPV6_JOIN_GROUP, &rm6, sizeof(rm6));
+                        __block atomic_int m6Gate = 0;
+                        __block int b6Ok = 0;
+                        dispatch_group_t m6Grp = dispatch_group_create();
+                        dispatch_group_async(m6Grp, m6Q, ^{
+                            atomic_store_explicit(&m6Gate, 1, memory_order_release);
+                            while (atomic_load_explicit(&m6Gate, memory_order_acquire) < 2) {
+                            }
+                            if (ri & 1) setsockopt(s6B, IPPROTO_IPV6, IPV6_LEAVE_GROUP, &rm6, sizeof(rm6));
+                            close(s6B);
+                            b6Ok = 1;
+                        });
+                        while (atomic_load_explicit(&m6Gate, memory_order_acquire) < 1) {
+                        }
+                        atomic_store_explicit(&m6Gate, 2, memory_order_release);
+                        if (!(ri & 1)) setsockopt(s6A, IPPROTO_IPV6, IPV6_LEAVE_GROUP, &rm6, sizeof(rm6));
+                        close(s6A);
+                        dispatch_group_wait(m6Grp, DISPATCH_TIME_FOREVER);
+                        mc6RaceOk += b6Ok;
+                    } else {
+                        if (s6A >= 0) close(s6A);
+                        if (s6B >= 0) close(s6B);
+                    }
+                }
+            }
         }
         if (nfd >= 0) close(nfd);
         [report appendFormat:@"  necp: syms=(%d,%d) open=(fd=%d,e=%d) add=(%d,e=%d,cid0=%02x) acts=[%@] sock=%d(%d) so[0x1111=(%d,%d,g=%d/%d:%02x),0x1120=(%d,%d),0x1109=(%d,%d)]\n",
@@ -2630,14 +2857,14 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
          [actRes componentsJoinedByString:@","],
          sockRc, sockErr, soUuidRc, soUuidErr, gUuidRc, gUuidErr, gotUuid[0],
          soListenRc, soListenErr, soAttrRc, soAttrErr];
-        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@] | tlvBad=[z=%d(%d),big=%d(%d)] udp=[add=%d(%d),res=%d(%d),nex=%d(%d),pf=%d(%d),pn=%d(%d)] mcast=[v4=%d(%d)/%d(%d):s%d/c%d,v6=%d(%d)/%d(%d):g%d/c%d]\n",
+        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@] | tlvBad=[z=%d(%d),big=%d(%d)] udp=[add=%d(%d),res=%d(%d),nex=%d(%d),pf=%d(%d),pn=%d(%d)] mcast=[v4=%d(%d)/%d(%d):s%d/b%d/c%d/r%d,v6=%d(%d)/%d(%d):g%d/s%d/c%d/r%d]\n",
          epAddRc, epAddErr, epResLen, epResErr, epResTag, epFlowRc, epFlowErr, epNex16Rc, epNex16Err,
          epNex64Rc, epNex64Err, epRemFlowRc, epRemFlowErr, epListenRc, epListenErr, epConnRc, epConnErr,
          [epActs componentsJoinedByString:@","],
          badTlv0Rc, badTlv0Err, badTlvBigRc, badTlvBigErr, udpAddRc, udpAddErr, udpResRc, udpResErr, udpNexRc, udpNexErr,
          udpPostFlowRc, udpPostFlowErr, udpPostNexRc, udpPostNexErr,
-         mc4AddRc, mc4AddErr, mc4DropRc, mc4DropErr, mc4SrcOk, mc4ChurnOk,
-         mc6JoinRc, mc6JoinErr, mc6LeaveRc, mc6LeaveErr, mc6GrpOk, mc6ChurnOk];
+         mc4AddRc, mc4AddErr, mc4DropRc, mc4DropErr, mc4SrcOk, mc4BlkOk, mc4ChurnOk, mc4RaceOk,
+         mc6JoinRc, mc6JoinErr, mc6LeaveRc, mc6LeaveErr, mc6GrpOk, mc6SrcOk, mc6ChurnOk, mc6RaceOk];
     }
 
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
