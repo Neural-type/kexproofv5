@@ -2454,13 +2454,17 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                      a2t, a3t, a4t, (unsigned long)ckSig.numberOfArguments];
                                     if (ckSig.numberOfArguments == 5 && a2t[0] == '@' && a3t[0] == '@' && a4t[0] == '^') {
                                         NSData *ckData = [@"kp5_cookie_v28" dataUsingEncoding:NSUTF8StringEncoding];
-                                        NSError *ckErr = nil;
+                                        NSURL *volRootURL = [NSURL fileURLWithPath:@"/private/var/mobile"];
                                         BOOL ckOk = ((BOOL (*)(id, SEL, NSData *, NSURL *, NSError **))objc_msgSend)(
-                                            mgr3, storeCkSel, ckData, xpcURL, &ckErr);
-                                        [report appendFormat:@"  GS storeImportCookie: ok=%d err=%@(%ld)\n",
-                                         (int)ckOk, ckErr ? ckErr.domain : @"none", ckErr ? (long)ckErr.code : 0L];
+                                            mgr3, storeCkSel, ckData, xpcURL, NULL);
+                                        BOOL ckVolOk = ((BOOL (*)(id, SEL, NSData *, NSURL *, NSError **))objc_msgSend)(
+                                            mgr3, storeCkSel, ckData, volRootURL, NULL);
+                                        [report appendFormat:@"  GS storeImportCookie: fileOk=%d volOk=%d\n", (int)ckOk, (int)ckVolOk];
                                         if (ckOk && delCkM) {
-                                            ((void (*)(id, SEL, NSURL *))objc_msgSend)(mgr3, delCkSel, xpcURL);
+                                            ((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(mgr3, delCkSel, xpcURL);
+                                        }
+                                        if (ckVolOk && delCkM) {
+                                            ((BOOL (*)(id, SEL, NSURL *))objc_msgSend)(mgr3, delCkSel, volRootURL);
                                         }
                                     }
                                 }
