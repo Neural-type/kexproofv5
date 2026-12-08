@@ -2597,9 +2597,114 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             KPDeallocateIfSameObj((vm_address_t)qNqOut[0], 0x8000, qnqo);
                         }
                     }
-                    [report appendFormat:@"  IOGPU sched_race: [cls=(ok=%d,inv=%d,err=%d:0x%x), del=(ok=%d,burst=%d,maxB=%d,bInv=%d,bErr=%d:0x%x,inv=%d,err=%d:0x%x,d7=%d:0x%x,post=0x%x), cqDel=(ok=%d,burst=%d,err=%d:0x%x)]\n",
+                    // Also race sel=25 (cmd_id=16 UpdateMappings) against sel=9 (delete_resource) on open mConn
+                    int mapOk = 0, mapErr = 0, mapS9Err = 0, mapNzSt = 0;
+                    kern_return_t mapFirstErr = KERN_SUCCESS, mapS9FirstErr = KERN_SUCCESS;
+                    uint32_t mapFirstNzSt = 0;
+                    if (resHitInSz >= 88 && resHitInSz <= 256) {
+                        kp_io_connect_t mConn = 0;
+                        if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &mConn) == KERN_SUCCESS && mConn) {
+                            uint8_t *mCqIn = (uint8_t *)calloc(1, cqHitSz);
+                            uint8_t mCqOut[16] = {0}; size_t mCqOutSz = sizeof(mCqOut); uint32_t mCqId = 0;
+                            if (mCqIn && io->callMethod(mConn, 6, NULL, 0, mCqIn, cqHitSz, NULL, NULL, mCqOut, &mCqOutSz) == KERN_SUCCESS) {
+                                memcpy(&mCqId, mCqOut, 4);
+                            }
+                            if (mCqIn) free(mCqIn);
+                            uint64_t mNqArgs[2] = { 0x1000ULL, 1ULL }; uint64_t mNqOut[2] = {0}; size_t mNqSz = sizeof(mNqOut);
+                            kern_return_t mNqKr = io->callMethod(mConn, 14, mNqArgs, 2, NULL, 0, NULL, NULL, mNqOut, &mNqSz);
+                            uint32_t mNqId = (mNqKr == KERN_SUCCESS) ? (uint32_t)(mNqOut[1] & 0xffffffffULL) : 0;
+                            if (mCqId && mNqId) {
+                                uint64_t mSnq[2] = { (uint64_t)mCqId, (uint64_t)mNqId };
+                                io->callMethod(mConn, 24, mSnq, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                            }
+                            uint64_t mSArgs[2] = { 0x4000, 0 }; uint64_t mCmd[2] = {0}, mSeg[2] = {0}; size_t mCmdSz = sizeof(mCmd), mSegSz = sizeof(mSeg);
+                            kern_return_t mC1 = io->callMethod(mConn, 12, mSArgs, 2, NULL, 0, NULL, NULL, mCmd, &mCmdSz);
+                            kern_return_t mC2 = io->callMethod(mConn, 12, mSArgs, 2, NULL, 0, NULL, NULL, mSeg, &mSegSz);
+                            uint8_t *mResIn = (uint8_t *)calloc(1, 256);
+                            uint8_t *mResOut = (uint8_t *)calloc(1, 4096);
+                            uint8_t *mCbIn = (uint8_t *)calloc(1, subHitSz);
+                            if (mCqId && mC1 == KERN_SUCCESS && mC2 == KERN_SUCCESS && mCmd[0] && mSeg[0] && mResIn && mResOut && mCbIn) {
+                                for (int mi = 0; mi < 8; mi++) {
+                                    memset(mResIn, 0, 256);
+                                    memset(mResOut, 0, 4096);
+                                    uint32_t rType = 0U, rFlags = 0x400U;
+                                    uint64_t rSz = 16384ULL;
+                                    memcpy(mResIn + 0, &rType, 4);
+                                    memcpy(mResIn + 0x14, &rFlags, 4);
+                                    memcpy(mResIn + 0x28, &rSz, 8);
+                                    memcpy(mResIn + 0x48, &rSz, 8);
+                                    memcpy(mResIn + 0x50, &rSz, 8);
+                                    size_t mRo = 4096;
+                                    uint32_t mResId = 0;
+                                    if (io->callMethod(mConn, 8, NULL, 0, mResIn, resHitInSz, NULL, NULL, mResOut, &mRo) == KERN_SUCCESS) {
+                                        memcpy(&mResId, mResOut + 0x24, 4);
+                                        if (mResId == 0) memcpy(&mResId, mResOut, 4);
+                                    }
+                                    if (!mResId) continue;
+                                    uint8_t *mBase = (uint8_t *)(uintptr_t)mCmd[0];
+                                    memset(mBase, 0, 0x1000);
+                                    uint32_t id16 = 16U, sz16 = 0x24U, src16 = 0U, cnt16 = 1U;
+                                    uint32_t e16[4] = { 1U, 0U, 1U, 0U };
+                                    memcpy(mBase + 0, &id16, 4); memcpy(mBase + 4, &sz16, 4);
+                                    memcpy(mBase + 8, &src16, 4); memcpy(mBase + 12, &mResId, 4);
+                                    memcpy(mBase + 16, &cnt16, 4); memcpy(mBase + 20, e16, sizeof(e16));
+                                    uint32_t *mSegP = (uint32_t *)(uintptr_t)mSeg[0];
+                                    memset(mSegP, 0, 0x200);
+                                    mSegP[0] = 1; mSegP[2] = 1U; mSegP[3] = 0xC0000001U; mSegP[4] = 0U; mSegP[5] = sz16;
+                                    uint32_t mCmdId = (uint32_t)(mCmd[1] >> 32), mSegId = (uint32_t)(mSeg[1] >> 32);
+                                    memset(mCbIn, 0, subHitSz);
+                                    memcpy(mCbIn + 0, &mCmdId, 4); memcpy(mCbIn + 4, &mSegId, 4); memcpy(mCbIn + 16, &sz16, 4);
+                                    uint32_t prevTailM = (mNqKr == KERN_SUCCESS && mNqOut[0]) ? ((const volatile uint32_t *)(uintptr_t)mNqOut[0])[2] : 0;
+                                    __block atomic_int mGate = 0;
+                                    __block kern_return_t mSubKr = KERN_FAILURE;
+                                    dispatch_group_async(sGrp, sQ, ^{
+                                        uint64_t sc25m[4] = { (uint64_t)mCqId, 0, 1, (uint64_t)subHitSz };
+                                        uint32_t oc25m = 1; uint64_t out25m = 0;
+                                        atomic_store_explicit(&mGate, 1, memory_order_release);
+                                        while (atomic_load_explicit(&mGate, memory_order_acquire) < 2) {}
+                                        mSubKr = io->callMethod(mConn, 25, sc25m, 4, mCbIn, subHitSz, &out25m, &oc25m, NULL, NULL);
+                                    });
+                                    while (atomic_load_explicit(&mGate, memory_order_acquire) < 1) {}
+                                    atomic_store_explicit(&mGate, 2, memory_order_release);
+                                    if (mi & 3) usleep((useconds_t)(mi & 3));
+                                    uint64_t delResArg = (uint64_t)mResId;
+                                    kern_return_t delResKr = io->callMethod(mConn, 9, &delResArg, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                                    dispatch_group_wait(sGrp, DISPATCH_TIME_FOREVER);
+                                    usleep(1000);
+                                    if (mSubKr == KERN_SUCCESS) mapOk++;
+                                    else { if (mapErr == 0) mapFirstErr = mSubKr; mapErr++; }
+                                    if (delResKr != KERN_SUCCESS) { if (mapS9Err == 0) mapS9FirstErr = delResKr; mapS9Err++; }
+                                    if (mNqKr == KERN_SUCCESS && mNqOut[0]) {
+                                        uint32_t st0M = 0;
+                                        KPReadIODataQueueEntries(mNqOut[0], prevTailM, NULL, NULL, &st0M, NULL, NULL, NULL);
+                                        if (st0M != 0) { if (mapNzSt == 0) mapFirstNzSt = st0M; mapNzSt++; }
+                                    }
+                                }
+                            }
+                            if (mResIn) free(mResIn);
+                            if (mResOut) free(mResOut);
+                            if (mCbIn) free(mCbIn);
+                            if (mCqId) {
+                                uint64_t dmCq = (uint64_t)mCqId;
+                                io->callMethod(mConn, 7, &dmCq, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                            }
+                            io->serviceClose(mConn);
+                            uint32_t mo1 = 0, mo2 = 0;
+                            KPQueryRegionTopObjID((vm_address_t)mCmd[0], &mo1, NULL);
+                            KPQueryRegionTopObjID((vm_address_t)mSeg[0], &mo2, NULL);
+                            KPDeallocateIfSameObj((vm_address_t)mCmd[0], 0x4000, mo1);
+                            KPDeallocateIfSameObj((vm_address_t)mSeg[0], 0x4000, mo2);
+                            if (mNqKr == KERN_SUCCESS && mNqOut[0]) {
+                                uint32_t mnqo = 0;
+                                KPQueryRegionTopObjID((vm_address_t)mNqOut[0], &mnqo, NULL);
+                                KPDeallocateIfSameObj((vm_address_t)mNqOut[0], 0x8000, mnqo);
+                            }
+                        }
+                    }
+                    [report appendFormat:@"  IOGPU sched_race: [cls=(ok=%d,inv=%d,err=%d:0x%x), del=(ok=%d,burst=%d,maxB=%d,bInv=%d,bErr=%d:0x%x,inv=%d,err=%d:0x%x,d7=%d:0x%x,post=0x%x), cqDel=(ok=%d,burst=%d,err=%d:0x%x), mapRace=(ok=%d,err=%d:0x%x,s9=%d:0x%x,nzSt=%d:0x%x)]\n",
                      srClsOk, srClsInv, srClsErr, srFirstClsErr, srDelOk, srDelBurstOk, srDelBurstMax, srDelBurstInv, srDelBurstErr, srDelBurstFirstErr, srDelInv, srDelErr, srFirstDelErr, srDel7ErrCnt, srDel7FirstErr, srPostDelKr,
-                     cqOnlyOk, cqOnlyBurst, cqOnlyErr, cqOnlyFirstErr];
+                     cqOnlyOk, cqOnlyBurst, cqOnlyErr, cqOnlyFirstErr,
+                     mapOk, mapErr, mapFirstErr, mapS9Err, mapS9FirstErr, mapNzSt, mapFirstNzSt];
                 }
             }
         }
@@ -3334,6 +3439,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 NSArray<NSNumber *> *defaultBins = @[@0, @64, @128, @192, @255];
                 NSMutableArray<NSNumber *> *bins256 = [NSMutableArray arrayWithCapacity:256];
                 for (int bi = 0; bi < 256; bi++) [bins256 addObject:@(bi)];
+                NSMutableArray<NSNumber *> *bins257 = [bins256 mutableCopy];
+                [bins257 addObject:@256];
                 if (extraKeyMap[@"HistogramPixelBins"]) {
                     NSArray<NSNumber *> *binModes = @[@1, @2, @4, @8];
                     for (NSNumber *bm in binModes) {
@@ -3347,6 +3454,15 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         } @catch (NSException *ex) {
                             [binRes addObject:[NSString stringWithFormat:@"%d(256)=EX(%@)", bm.intValue, ex.name]];
                         }
+                    }
+                    @try {
+                        NSMutableDictionary *b257Opts = [histOpts mutableCopy];
+                        b257Opts[isaKeyMap[@"HistogramBinMode"]] = @1;
+                        b257Opts[extraKeyMap[@"HistogramPixelBins"]] = bins257;
+                        kern_return_t b257Kr = fTransfer(accel, liveSurf, dstBlit, (__bridge CFDictionaryRef)b257Opts, NULL, NULL, NULL);
+                        [binRes addObject:[NSString stringWithFormat:@"1(257)=0x%x", (unsigned)b257Kr]];
+                    } @catch (NSException *ex) {
+                        [binRes addObject:[NSString stringWithFormat:@"1(257)=EX(%@)", ex.name]];
                     }
                     if (extraKeyMap[@"HistogramMaxPixelValue"]) {
                         [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 bins 1+max+px"];
@@ -3396,6 +3512,39 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             }
             if (nv12OffSurf) CFRelease(nv12OffSurf);
             if (dstNvOff) CFRelease(dstNvOff);
+
+            // Exact plane-end vs +128B over-end 420v plane offset boundary inside 32 KiB backing (27.3 plane limit check)
+            kern_return_t nv12EdgeKr = (kern_return_t)0xe00002c7, nv12OverKr = (kern_return_t)0xe00002c7;
+            IOSurfaceRef dstEdge = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+            for (int ei = 0; ei < 2; ei++) {
+                uint32_t p1Off = (ei == 0) ? 28672U : 28800U;
+                NSDictionary *edgeProps = @{
+                    (__bridge NSString *)kIOSurfaceWidth: @64,
+                    (__bridge NSString *)kIOSurfaceHeight: @64,
+                    (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                    (__bridge NSString *)kIOSurfaceAllocSize: @32768,
+                    @"IOSurfacePlaneInfo": @[
+                        @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @128, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @(128 * 64) },
+                        @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @128, @"IOSurfacePlaneOffset": @(p1Off), @"IOSurfacePlaneSize": @(128 * 32) }
+                    ]
+                };
+                IOSurfaceRef eSurf = IOSurfaceCreate((__bridge CFDictionaryRef)edgeProps);
+                kern_return_t ekr = (kern_return_t)0xe00002bd;
+                if (eSurf && dstEdge) {
+                    @try {
+                        ekr = fTransfer(accel, eSurf, dstEdge, NULL, NULL, NULL, NULL);
+                    } @catch (NSException *ex) {
+                        (void)ex;
+                        ekr = (kern_return_t)0xe00002bc;
+                    }
+                } else {
+                    ekr = (kern_return_t)0xe00002c2;
+                }
+                if (eSurf) CFRelease(eSurf);
+                if (ei == 0) nv12EdgeKr = ekr;
+                else nv12OverKr = ekr;
+            }
+            if (dstEdge) CFRelease(dstEdge);
 
             // M2Scaler IOConnectSetCFProperties / IORegistryEntrySetCFProperties / GetProperties + sel[7]/sel[9] + full sel[0..15] shape sweep
             [KPLog.shared append:@"[iokit.selectors] M2Scaler 664B props start"];
@@ -3461,10 +3610,10 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 io->objectRelease(m2S3);
             }
 
-            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=[%@] bins=[%@] nv12Off=0x%x(htpc=0x%x) | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x sweep=[%@] s79=[%@]\n",
+            [report appendFormat:@"  IOSurfaceAccelerator 27.3: extraKeys=%lu comm=[%@] hwFlags=[%@] bins=[%@] nv12Off=0x%x(htpc=0x%x,edge=0x%x,over=0x%x) | M2 props=0x%x(cnt=%lu) setConn=0x%x setSvc=0x%x s7_664=0x%x s9_664=0x%x sweep=[%@] s79=[%@]\n",
              (unsigned long)extraKeyMap.count, [commRes componentsJoinedByString:@","],
              [hwFlagRes componentsJoinedByString:@","],
-             [binRes componentsJoinedByString:@","], (unsigned)nv12OffKr, (unsigned)nv12HtpcKr,
+             [binRes componentsJoinedByString:@","], (unsigned)nv12OffKr, (unsigned)nv12HtpcKr, (unsigned)nv12EdgeKr, (unsigned)nv12OverKr,
              (unsigned)m2GetPropsKr, (unsigned long)m2PropsCnt, (unsigned)m2SetConnKr, (unsigned)m2SetSvcKr,
              (unsigned)m2s7_664, (unsigned)m2s9_664,
              m2SweepHits.count ? [m2SweepHits componentsJoinedByString:@","] : @"none",
