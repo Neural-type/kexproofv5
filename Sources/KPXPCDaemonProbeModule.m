@@ -222,6 +222,13 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
 
     [report appendString:@"\n--- Phase 2: sb=0 Schema, Sub-Endpoint & NSXPC Probes ---\n"];
     if (xpc->dictSetString && xpc->dictSetInt64) {
+        xpc_object_t ma1 = xpc->dictCreate(NULL, NULL, 0);
+        xpc->dictSetString(ma1, "messageType", "queryMetaData");
+        xpc->dictSetString(ma1, "AssetType", "com.apple.MobileAsset.Font7");
+        xpc->dictSetString(ma1, "clientName", "KexProofV5");
+        [report appendFormat:@"  mobileassetd [queryMetaData] -> %@\n",
+         [self sendDict:ma1 toService:"com.apple.mobileassetd" timeoutMs:1200 api:xpc]];
+
         xpc_object_t rev1 = xpc->dictCreate(NULL, NULL, 0);
         xpc->dictSetString(rev1, "command", "status");
         [report appendFormat:@"  revisiond [command=status] -> %@\n",
@@ -2418,9 +2425,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                             if (mgr3 && [mgr3 respondsToSelector:docIdMgrSel] && fhStatRc == 0) {
                                 id (*dFn)(id, SEL, uint64_t, int32_t, BOOL, NSError **) =
                                     (id (*)(id, SEL, uint64_t, int32_t, BOOL, NSError **))[mgr3 methodForSelector:docIdMgrSel];
-                                uint64_t probeIds[3] = { xpcDocId, (xpcDocId > 1 ? xpcDocId - 1 : 0), 1 };
+                                uint64_t probeIds[7] = { xpcDocId, (xpcDocId > 1 ? xpcDocId - 1 : 0), 1, 3, 5, 10, 11 };
                                 NSMutableArray<NSString *> *docRes = [NSMutableArray array];
-                                for (int di = 0; di < 3; di++) {
+                                for (int di = 0; di < 7; di++) {
                                     NSError *dErr = nil;
                                     id stObj = probeIds[di] ? dFn(mgr3, docIdMgrSel, probeIds[di], (int32_t)fhSt.st_dev, NO, &dErr) : nil;
                                     [docRes addObject:[NSString stringWithFormat:@"%llu=%@(err=%@)",

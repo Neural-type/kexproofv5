@@ -465,7 +465,7 @@
                             mach_port_t padDstPort = (padWake != MACH_PORT_NULL) ? padWake : raceWake;
                             dispatch_group_t rGrp = dispatch_group_create();
                             dispatch_queue_t rQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-                            for (int ri = 0; ri < 24; ri++) {
+                            for (int ri = 0; ri < 36; ri++) {
                                 kp_io_connect_t rConn = 0;
                                 if (io->serviceOpen(srSvc, mach_task_self(), 0, &rConn) != KERN_SUCCESS || !rConn) continue;
                                 NSMutableArray *padSurfs = [NSMutableArray array];
@@ -494,7 +494,7 @@
                                 kern_return_t retainKr = mach_port_mod_refs(mach_task_self(), rConn, MACH_PORT_RIGHT_SEND, 1);
                                 __block kern_return_t thAddKr = KERN_FAILURE;
                                 __block atomic_int gate = 0;
-                                const int rDelays[6] = { 11, 12, 13, 14, 15, 16 };
+                                const int rDelays[6] = { 14, 15, 16, 17, 18, 19 };
                                 int delaySlot = ri % 6;
                                 int selDelayUs = rDelays[delaySlot];
                                 dispatch_group_async(rGrp, rQ, ^{
