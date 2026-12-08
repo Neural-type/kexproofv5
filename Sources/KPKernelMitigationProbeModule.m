@@ -1836,10 +1836,62 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             close(phFd);
                             unlink(phPath.fileSystemRepresentation);
                         }
-                        [report appendFormat:@"  fileSnapPunchHole(cmd=%d): basic=(%d/%d,b=[0x%02x,0x%02x,0x%02x]) eof=(%d/%d,sz=%lld,b1=0x%02x) race16=(ok=%d,einval=%d,oth=%d,vmBad=%d)\n",
+                        // Unfaulted F_NOCACHE MAP_PRIVATE -> vm_remap(COPY=TRUE) -> F_PUNCHHOLE(page 1)
+                        int pfPhRc = -1, pfPhErr = 0;
+                        kern_return_t pfPhRemKr = KERN_INVALID_ARGUMENT, pfPhRd0 = KERN_INVALID_ARGUMENT, pfPhRd1 = KERN_INVALID_ARGUMENT;
+                        uint8_t pfPhB0 = 0, pfPhB1 = 0;
+                        ssize_t pfPhPipe = -1; int pfPhPipeErr = 0;
+                        NSString *pfPhPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_pfpunch_%d.bin", getpid()]];
+                        int pfPhW = open(pfPhPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                        if (pfPhW >= 0) {
+                            fcntl(pfPhW, F_NOCACHE, 1);
+                            uint8_t *pfBuf = malloc(ps * 2);
+                            if (pfBuf) {
+                                memset(pfBuf, 0x61, ps);
+                                memset(pfBuf + ps, 0x62, ps);
+                                write(pfBuf ? pfPhW : -1, pfBuf, ps * 2);
+                                fsync(pfPhW);
+                                free(pfBuf);
+                            }
+                            close(pfPhW);
+                            int pfPhR = open(pfPhPath.fileSystemRepresentation, O_RDONLY);
+                            int pfPhRW = open(pfPhPath.fileSystemRepresentation, O_RDWR);
+                            if (pfPhR >= 0 && pfPhRW >= 0) {
+                                fcntl(pfPhR, F_NOCACHE, 1);
+                                void *pfPhMap = mmap(NULL, ps * 2, PROT_READ, MAP_PRIVATE, pfPhR, 0);
+                                if (pfPhMap != MAP_FAILED) {
+                                    vm_address_t pfPhRem = 0; vm_prot_t pfPhC = 0, pfPhM = 0;
+                                    pfPhRemKr = vm_remap(mach_task_self(), &pfPhRem, ps * 2, 0, VM_FLAGS_ANYWHERE,
+                                                         mach_task_self(), (vm_address_t)pfPhMap, TRUE, &pfPhC, &pfPhM, VM_INHERIT_NONE);
+                                    KPPunchholeArg pfArg = { 0, 0, (off_t)ps, (off_t)ps };
+                                    errno = 0;
+                                    pfPhRc = fcntl(pfPhRW, KP_F_PUNCHHOLE, &pfArg);
+                                    pfPhErr = (pfPhRc == 0) ? 0 : errno;
+                                    vm_size_t gotPh = 0;
+                                    if (pfPhRemKr == KERN_SUCCESS && pfPhRem) {
+                                        pfPhRd0 = vm_read_overwrite(mach_task_self(), pfPhRem, 1, (vm_address_t)&pfPhB0, &gotPh);
+                                        pfPhRd1 = vm_read_overwrite(mach_task_self(), pfPhRem + ps, 1, (vm_address_t)&pfPhB1, &gotPh);
+                                        int phPipe2[2] = {-1, -1};
+                                        if (pipe(phPipe2) == 0) {
+                                            errno = 0;
+                                            pfPhPipe = write(phPipe2[1], (const void *)(pfPhRem + ps), 16);
+                                            pfPhPipeErr = (pfPhPipe >= 0) ? 0 : errno;
+                                            close(phPipe2[0]); close(phPipe2[1]);
+                                        }
+                                        vm_deallocate(mach_task_self(), pfPhRem, ps * 2);
+                                    }
+                                    munmap(pfPhMap, ps * 2);
+                                }
+                            }
+                            if (pfPhR >= 0) close(pfPhR);
+                            if (pfPhRW >= 0) close(pfPhRW);
+                            unlink(pfPhPath.fileSystemRepresentation);
+                        }
+                        [report appendFormat:@"  fileSnapPunchHole(cmd=%d): basic=(%d/%d,b=[0x%02x,0x%02x,0x%02x]) eof=(%d/%d,sz=%lld,b1=0x%02x) race16=(ok=%d,einval=%d,oth=%d,vmBad=%d) pfPunch=(rc=%d/%d,rem=0x%x,p0=0x%x:0x%02x,p1=0x%x:0x%02x,pipe=%zd/%d)\n",
                          KP_F_PUNCHHOLE, phBasicRc, phBasicErr, phB0, phB1, phB2,
                          phEofRc, phEofErr, (long long)phStatSz, phEofB1,
-                         phRaceOk, phRaceEinval, phRaceOther, phVmBad];
+                         phRaceOk, phRaceEinval, phRaceOther, phVmBad,
+                         pfPhRc, pfPhErr, pfPhRemKr, pfPhRd0, pfPhB0, pfPhRd1, pfPhB1, pfPhPipe, pfPhPipeErr];
                     }
                 }
 
@@ -3022,6 +3074,19 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                         for (int bi = 0; bi < dumpLen; bi++) {
                             [post4Hex appendFormat:@"%02x", pcBuf[bi]];
                         }
+                        NSMutableArray<NSString *> *tlvTags = [NSMutableArray array];
+                        size_t tp = 0;
+                        while (tp + 5 <= (size_t)postConnRes && tlvTags.count < 16) {
+                            uint8_t tag = pcBuf[tp];
+                            uint32_t tlen = 0;
+                            memcpy(&tlen, pcBuf + tp + 1, 4);
+                            [tlvTags addObject:[NSString stringWithFormat:@"%u:%u", (unsigned)tag, (unsigned)tlen]];
+                            if (tlen > (size_t)postConnRes - (tp + 5)) break;
+                            tp += 5 + tlen;
+                        }
+                        if (tlvTags.count > 0) {
+                            [post4Hex appendFormat:@",tlv=[%@]", [tlvTags componentsJoinedByString:@","]];
+                        }
                     }
                     errno = 0;
                     postConnUpd = necpActionFn(nfd, 5, cid2, sizeof(cid2), pcBuf, sizeof(pcBuf));
@@ -3345,6 +3410,25 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                     necpActionFn(nfd, 2, c27Lo, sizeof(c27Lo), NULL, 0);
                 }
             }
+            // Check necp_session_open / necp_match_policy symbols & action 27..35 availability
+            void *symSess = dlsym(RTLD_DEFAULT, "necp_session_open");
+            void *symMatch = dlsym(RTLD_DEFAULT, "necp_match_policy");
+            NSMutableArray<NSString *> *hiActs = [NSMutableArray array];
+            uuid_t hiCid = {0};
+            if (necpActionFn(nfd, 1, hiCid, sizeof(hiCid), b27, p27) >= 0) {
+                for (uint32_t ha = 27; ha <= 35; ha++) {
+                    uint8_t hb[64] = {0};
+                    errno = 0;
+                    int hrc = necpActionFn(nfd, ha, hiCid, sizeof(hiCid), hb, sizeof(hb));
+                    int herr = (hrc >= 0) ? 0 : errno;
+                    if (herr != EINVAL && herr != ENOTSUP) {
+                        [hiActs addObject:[NSString stringWithFormat:@"a%u=%d(%d)", ha, hrc, herr]];
+                    }
+                }
+                necpActionFn(nfd, 2, hiCid, sizeof(hiCid), NULL, 0);
+            }
+            [report appendFormat:@"  necp_hi: sess=%d match=%d hiActs=[%@]\n",
+             symSess != NULL, symMatch != NULL, hiActs.count ? [hiActs componentsJoinedByString:@","] : @"none"];
         }
         if (nfd >= 0) close(nfd);
         [report appendFormat:@"  necp: syms=(%d,%d) open=(fd=%d,e=%d) add=(%d,e=%d,cid0=%02x) acts=[%@] sock=%d(%d) so[0x1111=(%d,%d,g=%d/%d:%02x),0x1120=(%d,%d),0x1109=(%d,%d)]\n",

@@ -1540,14 +1540,70 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             [resSelProbe addObject:[NSString stringWithFormat:@"s%u=0x%x", rsels[rsi], rkr]];
                         }
                     }
+                    // Probe sel=42 input shapes (0..4 scalars + 8..64B structs) & evictsImmediately descriptor lifecycle
+                    for (uint32_t s42sc = 0; s42sc <= 4; s42sc++) {
+                        if (s42sc == 2) continue;
+                        uint64_t s42In[4] = { g28e1[1], g28e1[0], 1, 0 };
+                        uint64_t s42Out[2] = {0}; uint32_t s42Oc = 2;
+                        kern_return_t r42s = io->callMethod(gpuConn, 42, s42sc ? s42In : NULL, s42sc, NULL, 0, s42Out, &s42Oc, NULL, NULL);
+                        if (r42s != (kern_return_t)0xe00002c2 && r42s != (kern_return_t)0xe00002c7) {
+                            [resSelProbe addObject:[NSString stringWithFormat:@"s42(%usc)=0x%x", s42sc, r42s]];
+                        }
+                    }
+                    const size_t s42StSzs[] = { 8, 16, 32, 64 };
+                    for (size_t s42i = 0; s42i < sizeof(s42StSzs) / sizeof(s42StSzs[0]); s42i++) {
+                        uint8_t s42St[64] = {0};
+                        memcpy(s42St, &g28e1[1], sizeof(uint64_t));
+                        uint8_t s42OutSt[64] = {0}; size_t s42OutSz = sizeof(s42OutSt);
+                        kern_return_t r42st = io->callMethod(gpuConn, 42, NULL, 0, s42St, s42StSzs[s42i], NULL, NULL, s42OutSt, &s42OutSz);
+                        if (r42st != (kern_return_t)0xe00002c2 && r42st != (kern_return_t)0xe00002c7) {
+                            [resSelProbe addObject:[NSString stringWithFormat:@"s42(st%zu)=0x%x(o%zu)", s42StSzs[s42i], r42st, s42OutSz]];
+                        }
+                    }
                     if (qAttached && [mtlQ respondsToSelector:qRemResSel]) {
                         ((void (*)(id, SEL, id))[mtlQ methodForSelector:qRemResSel])(mtlQ, qRemResSel, rSet2);
                     }
                     if ([rSet2 respondsToSelector:endResSel]) ((void (*)(id, SEL))[rSet2 methodForSelector:endResSel])(rSet2, endResSel);
                     if ([rSet2 respondsToSelector:invResSel]) ((void (*)(id, SEL))[rSet2 methodForSelector:invResSel])(rSet2, invResSel);
                     [evBufs removeAllObjects];
-                    [report appendFormat:@"  MTLResidencySet evict: q=%d sz=(%llu->%llu) k28=(0x%x:0x%llx,0x%x:0x%llx) rsels=[%@]\n",
-                     (int)qAttached, evSz1, evSz2, k28e1, g28e1[1], k28e2, g28e2[1],
+                    // Active-command-buffer evictsImmediately check
+                    int evImmOk = 0;
+                    id rDescImm = [[resDescCls alloc] init];
+                    SEL setEvImmSel = NSSelectorFromString(@"setEvictsImmediately:");
+                    if (rDescImm && [rDescImm respondsToSelector:setEvImmSel]) {
+                        ((void (*)(id, SEL, BOOL))[rDescImm methodForSelector:setEvImmSel])(rDescImm, setEvImmSel, YES);
+                    }
+                    if (rDescImm && [rDescImm respondsToSelector:capSel]) {
+                        ((void (*)(id, SEL, NSUInteger))[rDescImm methodForSelector:capSel])(rDescImm, capSel, 16);
+                    }
+                    NSError *immErr = nil;
+                    id rSetImm = rDescImm ? ((id (*)(id, SEL, id, NSError **))[mtlDev methodForSelector:newResSel])(mtlDev, newResSel, rDescImm, &immErr) : nil;
+                    if (rSetImm) {
+                        id immBuf = [mtlDev respondsToSelector:bufLenSel] ?
+                            ((id (*)(id, SEL, NSUInteger, NSUInteger))[mtlDev methodForSelector:bufLenSel])(mtlDev, bufLenSel, 65536, 0) : nil;
+                        if (immBuf && [rSetImm respondsToSelector:addAllocSel]) {
+                            ((void (*)(id, SEL, id))[rSetImm methodForSelector:addAllocSel])(rSetImm, addAllocSel, immBuf);
+                        }
+                        if ([rSetImm respondsToSelector:commitResSel]) ((void (*)(id, SEL))[rSetImm methodForSelector:commitResSel])(rSetImm, commitResSel);
+                        if ([rSetImm respondsToSelector:reqResSel]) ((void (*)(id, SEL))[rSetImm methodForSelector:reqResSel])(rSetImm, reqResSel);
+                        if (mtlQ && [mtlQ respondsToSelector:qAddResSel] && [mtlQ respondsToSelector:qCmdBufSel]) {
+                            ((void (*)(id, SEL, id))[mtlQ methodForSelector:qAddResSel])(mtlQ, qAddResSel, rSetImm);
+                            id immCb = ((id (*)(id, SEL))[mtlQ methodForSelector:qCmdBufSel])(mtlQ, qCmdBufSel);
+                            if (immCb && [immCb respondsToSelector:cbCommitSel]) {
+                                ((void (*)(id, SEL))[immCb methodForSelector:cbCommitSel])(immCb, cbCommitSel);
+                                SEL rmAllSel = NSSelectorFromString(@"removeAllAllocations");
+                                if ([rSetImm respondsToSelector:rmAllSel]) ((void (*)(id, SEL))[rSetImm methodForSelector:rmAllSel])(rSetImm, rmAllSel);
+                                if ([rSetImm respondsToSelector:commitResSel]) ((void (*)(id, SEL))[rSetImm methodForSelector:commitResSel])(rSetImm, commitResSel);
+                                if ([immCb respondsToSelector:cbWaitSel]) ((void (*)(id, SEL))[immCb methodForSelector:cbWaitSel])(immCb, cbWaitSel);
+                                evImmOk = 1;
+                            }
+                            if ([mtlQ respondsToSelector:qRemResSel]) ((void (*)(id, SEL, id))[mtlQ methodForSelector:qRemResSel])(mtlQ, qRemResSel, rSetImm);
+                        }
+                        if ([rSetImm respondsToSelector:endResSel]) ((void (*)(id, SEL))[rSetImm methodForSelector:endResSel])(rSetImm, endResSel);
+                        if ([rSetImm respondsToSelector:invResSel]) ((void (*)(id, SEL))[rSetImm methodForSelector:invResSel])(rSetImm, invResSel);
+                    }
+                    [report appendFormat:@"  MTLResidencySet evict: q=%d imm=%d sz=(%llu->%llu) k28=(0x%x:0x%llx,0x%x:0x%llx) rsels=[%@]\n",
+                     (int)qAttached, evImmOk, evSz1, evSz2, k28e1, g28e1[1], k28e2, g28e2[1],
                      resSelProbe.count ? [resSelProbe componentsJoinedByString:@","] : @"none"];
                 }
             } else {
@@ -2709,7 +2765,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             uint8_t *mResOut = (uint8_t *)calloc(1, 4096);
                             uint8_t *mCbIn = (uint8_t *)calloc(1, subHitSz);
                             if (mCqId && mC1 == KERN_SUCCESS && mC2 == KERN_SUCCESS && mCmd[0] && mSeg[0] && mResIn && mResOut && mCbIn) {
-                                for (int mi = 0; mi < 8; mi++) {
+                                for (int mi = 0; mi < 24; mi++) {
                                     memset(mResIn, 0, 256);
                                     memset(mResOut, 0, 4096);
                                     uint32_t rType = 0U, rFlags = 0x400U;
@@ -2733,12 +2789,18 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     memcpy(mBase + 0, &id16, 4); memcpy(mBase + 4, &sz16, 4);
                                     memcpy(mBase + 8, &src16, 4); memcpy(mBase + 12, &mResId, 4);
                                     memcpy(mBase + 16, &cnt16, 4); memcpy(mBase + 20, e16, sizeof(e16));
+                                    uint32_t id17 = 17U, sz17 = 0x28U;
+                                    memcpy(mBase + sz16 + 0, &id17, 4); memcpy(mBase + sz16 + 4, &sz17, 4);
+                                    memcpy(mBase + sz16 + 8, &mResId, 4); memcpy(mBase + sz16 + 12, &mResId, 4);
+                                    uint64_t cpLen17 = 64ULL;
+                                    memcpy(mBase + sz16 + 32, &cpLen17, 8);
+                                    uint32_t totalMapSz = sz16 + sz17;
                                     uint32_t *mSegP = (uint32_t *)(uintptr_t)mSeg[0];
                                     memset(mSegP, 0, 0x200);
-                                    mSegP[0] = 1; mSegP[2] = 1U; mSegP[3] = 0xC0000001U; mSegP[4] = 0U; mSegP[5] = sz16;
+                                    mSegP[0] = 1; mSegP[2] = 1U; mSegP[3] = 0xC0000001U; mSegP[4] = 0U; mSegP[5] = totalMapSz;
                                     uint32_t mCmdId = (uint32_t)(mCmd[1] >> 32), mSegId = (uint32_t)(mSeg[1] >> 32);
                                     memset(mCbIn, 0, subHitSz);
-                                    memcpy(mCbIn + 0, &mCmdId, 4); memcpy(mCbIn + 4, &mSegId, 4); memcpy(mCbIn + 16, &sz16, 4);
+                                    memcpy(mCbIn + 0, &mCmdId, 4); memcpy(mCbIn + 4, &mSegId, 4); memcpy(mCbIn + 16, &totalMapSz, 4);
                                     uint32_t prevTailM = (mNqKr == KERN_SUCCESS && mNqOut[0]) ? ((const volatile uint32_t *)(uintptr_t)mNqOut[0])[2] : 0;
                                     __block atomic_int mGate = 0;
                                     __block kern_return_t mSubKr = KERN_FAILURE;
@@ -2751,7 +2813,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     });
                                     while (atomic_load_explicit(&mGate, memory_order_acquire) < 1) {}
                                     atomic_store_explicit(&mGate, 2, memory_order_release);
-                                    if (mi & 3) usleep((useconds_t)(mi & 3));
+                                    int mDelay = mi % 6;
+                                    if (mDelay > 0) usleep((useconds_t)mDelay);
                                     uint64_t delResArg = (uint64_t)mResId;
                                     kern_return_t delResKr = io->callMethod(mConn, 9, &delResArg, 1, NULL, 0, NULL, NULL, NULL, NULL);
                                     dispatch_group_wait(sGrp, DISPATCH_TIME_FOREVER);
@@ -4111,28 +4174,46 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     if (dstFlt) CFRelease(dstFlt);
                     vm_deallocate(mach_task_self(), coeffAddr, 65536);
                 }
-                // Re-check sel[1] on m2C5 after TransferSurface completes to see if [uc+0x148] becomes populated
-                kern_return_t s1PostKr = (kern_return_t)0xe00002bd;
+                // Re-check sel[1] on m2C5 after sel[4] (coeffPtr=valid/NULL/0x1000) directly on the same m2C5 client
+                kern_return_t s1PostKr = (kern_return_t)0xe00002bd, s1UnmKr = (kern_return_t)0xe00002bd, s1NullKr = (kern_return_t)0xe00002bd;
                 uint8_t *s1PostIn = (uint8_t *)calloc(1, 432);
                 vm_address_t s1PostBuf = 0;
                 if (s1PostIn) {
                     if (vm_allocate(mach_task_self(), &s1PostBuf, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && s1PostBuf) {
                         uint64_t uptr = (uint64_t)s1PostBuf;
                         memcpy(s1PostIn, &uptr, sizeof(uptr));
+                        uint32_t *wPost = (uint32_t *)s1PostIn;
+                        wPost[0x48 / 4] = 64; wPost[0x4c / 4] = 64;
+                        wPost[0x68 / 4] = 64; wPost[0x6c / 4] = 64;
+                        wPost[0x70 / 4] = 128; wPost[0x74 / 4] = 128;
                         s1PostKr = io->callMethod(m2C5, 1, NULL, 0, s1PostIn, 432, NULL, NULL, NULL, NULL);
+                        KPM2Filter32 fNull2 = { 0x8000U, 9U, 32U, 0x8000U, 15U, 32U, 0ULL };
+                        if (io->callMethod(m2C5, 4, NULL, 0, &fNull2, sizeof(fNull2), NULL, NULL, NULL, NULL) == KERN_SUCCESS) {
+                            s1NullKr = io->callMethod(m2C5, 1, NULL, 0, s1PostIn, 432, NULL, NULL, NULL, NULL);
+                        }
+                        KPM2Filter32 fUnm2 = { 0x8000U, 9U, 32U, 0x8000U, 15U, 32U, 0x1000ULL };
+                        if (io->callMethod(m2C5, 4, NULL, 0, &fUnm2, sizeof(fUnm2), NULL, NULL, NULL, NULL) == KERN_SUCCESS) {
+                            s1UnmKr = io->callMethod(m2C5, 1, NULL, 0, s1PostIn, 432, NULL, NULL, NULL, NULL);
+                        }
                         vm_deallocate(mach_task_self(), s1PostBuf, 65536);
                     }
                     free(s1PostIn);
                 }
 
-                // CommApi extra payload probes
+                // CommApi extra payload probes (array-of-NSData lengths 16..4096 to map accepted Comm data size)
                 NSMutableArray<NSString *> *commApiExtra = [NSMutableArray array];
                 IOSurfaceRef dstComm = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
                 if (dstComm && extraKeyMap[@"Comm"]) {
                     NSData *d64 = [NSMutableData dataWithLength:64];
                     NSArray *extraComm = @[
                         @{ @"label": @"d0", @"val": @{ @"0": d64 } },
-                        @{ @"label": @"aData", @"val": @[ d64 ] },
+                        @{ @"label": @"aData16", @"val": @[ [NSMutableData dataWithLength:16] ] },
+                        @{ @"label": @"aData64", @"val": @[ d64 ] },
+                        @{ @"label": @"aData128", @"val": @[ [NSMutableData dataWithLength:128] ] },
+                        @{ @"label": @"aData256", @"val": @[ [NSMutableData dataWithLength:256] ] },
+                        @{ @"label": @"aData512", @"val": @[ [NSMutableData dataWithLength:512] ] },
+                        @{ @"label": @"aData1k", @"val": @[ [NSMutableData dataWithLength:1024] ] },
+                        @{ @"label": @"aData4k", @"val": @[ [NSMutableData dataWithLength:4096] ] },
                         @{ @"label": @"dEmpty", @"val": @{} },
                         @{ @"label": @"aEmpty", @"val": @[] }
                     ];
@@ -4149,9 +4230,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
                 if (dstComm) CFRelease(dstComm);
 
-                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,nz=%lu) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard=[1k=0x%x,512=0x%x,128=0x%x,16=0x%x,8=0x%x,4=0x%x,0=0x%x,null=0x%x,unm=0x%x],max16x64=0x%x,xfer=(def=0x%x,null=0x%x,unm=0x%x,t0=0x%x)) commEx=[%@]\n",
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,null=0x%x,unm=0x%x,nz=%lu) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard=[1k=0x%x,512=0x%x,128=0x%x,16=0x%x,8=0x%x,4=0x%x,0=0x%x,null=0x%x,unm=0x%x],max16x64=0x%x,xfer=(def=0x%x,null=0x%x,unm=0x%x,t0=0x%x)) commEx=[%@]\n",
                  [capsNz componentsJoinedByString:@","],
-                 (unsigned)s1Kr, (unsigned)s1FreshKr, (unsigned)s1PostKr, (unsigned long)s1Nz, (unsigned)s6Kr,
+                 (unsigned)s1Kr, (unsigned)s1FreshKr, (unsigned)s1PostKr, (unsigned)s1NullKr, (unsigned)s1UnmKr, (unsigned long)s1Nz, (unsigned)s6Kr,
                  (unsigned)s10Kr, (unsigned)s10OobKr,
                  (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
                  (unsigned)s8Kr, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],
@@ -4332,11 +4413,21 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 if (ukr == KERN_SUCCESS && uC) {
                     [aksUcTypes addObject:[NSString stringWithFormat:@"t%u=0x0", ut]];
                     if (ut >= 1 && ut <= 8) {
+                        const uint32_t ucProbeSels[] = { 0, 1, 16, 17, 31, 35, 54 };
                         for (uint32_t us = 0; us < 64 && aksUcSelHits.count < 36; us++) {
                             uint64_t uo[4] = {0}; uint32_t uoc = 4;
                             kern_return_t ur0 = io->callMethod(uC, us, NULL, 0, NULL, 0, uo, &uoc, NULL, NULL);
                             if (ur0 != (kern_return_t)0xe00002c1 && ur0 != (kern_return_t)0xe00002c7 && ur0 != (kern_return_t)0xe00002e2 && ur0 != (kern_return_t)0xe00002c2) {
                                 [aksUcSelHits addObject:[NSString stringWithFormat:@"t%u.s%u=0x%x(0x%llx)", ut, us, ur0, uo[0]]];
+                            }
+                        }
+                        for (size_t ui = 0; ui < sizeof(ucProbeSels) / sizeof(ucProbeSels[0]) && aksUcSelHits.count < 48; ui++) {
+                            uint32_t usel = ucProbeSels[ui];
+                            uint64_t usc = 0; uint32_t uin32 = 0;
+                            uint8_t uout[256] = {0}; size_t uosz = sizeof(uout);
+                            kern_return_t urm = io->callMethod(uC, usel, &usc, 1, &uin32, sizeof(uin32), NULL, NULL, uout, &uosz);
+                            if (urm != (kern_return_t)0xe00002c1 && urm != (kern_return_t)0xe00002c7 && urm != (kern_return_t)0xe00002e2 && urm != (kern_return_t)0xe00002c2 && urm != (kern_return_t)0xe00002e6) {
+                                [aksUcSelHits addObject:[NSString stringWithFormat:@"t%u.s%u(m)=0x%x(o%zu)", ut, usel, urm, uosz]];
                             }
                         }
                     }
@@ -4375,9 +4466,16 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 memcpy(&s31Q0, s31Out, 8);
                 memcpy(&s31Q1, s31Out + 8, 8);
             }
+            NSMutableArray<NSString *> *s31Swp = [NSMutableArray array];
             if (s31Kr == KERN_SUCCESS) {
                 for (size_t bi = 0; bi < s31OutSz && bi < sizeof(s31Out); bi++) {
                     if (s31Out[bi]) s31Nz++;
+                }
+                for (uint64_t scv = 1; scv <= 4; scv++) {
+                    uint8_t so2[256] = {0}; size_t so2Sz = sizeof(so2);
+                    uint32_t si2 = 0;
+                    kern_return_t skr2 = io->callMethod(aksConn, 31, &scv, 1, &si2, sizeof(si2), NULL, NULL, so2, &so2Sz);
+                    [s31Swp addObject:[NSString stringWithFormat:@"%llu=0x%x(o%zu)", scv, skr2, so2Sz]];
                 }
             }
             uint8_t aksInSt[256] = {0};
@@ -4424,9 +4522,10 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             io->serviceClose(aksConn);
         }
         if (aksSvc) io->objectRelease(aksSvc);
-        [report appendFormat:@"  AppleKeyStore t=0: open=0x%x sel0=0x%x sel2=0x%x sel10=0x%x sel147=0x%x s31=(0x%x,o=%zu,nz=%zu,q=[0x%llx,0x%llx]) uc=[%@] ucHits=[%@] map=[%@] hits=[%@]\n",
+        [report appendFormat:@"  AppleKeyStore t=0: open=0x%x sel0=0x%x sel2=0x%x sel10=0x%x sel147=0x%x s31=(0x%x,o=%zu,nz=%zu,q=[0x%llx,0x%llx],sw=[%@]) uc=[%@] ucHits=[%@] map=[%@] hits=[%@]\n",
          aksOpen, aksSel0, aksSel2, aksSel10, aksSel147,
          s31Kr, s31OutSz, s31Nz, s31Q0, s31Q1,
+         s31Swp.count ? [s31Swp componentsJoinedByString:@","] : @"none",
          aksUcTypes.count ? [aksUcTypes componentsJoinedByString:@","] : @"none",
          aksUcSelHits.count ? [aksUcSelHits componentsJoinedByString:@","] : @"none",
          aksMapHits.count ? [aksMapHits componentsJoinedByString:@","] : @"none",
