@@ -451,11 +451,17 @@
 
                         // Bounded concurrent teardown/registration timing probe on isolated connections (sel=17 vs IOServiceClose)
                         // Retain an extra send right so IOServiceClose triggers stop() in kernel without dropping local port name first
-                        int raceOk = 0, raceNotReady = 0, raceInvDest = 0, raceOther = 0, raceRx = 0, racePostRx = 0;
+                        int raceOk = 0, raceNotReady = 0, raceInvDest = 0, raceOther = 0, raceRx = 0, racePostRx = 0, raceOthIdx = -1;
                         kern_return_t raceLastAdd = KERN_SUCCESS, raceOthCode = KERN_SUCCESS;
-                        mach_port_t raceWake = MACH_PORT_NULL;
+                        mach_port_t raceWake = MACH_PORT_NULL, padWake = MACH_PORT_NULL;
                         if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &raceWake) == KERN_SUCCESS &&
                             mach_port_insert_right(mach_task_self(), raceWake, raceWake, MACH_MSG_TYPE_MAKE_SEND) == KERN_SUCCESS) {
+                            if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &padWake) == KERN_SUCCESS &&
+                                mach_port_insert_right(mach_task_self(), padWake, padWake, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) {
+                                mach_port_mod_refs(mach_task_self(), padWake, MACH_PORT_RIGHT_RECEIVE, -1);
+                                padWake = MACH_PORT_NULL;
+                            }
+                            mach_port_t padDstPort = (padWake != MACH_PORT_NULL) ? padWake : raceWake;
                             dispatch_group_t rGrp = dispatch_group_create();
                             dispatch_queue_t rQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
                             for (int ri = 0; ri < 24; ri++) {
@@ -475,9 +481,9 @@
                                             uint64_t pRef[2] = { 0x4b50383000000000ULL + (uint64_t)pi, 0 };
                                             uint64_t pIn[3] = { 0x11220000ULL + (uint64_t)pi, pLuIn, 0x1ULL };
                                             if (io->callAsyncStructMethod) {
-                                                io->callAsyncStructMethod(rConn, 17, raceWake, pRef, 2, pIn, sizeof(pIn), NULL, NULL);
+                                                io->callAsyncStructMethod(rConn, 17, padDstPort, pRef, 2, pIn, sizeof(pIn), NULL, NULL);
                                             } else {
-                                                io->callAsyncMethod(rConn, 17, raceWake, pRef, 2, NULL, 0, pIn, sizeof(pIn), NULL, NULL, NULL, NULL);
+                                                io->callAsyncMethod(rConn, 17, padDstPort, pRef, 2, NULL, 0, pIn, sizeof(pIn), NULL, NULL, NULL, NULL);
                                             }
                                             [padSurfs addObject:(__bridge id)ps];
                                             CFRelease(ps);
@@ -541,9 +547,16 @@
                                 } else if (thAddKr == (kern_return_t)0x10000003 || thAddKr == (kern_return_t)0x10000004 || thAddKr == (kern_return_t)0xe00002c0) {
                                     raceInvDest++;
                                 } else {
-                                    if (raceOther == 0) raceOthCode = thAddKr;
+                                    if (raceOther == 0) {
+                                        raceOthCode = thAddKr;
+                                        raceOthIdx = ri;
+                                    }
                                     raceOther++;
                                 }
+                            }
+                            if (padWake != MACH_PORT_NULL) {
+                                mach_port_mod_refs(mach_task_self(), padWake, MACH_PORT_RIGHT_SEND, -1);
+                                mach_port_mod_refs(mach_task_self(), padWake, MACH_PORT_RIGHT_RECEIVE, -1);
                             }
                             // Drain any pending async messages cleanly before releasing port
                             KPWakeRxMsg rMsg;
@@ -655,12 +668,12 @@
                             }
                         }
                         if (pcSurf) CFRelease(pcSurf);
-                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,xRem=0x%x,sRem=0x%x,cls=0x%x,post=0x%x) race24=(ok=%d,nr=%d,inv=%d,oth=%d:0x%x,last=0x%x,rx=%d,postRx=%d) postClose=(cls=0x%x,pt=0x%x,lu=0x%x,add=0x%x,s14=0x%x,s15=0x%x,inUse=%d->%d,rx=%d,rem=0x%x) sel35=(k0=0x%x:0x%llx/t=0x%x,k1=0x%x:0x%llx/t=0x%x)\n",
+                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,xRem=0x%x,sRem=0x%x,cls=0x%x,post=0x%x) race24=(ok=%d,nr=%d,inv=%d,oth=%d:0x%x@%d,last=0x%x,rx=%d,postRx=%d) postClose=(cls=0x%x,pt=0x%x,lu=0x%x,add=0x%x,s14=0x%x,s15=0x%x,inUse=%d->%d,rx=%d,rem=0x%x) sel35=(k0=0x%x:0x%llx/t=0x%x,k1=0x%x:0x%llx/t=0x%x)\n",
                          luKr, luW[0], luW[1], luW[2], nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, (unsigned)firstMsgSz,
                          rxQ[0], rxQ[1], rxQ[2], rxQ[3], remKr, rem2Kr, kShAfterLu, (unsigned long)nzConn1, slotConn1,
                          pb38Kr, pb38Out[0], pb38Out[1], pb41Kr, pb30Kr, pb30StSz, pb30W0, pb36Kr, pb36Out[0], pb36Out[1],
                          bLuKr, bAddKr, bCrossRemKr, bSelfRemKr, bCloseKr, cAddKr,
-                         raceOk, raceNotReady, raceInvDest, raceOther, raceOthCode, raceLastAdd, raceRx, racePostRx,
+                         raceOk, raceNotReady, raceInvDest, raceOther, raceOthCode, raceOthIdx, raceLastAdd, raceRx, racePostRx,
                          pcClsKr, (unsigned)pcPt, pcLuKr, pcAddKr, pc14Kr, pc15Kr, pcInUsePre, pcInUsePost, pcRx, pcRemKr,
                          evKr0, evOut0, (unsigned)evPt0, evKr1, evOut1, (unsigned)evPt1];
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_SEND, -1);

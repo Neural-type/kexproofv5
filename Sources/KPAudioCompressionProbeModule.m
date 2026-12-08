@@ -246,7 +246,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                     for (int ch = 0; ch < 2; ch++) {
                         KPAC3PutBits(&bw, 0U, 2); // gainrng=0
                         KPAC3PutBits(&bw, 0U, 4); // dexps[0]=0
-                        for (int g = 0; g < 24; g++) KPAC3PutBits(&bw, 0U, 7);
+                        for (int g = 0; g < 12; g++) KPAC3PutBits(&bw, 0U, 7);
                     }
                     KPAC3PutBits(&bw, 1U, 1); // baie=1
                     KPAC3PutBits(&bw, 0U, 11); // sdcy/fdcy/sgain/dbpb/floor
