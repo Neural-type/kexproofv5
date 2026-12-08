@@ -298,11 +298,11 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
 
     // CoreGraphics PDF Type 5 shading range_dimension vs ColorSpace components boundary check (27.0.1 vs 27.2 CG-SEC-187882049)
     {
-        auto buildType5Pdf = ^NSData *(BOOL mismatch) {
+        NSData *(^buildType5Pdf)(BOOL) = ^NSData *(BOOL mismatch) {
             NSMutableData *pdf = [NSMutableData data];
             [pdf appendData:[@"%PDF-1.4\n" dataUsingEncoding:NSASCIIStringEncoding]];
             NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
-            auto addObj = ^(NSData *body) {
+            void (^addObj)(NSData *) = ^(NSData *body) {
                 [offsets addObject:@(pdf.length)];
                 [pdf appendData:body];
             };
@@ -334,7 +334,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             [pdf appendData:[xref dataUsingEncoding:NSASCIIStringEncoding]];
             return pdf;
         };
-        auto renderType5 = ^(NSData *pdfData, size_t *outPages, int *outNonZero, uint32_t *outFirstPx) {
+        void (^renderType5)(NSData *, size_t *, int *, uint32_t *) = ^(NSData *pdfData, size_t *outPages, int *outNonZero, uint32_t *outFirstPx) {
             *outPages = 0; *outNonZero = 0; *outFirstPx = 0;
             if (!pdfData) return;
             CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)pdfData);
