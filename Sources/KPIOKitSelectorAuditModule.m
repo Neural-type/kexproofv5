@@ -2367,6 +2367,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         int ev36SigOk = 0, ev36SigNz = 0, ev36WClsOk = 0, ev36WClsNz = 0, ev36WDeaOk = 0, ev36WDeaNz = 0, ev36WLiveNz = 0;
                         int ev36SwClsOk = 0, ev36SwClsNz = 0, ev36SwDeaOk = 0, ev36SwDeaNz = 0, ev36W0Nz = 0;
                         uint32_t ev36SigFirstNz = 0, ev36WClsFirstNz = 0, ev36WDeaFirstNz = 0, ev36WLiveFirstNz = 0, ev36SwClsFirstNz = 0, ev36SwDeaFirstNz = 0, ev36W0FirstNz = 0;
+                        mach_port_urefs_t ev36RefPre = 0, ev36RefPostSub = 0, ev36RefPostCls = 0;
+                        uint32_t ev36TwoQSt = 0;
+                        kern_return_t ev36TwoQKr = KERN_FAILURE;
                         if (subHitSz > 0 && srS_ac) {
                             dispatch_queue_t ev36Q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
                             dispatch_group_t ev36Grp = dispatch_group_create();
@@ -2410,6 +2413,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 BOOL doClose = (e36i < 12) || (e36i >= 20 && e36i < 23) || (e36i == 26);
                                 BOOL doDealloc = (e36i < 6) || (e36i >= 12 && e36i < 18) || (e36i >= 23 && e36i < 26) || (e36i == 27);
                                 uint32_t id3 = isWait ? 4U : 3U, sz3 = 0x18U, pt36 = (uint32_t)(s36o[0] & 0xffffffffULL);
+                                if (e36i == 6) mach_port_get_refs(mach_task_self(), (mach_port_name_t)pt36, MACH_PORT_RIGHT_SEND, &ev36RefPre);
                                 uint64_t val36 = (e36i == 19 || isW0) ? 0ULL : 10ULL;
                                 memcpy(b36 + 0, &id3, 4); memcpy(b36 + 4, &sz3, 4);
                                 memcpy(b36 + 8, &pt36, 4); memcpy(b36 + 0x10, &val36, 8);
@@ -2440,6 +2444,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 if (doClose) io->serviceClose(ev36Conn);
                                 if (doDealloc) mach_port_deallocate(mach_task_self(), (mach_port_name_t)pt36);
                                 dispatch_group_wait(ev36Grp, DISPATCH_TIME_FOREVER);
+                                if (e36i == 6) {
+                                    mach_port_get_refs(mach_task_self(), (mach_port_name_t)pt36, MACH_PORT_RIGHT_SEND, &ev36RefPostSub);
+                                }
                                 usleep(5000);
                                 if (ev36SubKr == KERN_SUCCESS) {
                                     if (!isWait) ev36SigOk++;
@@ -2462,22 +2469,71 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     }
                                 }
                                 if (!doClose) io->serviceClose(ev36Conn);
+                                if (e36i == 6) {
+                                    mach_port_get_refs(mach_task_self(), (mach_port_name_t)pt36, MACH_PORT_RIGHT_SEND, &ev36RefPostCls);
+                                }
                                 if (!doDealloc) mach_port_deallocate(mach_task_self(), (mach_port_name_t)pt36);
                                 if (created36) {
                                     uint64_t dq36 = (uint64_t)qId36;
                                     io->callMethod(gpuConn, 7, &dq36, 1, NULL, 0, NULL, NULL, NULL, NULL);
                                 }
                             }
+                            // Cross-queue wait+signal check on a single sel=36 port (qA waits val=10, qB signals val=10)
+                            kp_io_connect_t tqEvConn = 0;
+                            if (cq36In && cqHitSz >= 0x408 && io->serviceOpen(srS_ac, mach_task_self(), 0, &tqEvConn) == KERN_SUCCESS && tqEvConn) {
+                                uint64_t tqIn = 0, tqOut[2] = {0, 0}; uint32_t tqOc = 2;
+                                if (io->callMethod(tqEvConn, 36, &tqIn, 1, NULL, 0, tqOut, &tqOc, NULL, NULL) == KERN_SUCCESS && tqOut[0]) {
+                                    uint32_t tqPt = (uint32_t)(tqOut[0] & 0xffffffffULL);
+                                    uint32_t qB = 0;
+                                    uint8_t cqBOut[16] = {0}; size_t cqBOutSz = sizeof(cqBOut);
+                                    if (io->callMethod(gpuConn, 6, NULL, 0, cq36In, cqHitSz, NULL, NULL, cqBOut, &cqBOutSz) == KERN_SUCCESS) {
+                                        memcpy(&qB, cqBOut, 4);
+                                        if (qB != 0 && nqKr == KERN_SUCCESS && nqId != 0) {
+                                            uint64_t snqB[2] = { (uint64_t)qB, (uint64_t)nqId };
+                                            io->callMethod(gpuConn, 24, snqB, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                                        }
+                                    }
+                                    if (qB != 0) {
+                                        uint32_t tqPrev = (nqKr == KERN_SUCCESS && nqOut[0]) ? ((const volatile uint32_t *)(uintptr_t)nqOut[0])[2] : 0;
+                                        uint8_t *bTq = (uint8_t *)(uintptr_t)cmdShm[0];
+                                        memset(bTq, 0, 0x1000);
+                                        memset((void *)(uintptr_t)segShm[0], 0, 0x200);
+                                        uint32_t wId = 4U, szTq = 0x18U; uint64_t tqVal = 10ULL;
+                                        memcpy(bTq + 0, &wId, 4); memcpy(bTq + 4, &szTq, 4);
+                                        memcpy(bTq + 8, &tqPt, 4); memcpy(bTq + 0x10, &tqVal, 8);
+                                        kSeg[0] = 1; kSeg[1] = 0; kSeg[2] = 1U; kSeg[3] = 0xC0000001U; kSeg[4] = 0U; kSeg[5] = szTq;
+                                        memcpy(cbIn + 16, &szTq, 4);
+                                        uint64_t scTqW[4] = { (uint64_t)cqId, 0, 1, (uint64_t)subHitSz };
+                                        uint32_t ocTq = 1; uint64_t outTq = 0;
+                                        ev36TwoQKr = io->callMethod(gpuConn, 25, scTqW, 4, cbIn, subHitSz, &outTq, &ocTq, NULL, NULL);
+                                        uint32_t sId = 3U;
+                                        memcpy(bTq + 0, &sId, 4);
+                                        uint64_t scTqS[4] = { (uint64_t)qB, 0, 1, (uint64_t)subHitSz };
+                                        ocTq = 1;
+                                        io->callMethod(gpuConn, 25, scTqS, 4, cbIn, subHitSz, &outTq, &ocTq, NULL, NULL);
+                                        usleep(8000);
+                                        if (nqKr == KERN_SUCCESS && nqOut[0]) {
+                                            KPReadIODataQueueEntries(nqOut[0], tqPrev, NULL, NULL, &ev36TwoQSt, NULL, NULL, NULL);
+                                        }
+                                        uint64_t dqB = (uint64_t)qB;
+                                        io->callMethod(gpuConn, 7, &dqB, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                                    }
+                                    mach_port_deallocate(mach_task_self(), (mach_port_name_t)tqPt);
+                                }
+                                io->serviceClose(tqEvConn);
+                            }
                             if (cq36In) free(cq36In);
                         }
-                        [kcRes addObject:[NSString stringWithFormat:@"ev36_race=(sig=%d/nz=%d:0x%x,wCls=%d/nz=%d:0x%x,wDea=%d/nz=%d:0x%x,wLive=%d:0x%x,swCls=%d/nz=%d:0x%x,swDea=%d/nz=%d:0x%x,w0=%d:0x%x)",
+                        [kcRes addObject:[NSString stringWithFormat:@"ev36_race=(sig=%d/nz=%d:0x%x,wCls=%d/nz=%d:0x%x,wDea=%d/nz=%d:0x%x,wLive=%d:0x%x,swCls=%d/nz=%d:0x%x,swDea=%d/nz=%d:0x%x,w0=%d:0x%x,refs=%u->%u->%u,twoQ=0x%x:0x%x)",
                                           ev36SigOk, ev36SigNz, ev36SigFirstNz,
                                           ev36WClsOk, ev36WClsNz, ev36WClsFirstNz,
                                           ev36WDeaOk, ev36WDeaNz, ev36WDeaFirstNz,
                                           ev36WLiveNz, ev36WLiveFirstNz,
                                           ev36SwClsOk, ev36SwClsNz, ev36SwClsFirstNz,
                                           ev36SwDeaOk, ev36SwDeaNz, ev36SwDeaFirstNz,
-                                          ev36W0Nz, ev36W0FirstNz]];
+                                          ev36W0Nz, ev36W0FirstNz,
+                                          (unsigned)ev36RefPre, (unsigned)ev36RefPostSub, (unsigned)ev36RefPostCls,
+                                          (unsigned)ev36TwoQKr, ev36TwoQSt]];
                         if (srEvConn) {
                             io->serviceClose(srEvConn);
                         }
@@ -4256,7 +4312,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 io->serviceClose(m2Ut);
                             }
                         }
-                        // Verify sel[1] blit/geometry side effects with {srcSid@0, dstSid@4} and purged/OOB bounds
+                        // Verify sel[1] blit/geometry side effects with {srcSid@0, dstSid@4}, OOB/purged readback, and 432B geometry field scan
                         if (dstS1 && liveSurf) {
                             uint32_t sSeed = 0, dSeed = 0;
                             if (IOSurfaceLock(liveSurf, 0, &sSeed) == KERN_SUCCESS) {
@@ -4277,20 +4333,84 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             wBlit[0x68 / 4] = 64; wBlit[0x6c / 4] = 64;
                             wBlit[0x70 / 4] = 64; wBlit[0x74 / 4] = 64;
                             kern_return_t blitKr = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
-                            uint32_t dstW0 = 0;
+                            uint32_t dstW0 = 0, oobW0 = 0, prgW0 = 0, smallW0 = 0;
                             if (IOSurfaceLock(dstS1, kIOSurfaceLockReadOnly, &dSeed) == KERN_SUCCESS) {
                                 void *db = IOSurfaceGetBaseAddress(dstS1);
                                 if (db) memcpy(&dstW0, db, 4);
                                 IOSurfaceUnlock(dstS1, kIOSurfaceLockReadOnly, &dSeed);
                             }
+                            if (IOSurfaceLock(dstS1, 0, &dSeed) == KERN_SUCCESS) {
+                                void *db = IOSurfaceGetBaseAddress(dstS1);
+                                if (db) memset(db, 0x11, 64 * 64 * 4);
+                                IOSurfaceUnlock(dstS1, 0, &dSeed);
+                            }
                             wBlit[0x70 / 4] = 4096; wBlit[0x74 / 4] = 4096;
                             kern_return_t oobKr = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                            if (IOSurfaceLock(dstS1, kIOSurfaceLockReadOnly, &dSeed) == KERN_SUCCESS) {
+                                void *db = IOSurfaceGetBaseAddress(dstS1);
+                                if (db) memcpy(&oobW0, db, 4);
+                                IOSurfaceUnlock(dstS1, kIOSurfaceLockReadOnly, &dSeed);
+                            }
                             wBlit[0x70 / 4] = 64; wBlit[0x74 / 4] = 64;
+                            if (IOSurfaceLock(dstS1, 0, &dSeed) == KERN_SUCCESS) {
+                                void *db = IOSurfaceGetBaseAddress(dstS1);
+                                if (db) memset(db, 0x22, 64 * 64 * 4);
+                                IOSurfaceUnlock(dstS1, 0, &dSeed);
+                            }
                             uint32_t oldPrg = 0;
                             IOSurfaceSetPurgeable(dstS1, kIOSurfacePurgeableEmpty, &oldPrg);
                             kern_return_t prgKr = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
-                            IOSurfaceSetPurgeable(dstS1, kIOSurfacePurgeableNonVolatile, &oldPrg);
-                            [s1OffHits addObject:[NSString stringWithFormat:@"blit=0x%x(w0=0x%x,oob=0x%x,prg=0x%x)", (unsigned)blitKr, dstW0, (unsigned)oobKr, (unsigned)prgKr]];
+                            uint32_t prgState = 0;
+                            IOSurfaceSetPurgeable(dstS1, kIOSurfacePurgeableNonVolatile, &prgState);
+                            if (IOSurfaceLock(dstS1, kIOSurfaceLockReadOnly, &dSeed) == KERN_SUCCESS) {
+                                void *db = IOSurfaceGetBaseAddress(dstS1);
+                                if (db) memcpy(&prgW0, db, 4);
+                                IOSurfaceUnlock(dstS1, kIOSurfaceLockReadOnly, &dSeed);
+                            }
+                            // Probe mismatched 128x128 src -> 16x16 dst with minimal {srcSid, dstSid} and scan 432B struct fields
+                            NSDictionary *smallProps = @{
+                                (__bridge NSString *)kIOSurfaceWidth: @16,
+                                (__bridge NSString *)kIOSurfaceHeight: @16,
+                                (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+                                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+                            };
+                            IOSurfaceRef smallDst = IOSurfaceCreate((__bridge CFDictionaryRef)smallProps);
+                            kern_return_t minKr = (kern_return_t)0xe00002bd;
+                            if (smallDst) {
+                                uint32_t sdSeed = 0;
+                                if (IOSurfaceLock(smallDst, 0, &sdSeed) == KERN_SUCCESS) {
+                                    void *sdb = IOSurfaceGetBaseAddress(smallDst);
+                                    if (sdb) memset(sdb, 0x33, 16 * 16 * 4);
+                                    IOSurfaceUnlock(smallDst, 0, &sdSeed);
+                                }
+                                memset(s1Scan, 0, 432);
+                                wBlit[0] = liveSid;
+                                wBlit[1] = IOSurfaceGetID(smallDst);
+                                minKr = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                                if (IOSurfaceLock(smallDst, kIOSurfaceLockReadOnly, &sdSeed) == KERN_SUCCESS) {
+                                    void *sdb = IOSurfaceGetBaseAddress(smallDst);
+                                    if (sdb) memcpy(&smallW0, sdb, 4);
+                                    IOSurfaceUnlock(smallDst, kIOSurfaceLockReadOnly, &sdSeed);
+                                }
+                                CFRelease(smallDst);
+                            }
+                            // Map which u32 slots in 0x08..0x1ac reject 0xffffffff vs accept
+                            NSMutableArray<NSString *> *s1Rej = [NSMutableArray array];
+                            for (size_t fi = 2; fi < 432 / 4 && s1Rej.count < 16; fi++) {
+                                memset(s1Scan, 0, 432);
+                                wBlit[0] = liveSid;
+                                wBlit[1] = dstS1Id;
+                                wBlit[fi] = 0xffffffffU;
+                                kern_return_t fr = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                                if (fr != KERN_SUCCESS) {
+                                    [s1Rej addObject:[NSString stringWithFormat:@"0x%zx=0x%x", fi * 4, (unsigned)fr]];
+                                }
+                            }
+                            [s1OffHits addObject:[NSString stringWithFormat:@"blit=0x%x(w0=0x%x,oob=0x%x:0x%x,prg=0x%x:st%u:0x%x,min=0x%x:0x%x,rej=[%@])",
+                                                  (unsigned)blitKr, dstW0, (unsigned)oobKr, oobW0,
+                                                  (unsigned)prgKr, prgState, prgW0,
+                                                  (unsigned)minKr, smallW0,
+                                                  [s1Rej componentsJoinedByString:@","]]];
                         }
                         if (dstS1) CFRelease(dstS1);
                     }

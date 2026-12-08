@@ -3174,26 +3174,33 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                         }
                                     }
                                 }
-                                // Inspect a16/a25/a26 across sizes 0..128B and read back output bytes
+                                // Inspect a16/a25/a26 across sizes 0..256B with 0x41 sentinel and zero-filled cid0/cid2 buffers
                                 const uint32_t hitActs[3] = { 16, 25, 26 };
-                                const size_t hitSzs[5] = { 0, 16, 32, 64, 128 };
+                                const size_t hitSzs[6] = { 0, 4, 8, 16, 64, 256 };
                                 for (int hi = 0; hi < 3; hi++) {
-                                    for (int hsi = 0; hsi < 5; hsi++) {
-                                        uint8_t hBuf[128] = {0};
+                                    for (int hsi = 0; hsi < 6; hsi++) {
+                                        uint8_t hBuf[256];
+                                        memset(hBuf, 0x41, sizeof(hBuf));
                                         if (hitSzs[hsi] >= 16) memcpy(hBuf, agentUuid, 16);
                                         errno = 0;
                                         int hrc = necpActionFn(nfd, hitActs[hi], cid2, sizeof(cid2), hitSzs[hsi] ? hBuf : NULL, hitSzs[hsi]);
                                         int hee = (hrc >= 0) ? 0 : errno;
-                                        uint32_t hNz = 0;
+                                        uint32_t hChg = 0;
                                         for (size_t bi = 0; bi < hitSzs[hsi]; bi++) {
-                                            if (hBuf[bi] != 0 && (bi >= 16 || hBuf[bi] != agentUuid[bi])) hNz++;
+                                            uint8_t exp = (bi < 16 && hitSzs[hsi] >= 16) ? agentUuid[bi] : 0x41;
+                                            if (hBuf[bi] != exp) hChg++;
                                         }
-                                        if (hrc >= 0 || hNz > 0 || (hee != EINVAL && hee != EPERM && hee != ENOTSUP)) {
-                                            [rawHits addObject:[NSString stringWithFormat:@"h%u(%zu)=%d(%d,chg=%u)", hitActs[hi], hitSzs[hsi], hrc, hee, hNz]];
-                                            if (hitSzs[hsi] >= 32 && hNz > 0) break;
+                                        if (hrc >= 0 || hChg > 0 || (hee != EINVAL && hee != EPERM && hee != ENOTSUP)) {
+                                            [rawHits addObject:[NSString stringWithFormat:@"h%u(%zu)=%d(%d,chg=%u)", hitActs[hi], hitSzs[hsi], hrc, hee, hChg]];
+                                            if (hitSzs[hsi] >= 64 && hChg == 0 && hrc >= 0) break;
                                         }
                                     }
                                 }
+                                uint8_t c0Buf[64] = {0};
+                                errno = 0; int c0_16 = necpActionFn(nfd, 16, cid0, sizeof(cid0), c0Buf, sizeof(c0Buf)); int c0_16e = (c0_16 >= 0) ? 0 : errno;
+                                errno = 0; int c0_25 = necpActionFn(nfd, 25, cid0, sizeof(cid0), c0Buf, sizeof(c0Buf)); int c0_25e = (c0_25 >= 0) ? 0 : errno;
+                                errno = 0; int c0_26 = necpActionFn(nfd, 26, cid0, sizeof(cid0), c0Buf, sizeof(c0Buf)); int c0_26e = (c0_26 >= 0) ? 0 : errno;
+                                [rawHits addObject:[NSString stringWithFormat:@"c0=[16:%d(%d),25:%d(%d),26:%d(%d)]", c0_16, c0_16e, c0_25, c0_25e, c0_26, c0_26e]];
                                 if (rawHits.count > 0) {
                                     [post4Hex appendFormat:@",raw=[%@]", [rawHits componentsJoinedByString:@","]];
                                 }
