@@ -3174,7 +3174,7 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                         }
                                     }
                                 }
-                                // Inspect a16/a25/a26 across sizes 0..256B with 0x41 sentinel and zero-filled cid0/cid2 buffers
+                                // Inspect a16/a25/a26 across sizes 0..256B with 0x41 sentinel and zero-filled cid/cid2 buffers
                                 const uint32_t hitActs[3] = { 16, 25, 26 };
                                 const size_t hitSzs[6] = { 0, 4, 8, 16, 64, 256 };
                                 for (int hi = 0; hi < 3; hi++) {
@@ -3197,9 +3197,9 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                     }
                                 }
                                 uint8_t c0Buf[64] = {0};
-                                errno = 0; int c0_16 = necpActionFn(nfd, 16, cid0, sizeof(cid0), c0Buf, sizeof(c0Buf)); int c0_16e = (c0_16 >= 0) ? 0 : errno;
-                                errno = 0; int c0_25 = necpActionFn(nfd, 25, cid0, sizeof(cid0), c0Buf, sizeof(c0Buf)); int c0_25e = (c0_25 >= 0) ? 0 : errno;
-                                errno = 0; int c0_26 = necpActionFn(nfd, 26, cid0, sizeof(cid0), c0Buf, sizeof(c0Buf)); int c0_26e = (c0_26 >= 0) ? 0 : errno;
+                                errno = 0; int c0_16 = necpActionFn(nfd, 16, cid, sizeof(cid), c0Buf, sizeof(c0Buf)); int c0_16e = (c0_16 >= 0) ? 0 : errno;
+                                errno = 0; int c0_25 = necpActionFn(nfd, 25, cid, sizeof(cid), c0Buf, sizeof(c0Buf)); int c0_25e = (c0_25 >= 0) ? 0 : errno;
+                                errno = 0; int c0_26 = necpActionFn(nfd, 26, cid, sizeof(cid), c0Buf, sizeof(c0Buf)); int c0_26e = (c0_26 >= 0) ? 0 : errno;
                                 [rawHits addObject:[NSString stringWithFormat:@"c0=[16:%d(%d),25:%d(%d),26:%d(%d)]", c0_16, c0_16e, c0_25, c0_25e, c0_26, c0_26e]];
                                 if (rawHits.count > 0) {
                                     [post4Hex appendFormat:@",raw=[%@]", [rawHits componentsJoinedByString:@","]];
