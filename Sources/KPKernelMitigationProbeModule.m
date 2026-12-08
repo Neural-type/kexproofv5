@@ -1465,6 +1465,56 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                         }
                         [report appendFormat:@"  fileSnapTruncZeroCopy(tr0=%d): p0=(0x%x:0x%02x) p1=(0x%x:0x%02x) pipe0=%zd(%d)\n",
                          bcTrunc0, tzRd0, tzB0, tzRd1, tzB1, tzPW, tzPErr];
+                        // Fresh pre-fault ftruncate(0) on an isolated file right after vm_remap(COPY=TRUE), before any page fault
+                        NSString *snapPath8e = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_snap_pfz_%d.bin", getpid()]];
+                        int wfd8e = open(snapPath8e.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                        if (wfd8e >= 0) {
+                            fcntl(wfd8e, F_NOCACHE, 1);
+                            void *pfFill = malloc(ps * 2);
+                            ssize_t w8e = -1;
+                            if (pfFill) {
+                                memset(pfFill, 0x61, ps);
+                                memset((uint8_t *)pfFill + ps, 0x62, ps);
+                                w8e = write(wfd8e, pfFill, ps * 2);
+                                fsync(wfd8e);
+                                free(pfFill);
+                            }
+                            close(wfd8e);
+                            int rfd8e = open(snapPath8e.fileSystemRepresentation, O_RDONLY);
+                            int tfd8e = open(snapPath8e.fileSystemRepresentation, O_RDWR);
+                            if (rfd8e >= 0 && tfd8e >= 0 && w8e == (ssize_t)(ps * 2)) {
+                                fcntl(rfd8e, F_NOCACHE, 1);
+                                void *pfPriv = mmap(NULL, ps * 4, PROT_READ, MAP_PRIVATE, rfd8e, 0);
+                                if (pfPriv != MAP_FAILED) {
+                                    vm_address_t pfRem = 0; vm_prot_t pfCur = 0, pfMax = 0;
+                                    kern_return_t pfRemKr = vm_remap(mach_task_self(), &pfRem, ps * 4, 0, VM_FLAGS_ANYWHERE,
+                                                                     mach_task_self(), (vm_address_t)pfPriv, TRUE, &pfCur, &pfMax, VM_INHERIT_NONE);
+                                    int pfTrunc = ftruncate(tfd8e, 0);
+                                    uint8_t pfB0 = 0, pfB1 = 0;
+                                    kern_return_t pfRd0 = (pfRemKr == KERN_SUCCESS && pfRem) ?
+                                        vm_read_overwrite(mach_task_self(), pfRem, 1, (vm_address_t)&pfB0, &gotSz) : KERN_INVALID_ARGUMENT;
+                                    kern_return_t pfRd1 = (pfRemKr == KERN_SUCCESS && pfRem) ?
+                                        vm_read_overwrite(mach_task_self(), pfRem + ps, 1, (vm_address_t)&pfB1, &gotSz) : KERN_INVALID_ARGUMENT;
+                                    int pfMl = (pfRemKr == KERN_SUCCESS && pfRem) ? mlock((const void *)pfRem, ps) : -1;
+                                    int pfMlErr = (pfMl == 0) ? 0 : errno;
+                                    if (pfMl == 0) munlock((const void *)pfRem, ps);
+                                    int pfPipe[2] = {-1, -1}; ssize_t pfPW = -1; int pfPErr = 0;
+                                    if (pfRemKr == KERN_SUCCESS && pfRem && pipe(pfPipe) == 0) {
+                                        errno = 0;
+                                        pfPW = write(pfPipe[1], (const void *)pfRem, 16);
+                                        pfPErr = (pfPW >= 0) ? 0 : errno;
+                                        close(pfPipe[0]); close(pfPipe[1]);
+                                    }
+                                    [report appendFormat:@"  fileSnapPreFaultZero(tr0=%d): rem=0x%x p0=(0x%x:0x%02x) p1=(0x%x:0x%02x) ml=%d(%d) pipe=%zd(%d)\n",
+                                     pfTrunc, pfRemKr, pfRd0, pfB0, pfRd1, pfB1, pfMl, pfMlErr, pfPW, pfPErr];
+                                    if (pfRem) vm_deallocate(mach_task_self(), pfRem, ps * 4);
+                                    munmap(pfPriv, ps * 4);
+                                }
+                            }
+                            if (rfd8e >= 0) close(rfd8e);
+                            if (tfd8e >= 0) close(tfd8e);
+                            unlink(snapPath8e.fileSystemRepresentation);
+                        }
                         if (bcRem) vm_deallocate(mach_task_self(), bcRem, ps * 4);
                         if (bcPriv != MAP_FAILED) munmap(bcPriv, ps * 4);
                     }
