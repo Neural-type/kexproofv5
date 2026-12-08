@@ -3097,8 +3097,9 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             [post4Hex appendFormat:@",b=%@", p4Body];
                             // Parse nested TLV inside tag 11 (first 5B outer header, then inner [tag:1,len:4,val])
                             NSMutableArray<NSString *> *innerTags = [NSMutableArray array];
-                            uint8_t agentUuid[16] = {0};
-                            BOOL haveAgentUuid = NO;
+                            uint8_t agentUuid[16] = {0}, tag8Val[8] = {0};
+                            uint32_t tag7Val = 0, tag103Val = 0;
+                            BOOL haveAgentUuid = NO, haveTag7 = NO, haveTag8 = NO, haveTag103 = NO;
                             size_t itp = 5;
                             while (itp + 5 <= (size_t)postConnRes && innerTags.count < 16) {
                                 uint8_t itag = pcBuf[itp];
@@ -3106,25 +3107,51 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                 memcpy(&itlen, pcBuf + itp + 1, 4);
                                 [innerTags addObject:[NSString stringWithFormat:@"%u:%u", (unsigned)itag, (unsigned)itlen]];
                                 if (itlen > (size_t)postConnRes - (itp + 5)) break;
+                                const uint8_t *ivp = pcBuf + itp + 5;
                                 if (itag == 16 && itlen == 16 && !haveAgentUuid) {
-                                    memcpy(agentUuid, pcBuf + itp + 5, 16);
+                                    memcpy(agentUuid, ivp, 16);
                                     haveAgentUuid = YES;
+                                } else if (itag == 7 && itlen == 4) {
+                                    memcpy(&tag7Val, ivp, 4);
+                                    haveTag7 = YES;
+                                } else if (itag == 8 && itlen == 8) {
+                                    memcpy(tag8Val, ivp, 8);
+                                    haveTag8 = YES;
+                                } else if (itag == 103 && itlen == 4) {
+                                    memcpy(&tag103Val, ivp, 4);
+                                    haveTag103 = YES;
                                 }
                                 itp += 5 + itlen;
                             }
                             if (innerTags.count > 0) {
                                 [post4Hex appendFormat:@",in=[%@]", [innerTags componentsJoinedByString:@","]];
                             }
+                            if (haveTag7 || haveTag8 || haveTag103) {
+                                uint64_t t8q = 0;
+                                memcpy(&t8q, tag8Val, 8);
+                                [post4Hex appendFormat:@",vals=(t7=0x%x,t8=0x%llx,t103=%u)", tag7Val, t8q, tag103Val];
+                            }
                             if (haveAgentUuid) {
                                 NSMutableArray<NSString *> *agActs = [NSMutableArray array];
                                 const uint32_t agCmds[6] = { 6, 12, 13, 14, 15, 20 };
+                                // Test TLV-wrapped parameters (tag 16 UUID + tag 8 nexus/client id + tag 103 ifindex)
+                                uint8_t tlvAg[64] = {0};
+                                size_t tlvLen = 0;
+                                uint32_t l16 = 16, l8 = 8, l103 = 4;
+                                tlvAg[tlvLen++] = 16; memcpy(tlvAg + tlvLen, &l16, 4); tlvLen += 4; memcpy(tlvAg + tlvLen, agentUuid, 16); tlvLen += 16;
+                                if (haveTag8) {
+                                    tlvAg[tlvLen++] = 8; memcpy(tlvAg + tlvLen, &l8, 4); tlvLen += 4; memcpy(tlvAg + tlvLen, tag8Val, 8); tlvLen += 8;
+                                }
+                                if (haveTag103) {
+                                    tlvAg[tlvLen++] = 103; memcpy(tlvAg + tlvLen, &l103, 4); tlvLen += 4; memcpy(tlvAg + tlvLen, &tag103Val, 4); tlvLen += 4;
+                                }
                                 for (int ai = 0; ai < 6; ai++) {
-                                    uint8_t aBuf[64] = {0};
-                                    memcpy(aBuf, agentUuid, 16);
+                                    uint8_t aBuf[128] = {0};
+                                    memcpy(aBuf, tlvAg, tlvLen);
                                     errno = 0;
-                                    int arc = necpActionFn(nfd, agCmds[ai], cid2, sizeof(cid2), aBuf, sizeof(aBuf));
+                                    int arc = necpActionFn(nfd, agCmds[ai], cid2, sizeof(cid2), aBuf, tlvLen);
                                     int aee = (arc >= 0) ? 0 : errno;
-                                    [agActs addObject:[NSString stringWithFormat:@"c%u=%d(%d)", agCmds[ai], arc, aee]];
+                                    [agActs addObject:[NSString stringWithFormat:@"t%u=%d(%d)", agCmds[ai], arc, aee]];
                                 }
                                 [post4Hex appendFormat:@",ag=[%@]", [agActs componentsJoinedByString:@","]];
                             }
