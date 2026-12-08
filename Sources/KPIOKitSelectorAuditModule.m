@@ -2282,12 +2282,14 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 [report appendFormat:@"  IOGPU kernel_cmds: [%@]\n", [kcRes componentsJoinedByString:@", "]];
             }
             if (cqHitSz >= 0x408 && subHitSz > 0) {
-                const struct { const char *name; uint32_t f28; uint32_t f2c; uint32_t cnt15; } spillIso[2] = {
-                    { "spill_w10_wrap", 15U, 0x180U, 0x100U },
-                    { "spill_w1_wrap",  15U, 0x7fffff80U, 0x100U }
+                const struct { const char *name; uint32_t f28; uint32_t f2c; uint32_t f30; uint32_t cnt15; } spillIso[4] = {
+                    { "spill_w10_wrap", 15U, 0x180U,      0U,          0x100U },
+                    { "spill_w1_wrap",  15U, 0x7fffff80U, 0U,          0x100U },
+                    { "spill_f2c_40m",  15U, 0x40000000U, 0U,          0x10dU },
+                    { "spill_f30_wrap", 15U, 0U,          0x7fffff80U, 0x100U }
                 };
                 NSMutableArray<NSString *> *isoRes = [NSMutableArray array];
-                for (int si = 0; si < 2; si++) {
+                for (int si = 0; si < 4; si++) {
                     [KPLog.shared appendFormat:@"[iokit.selectors] IOGPU %s start", spillIso[si].name];
                     kp_io_connect_t isoConn = 0;
                     if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &isoConn) == KERN_SUCCESS && isoConn) {
@@ -2342,6 +2344,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             cmdData[0x888] |= 0x01U;
                             memcpy(cmdData + 0xc8 + 0x28, &spillIso[si].f28, 4);
                             memcpy(cmdData + 0xc8 + 0x2c, &spillIso[si].f2c, 4);
+                            memcpy(cmdData + 0xc8 + 0x30, &spillIso[si].f30, 4);
                             uint32_t *c1Counts = (uint32_t *)(cmdData + 0xc8 + 0x34);
                             c1Counts[15] = spillIso[si].cnt15;
                             uint32_t *iSeg = (uint32_t *)(uintptr_t)iSegShm[0];
@@ -2453,7 +2456,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     atomic_store_explicit(&sGate, 1, memory_order_release);
                                     while (atomic_load_explicit(&sGate, memory_order_acquire) < 2) {
                                     }
-                                    if ((sri & 3) == 0 || (sri & 3) == 1) usleep(1);
+                                    const int srDelays[6] = { 0, 2, 5, 10, 20, 40 };
+                                    int sDelay = srDelays[(sri >> 1) % 6];
+                                    if (sDelay > 0) usleep((useconds_t)sDelay);
                                     for (int qbi = 0; qbi < 4; qbi++) {
                                         kern_return_t bkr = io->callMethod(sConn, 25, sSc25, 4, sCbIn, subHitSz, &sOut25, &sOc25, NULL, NULL);
                                         if (qbi == 0) thSubKr = bkr;
@@ -2463,7 +2468,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 while (atomic_load_explicit(&sGate, memory_order_acquire) < 1) {
                                 }
                                 atomic_store_explicit(&sGate, 2, memory_order_release);
-                                if (((sri >> 1) & 1) != 0) usleep(2);
+                                if ((sri & 1) && ((sri >> 1) & 1)) usleep(4);
                                 if (sri & 1) {
                                     uint64_t delSCq = (uint64_t)sCqId;
                                     io->callMethod(sConn, 7, &delSCq, 1, NULL, 0, NULL, NULL, NULL, NULL);

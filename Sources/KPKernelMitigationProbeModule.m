@@ -2366,6 +2366,48 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                             }
                             vm_deallocate(mach_task_self(), rcsCpTarget, vrSz * 2);
                         }
+                        // Probe R-X __TEXT page + mmap(PROT_READ|PROT_EXEC) overwrite onto IOSurface-backed dst (helper_4234 KERN_PROTECTION_FAILURE path)
+                        kern_return_t txtOvwKr = (kern_return_t)0xdead, txtCpOvwKr = (kern_return_t)0xdead;
+                        kern_return_t mmOvwKr = (kern_return_t)0xdead, mmCpOvwKr = (kern_return_t)0xdead;
+                        uint32_t txtRefPre = 0, txtRefPost = 0;
+                        vm_address_t txtPage = ((vm_address_t)(uintptr_t)&NSObject.class) & ~(vm_address_t)(vrSz - 1);
+                        vm_address_t txtDst = 0;
+                        vm_prot_t tdC = 0, tdM = 0;
+                        if (vm_remap(mach_task_self(), &txtDst, vrSz, 0, VM_FLAGS_ANYWHERE,
+                                     mach_task_self(), lSrc, FALSE, &tdC, &tdM, VM_INHERIT_NONE) == KERN_SUCCESS && txtDst) {
+                            ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                            if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                txtRefPre = rei0.ref_count;
+                                if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                            }
+                            vm_address_t tT = txtDst;
+                            txtOvwKr = vm_remap(mach_task_self(), &tT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                                mach_task_self(), txtPage, FALSE, &tdC, &tdM, VM_INHERIT_NONE);
+                            tT = txtDst;
+                            txtCpOvwKr = vm_remap(mach_task_self(), &tT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                                  mach_task_self(), txtPage, TRUE, &tdC, &tdM, VM_INHERIT_NONE);
+                            const char *exePath = NSBundle.mainBundle.executablePath.fileSystemRepresentation;
+                            int exeFd = exePath ? open(exePath, O_RDONLY) : -1;
+                            if (exeFd >= 0) {
+                                void *mm = mmap(NULL, vrSz, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_RESILIENT_CODESIGN, exeFd, 0);
+                                if (mm != MAP_FAILED) {
+                                    tT = txtDst;
+                                    mmOvwKr = vm_remap(mach_task_self(), &tT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                                       mach_task_self(), (vm_address_t)mm, FALSE, &tdC, &tdM, VM_INHERIT_NONE);
+                                    tT = txtDst;
+                                    mmCpOvwKr = vm_remap(mach_task_self(), &tT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                                         mach_task_self(), (vm_address_t)mm, TRUE, &tdC, &tdM, VM_INHERIT_NONE);
+                                    munmap(mm, vrSz);
+                                }
+                                close(exeFd);
+                            }
+                            vm_deallocate(mach_task_self(), txtDst, vrSz);
+                            ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                            if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                txtRefPost = rei0.ref_count;
+                                if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                            }
+                        }
                         vm_deallocate(mach_task_self(), rmRaw, vrSz * 2);
                     }
 
@@ -2433,13 +2475,14 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             struct statfs sfs;
             memset(&sfs, 0, sizeof(sfs));
             statfs(NSTemporaryDirectory().fileSystemRepresentation, &sfs);
-            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x,cp=0x%x,cp40=0x%x,ref=%u->%u) rmBig=(ak=0x%x,ovw=0x%x,ref=%u->%u) resCS=(mk=0x%x,ovw=0x%x,cp=0x%x,prot=0x%x,cpOvw=0x%x) tmpfs=(%s)\n",
+            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x,cp=0x%x,cp40=0x%x,ref=%u->%u) rmBig=(ak=0x%x,ovw=0x%x,ref=%u->%u) resCS=(mk=0x%x,ovw=0x%x,cp=0x%x,prot=0x%x,cpOvw=0x%x,txt=0x%x/0x%x,mm=0x%x/0x%x,ref=%u->%u) tmpfs=(%s)\n",
              permAllocKr, permOvwKr, refPre, refPostPerm, rlimRc, rlimErr, rlimOvwKr, refPostRlim,
              rmMakeKr, rmOvw1Kr, rmOvw16Kr, refPre, refRm1, refRm16,
              anonOvw1Kr, anonOvw16Kr, anonRefPre, anonRef1, anonRef16,
              rmSrcKr, rmSrc40Kr, f49Kr, rmSrcCpKr, rmSrc40CpKr, rmDstRefPre, rmDstRefPost,
              rmBigAllocKr, rmBigOvwKr, rmBigRefPre, rmBigRefPost,
-             rcsMakeKr, rcsOvwKr, rcsCpKr, rcsProtKr, rcsCpOvwKr, sfs.f_fstypename];
+             rcsMakeKr, rcsOvwKr, rcsCpKr, rcsProtKr, rcsCpOvwKr,
+             txtOvwKr, txtCpOvwKr, mmOvwKr, mmCpOvwKr, txtRefPre, txtRefPost, sfs.f_fstypename];
 
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
@@ -2638,6 +2681,10 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                     int nb = fcntl(csfd, F_GETFL, 0);
                     if (nb >= 0) fcntl(csfd, F_SETFL, nb | O_NONBLOCK);
                     setsockopt(csfd, SOL_SOCKET, 0x1111, cid2, sizeof(cid2));
+                    if (addRc >= 0) {
+                        setsockopt(csfd, SOL_SOCKET, 0x1111, cid, sizeof(cid));
+                        setsockopt(csfd, SOL_SOCKET, 0x1111, cid2, sizeof(cid2));
+                    }
                     errno = 0;
                     epConnRc = connect(csfd, (struct sockaddr *)&rsa, sizeof(rsa));
                     epConnErr = (epConnRc == 0) ? 0 : errno;

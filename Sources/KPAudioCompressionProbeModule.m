@@ -8,6 +8,37 @@
 
 typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *src, size_t srcSize, void *scratch, int algo);
 
+typedef struct {
+    uint8_t frame[1536];
+    uint32_t sent;
+} KPAC3FeedCtx;
+
+static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
+                                    UInt32 *ioNumberDataPackets,
+                                    AudioBufferList *ioData,
+                                    AudioStreamPacketDescription **outDataPacketDescription,
+                                    void *inUserData) {
+    (void)inAudioConverter;
+    (void)outDataPacketDescription;
+    KPAC3FeedCtx *ctx = (KPAC3FeedCtx *)inUserData;
+    if (!ctx || ctx->sent > 0) {
+        *ioNumberDataPackets = 0;
+        if (ioData && ioData->mNumberBuffers > 0) {
+            ioData->mBuffers[0].mDataByteSize = 0;
+            ioData->mBuffers[0].mData = NULL;
+        }
+        return noErr;
+    }
+    ctx->sent = 1;
+    *ioNumberDataPackets = 1;
+    if (ioData && ioData->mNumberBuffers > 0) {
+        ioData->mBuffers[0].mNumberChannels = 2;
+        ioData->mBuffers[0].mDataByteSize = sizeof(ctx->frame);
+        ioData->mBuffers[0].mData = ctx->frame;
+    }
+    return noErr;
+}
+
 @interface KPAudioCompressionProbeModule ()
 @property (nonatomic, copy) NSString *identifier;
 @property (nonatomic, copy) NSString *title;
@@ -127,6 +158,35 @@ typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *s
         [codecHits addObject:[NSString stringWithFormat:@"%s=%d", codecNames[ci], (int)cst]];
     }
     [report appendFormat:@"  AudioConverterNew(->PCM): [%@]\n", [codecHits componentsJoinedByString:@","]];
+
+    {
+        AudioStreamBasicDescription ac3In = {0};
+        ac3In.mSampleRate = 48000.0;
+        ac3In.mFormatID = kAudioFormatAC3;
+        ac3In.mChannelsPerFrame = 2;
+        ac3In.mFramesPerPacket = 1536;
+        AudioConverterRef ac3Conv = NULL;
+        OSStatus ac3St = AudioConverterNew(&ac3In, &pcmDesc, &ac3Conv);
+        OSStatus fillSt = -1;
+        UInt32 outPkts = 0;
+        if (ac3St == noErr && ac3Conv) {
+            KPAC3FeedCtx feedCtx;
+            memset(&feedCtx, 0, sizeof(feedCtx));
+            feedCtx.frame[0] = 0x0b;
+            feedCtx.frame[1] = 0x77;
+            feedCtx.frame[4] = 0x1c;
+            uint8_t outPcm[1536 * 4] = {0};
+            AudioBufferList abl;
+            abl.mNumberBuffers = 1;
+            abl.mBuffers[0].mNumberChannels = 2;
+            abl.mBuffers[0].mDataByteSize = sizeof(outPcm);
+            abl.mBuffers[0].mData = outPcm;
+            outPkts = 1536;
+            fillSt = AudioConverterFillComplexBuffer(ac3Conv, KPAC3InputDataProc, &feedCtx, &outPkts, &abl, NULL);
+            AudioConverterDispose(ac3Conv);
+        }
+        [report appendFormat:@"  AudioConverterAC3(fill): new=%d fill=%d outPkts=%u\n", (int)ac3St, (int)fillSt, (unsigned)outPkts];
+    }
 
     [report appendString:@"\nVERDICT: AUDIO_COMPRESS_AUDITED\n"];
     return report;
