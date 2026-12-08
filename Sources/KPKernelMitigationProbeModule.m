@@ -3153,7 +3153,7 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                     int aee = (arc >= 0) ? 0 : errno;
                                     [agActs addObject:[NSString stringWithFormat:@"t%u=%d(%d)", agCmds[ai], arc, aee]];
                                 }
-                                // Sweep necp_client_action 1..35 with raw agentUuid-prefilled buffers (16/24/32/64B) on connected cid2
+                                // Sweep necp_client_action 3..35 with raw agentUuid-prefilled buffers (16/24/32/64B) on connected cid2
                                 NSMutableArray<NSString *> *rawHits = [NSMutableArray array];
                                 const size_t rawSzs[4] = { 16, 24, 32, 64 };
                                 for (uint32_t act = 3; act <= 35 && rawHits.count < 16; act++) {
@@ -3165,8 +3165,32 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                         int rrc = necpActionFn(nfd, act, cid2, sizeof(cid2), rBufA, rawSzs[si]);
                                         int ree = (rrc >= 0) ? 0 : errno;
                                         if (rrc >= 0 || (ree != EINVAL && ree != ENOTSUP && ree != EPERM && ree != ENOENT && ree != ENETDOWN)) {
-                                            [rawHits addObject:[NSString stringWithFormat:@"a%u(%zu)=%d(%d)", act, rawSzs[si], rrc, ree]];
+                                            uint32_t nzOut = 0;
+                                            for (size_t bi = 16; bi < rawSzs[si]; bi++) {
+                                                if (rBufA[bi] != 0) nzOut++;
+                                            }
+                                            [rawHits addObject:[NSString stringWithFormat:@"a%u(%zu)=%d(%d,nz=%u)", act, rawSzs[si], rrc, ree, nzOut]];
                                             break;
+                                        }
+                                    }
+                                }
+                                // Inspect a16/a25/a26 across sizes 0..128B and read back output bytes
+                                const uint32_t hitActs[3] = { 16, 25, 26 };
+                                const size_t hitSzs[5] = { 0, 16, 32, 64, 128 };
+                                for (int hi = 0; hi < 3; hi++) {
+                                    for (int hsi = 0; hsi < 5; hsi++) {
+                                        uint8_t hBuf[128] = {0};
+                                        if (hitSzs[hsi] >= 16) memcpy(hBuf, agentUuid, 16);
+                                        errno = 0;
+                                        int hrc = necpActionFn(nfd, hitActs[hi], cid2, sizeof(cid2), hitSzs[hsi] ? hBuf : NULL, hitSzs[hsi]);
+                                        int hee = (hrc >= 0) ? 0 : errno;
+                                        uint32_t hNz = 0;
+                                        for (size_t bi = 0; bi < hitSzs[hsi]; bi++) {
+                                            if (hBuf[bi] != 0 && (bi >= 16 || hBuf[bi] != agentUuid[bi])) hNz++;
+                                        }
+                                        if (hrc >= 0 || hNz > 0 || (hee != EINVAL && hee != EPERM && hee != ENOTSUP)) {
+                                            [rawHits addObject:[NSString stringWithFormat:@"h%u(%zu)=%d(%d,chg=%u)", hitActs[hi], hitSzs[hsi], hrc, hee, hNz]];
+                                            if (hitSzs[hsi] >= 32 && hNz > 0) break;
                                         }
                                     }
                                 }

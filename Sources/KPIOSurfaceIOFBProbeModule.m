@@ -784,8 +784,10 @@
                         }
                         if (pcSurf) CFRelease(pcSurf);
                         // Race sel=35 (create/copy surface event Mach port) vs IOServiceClose across 0..10us
-                        // Skip sel=35 when sel=4 bind fails so race counts reflect bound close-window contention only.
+                        // Use global IOSurface properties (IOSurfaceIsGlobal=@YES) so cross-connection sel=4 bind succeeds reliably.
                         [KPLog.shared append:@"[iosurface.iofb] sel35 race start"];
+                        NSMutableDictionary *evRProps = [props mutableCopy];
+                        evRProps[@"IOSurfaceIsGlobal"] = @YES;
                         int evRaceOk = 0, evRaceInv = 0, evRaceOth = 0, evLuOk = 0, evRaceKo = 0, evCreateNull = 0;
                         int evSlotOk[6] = {0}, evSlotInv[6] = {0}, evSlotOth[6] = {0};
                         kern_return_t evRaceOthKr = KERN_SUCCESS, evLuFirstErr = KERN_SUCCESS;
@@ -795,7 +797,7 @@
                         typedef kern_return_t (*kp_mpko_r35_fn)(ipc_space_t, mach_port_name_t, unsigned int *, unsigned int *);
                         kp_mpko_r35_fn mpkoR35 = (kp_mpko_r35_fn)dlsym(RTLD_DEFAULT, "mach_port_kernel_object");
                         for (int ei = 0; ei < 24; ei++) {
-                            IOSurfaceRef evRSurf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+                            IOSurfaceRef evRSurf = IOSurfaceCreate((__bridge CFDictionaryRef)evRProps);
                             if (!evRSurf) {
                                 evCreateNull++;
                                 continue;
@@ -868,7 +870,7 @@
                                                evSlotOk[4], evSlotInv[4], evSlotOth[4], evSlotOk[5], evSlotInv[5], evSlotOth[5]];
                         // Also check sel[35] on a retained evConn with a fresh surface vs realSid
                         kern_return_t evSyncLuKr = (kern_return_t)0xe00002bd, evSyncCallKr = (kern_return_t)0xe00002bd;
-                        IOSurfaceRef evSyncSurf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+                        IOSurfaceRef evSyncSurf = IOSurfaceCreate((__bridge CFDictionaryRef)evRProps);
                         uint32_t evSyncSid = evSyncSurf ? IOSurfaceGetID(evSyncSurf) : realSid;
                         kp_io_connect_t evSyncConn = 0;
                         if (io->serviceOpen(srSvc, mach_task_self(), 0, &evSyncConn) == KERN_SUCCESS && evSyncConn) {

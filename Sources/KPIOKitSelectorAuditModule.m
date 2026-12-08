@@ -2363,10 +2363,10 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             if (cqKcIn) free(cqKcIn);
                         }
                         // 5) IOSurfaceSharedEvent (sel=36) close/dealloc isolation vs IOGPU cmd_id=3 (signal) & cmd_id=4 (wait)
-                        // Modes: 0..5=sig+close+dealloc, 6..11=wait+closeOnly, 12..17=wait+deallocOnly, 18..19=waitAlive(ctrl), 20..25=wait+sig+race, 26..27=wait0+close/dealloc
+                        // Modes: 0..5=sig+close+dealloc, 6..11=wait+closeOnly, 12..17=wait+deallocOnly, 18..19=waitAlive(ctrl), 20..22=wait+sig+closeOnly, 23..25=wait+sig+deallocOnly, 26..27=wait0+close/dealloc
                         int ev36SigOk = 0, ev36SigNz = 0, ev36WClsOk = 0, ev36WClsNz = 0, ev36WDeaOk = 0, ev36WDeaNz = 0, ev36WLiveNz = 0;
-                        int ev36SwOk = 0, ev36SwNz = 0, ev36W0Nz = 0;
-                        uint32_t ev36SigFirstNz = 0, ev36WClsFirstNz = 0, ev36WDeaFirstNz = 0, ev36WLiveFirstNz = 0, ev36SwFirstNz = 0, ev36W0FirstNz = 0;
+                        int ev36SwClsOk = 0, ev36SwClsNz = 0, ev36SwDeaOk = 0, ev36SwDeaNz = 0, ev36W0Nz = 0;
+                        uint32_t ev36SigFirstNz = 0, ev36WClsFirstNz = 0, ev36WDeaFirstNz = 0, ev36WLiveFirstNz = 0, ev36SwClsFirstNz = 0, ev36SwDeaFirstNz = 0, ev36W0FirstNz = 0;
                         if (subHitSz > 0 && srS_ac) {
                             dispatch_queue_t ev36Q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
                             dispatch_group_t ev36Grp = dispatch_group_create();
@@ -2445,7 +2445,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     if (!isWait) ev36SigOk++;
                                     else if (e36i < 12) ev36WClsOk++;
                                     else if (e36i < 18) ev36WDeaOk++;
-                                    else if (isSwRace) ev36SwOk++;
+                                    else if (e36i >= 20 && e36i < 23) ev36SwClsOk++;
+                                    else if (e36i >= 23 && e36i < 26) ev36SwDeaOk++;
                                 }
                                 if (nqKr == KERN_SUCCESS && nqOut[0]) {
                                     uint32_t st36 = 0;
@@ -2455,7 +2456,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                         else if (e36i < 12) { if (ev36WClsNz == 0) ev36WClsFirstNz = st36; ev36WClsNz++; }
                                         else if (e36i < 18) { if (ev36WDeaNz == 0) ev36WDeaFirstNz = st36; ev36WDeaNz++; }
                                         else if (e36i < 20) { if (ev36WLiveNz == 0) ev36WLiveFirstNz = st36; ev36WLiveNz++; }
-                                        else if (isSwRace) { if (ev36SwNz == 0) ev36SwFirstNz = st36; ev36SwNz++; }
+                                        else if (e36i < 23) { if (ev36SwClsNz == 0) ev36SwClsFirstNz = st36; ev36SwClsNz++; }
+                                        else if (e36i < 26) { if (ev36SwDeaNz == 0) ev36SwDeaFirstNz = st36; ev36SwDeaNz++; }
                                         else { if (ev36W0Nz == 0) ev36W0FirstNz = st36; ev36W0Nz++; }
                                     }
                                 }
@@ -2468,12 +2470,13 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             }
                             if (cq36In) free(cq36In);
                         }
-                        [kcRes addObject:[NSString stringWithFormat:@"ev36_race=(sig=%d/nz=%d:0x%x,wCls=%d/nz=%d:0x%x,wDea=%d/nz=%d:0x%x,wLive=%d:0x%x,sw=%d/nz=%d:0x%x,w0=%d:0x%x)",
+                        [kcRes addObject:[NSString stringWithFormat:@"ev36_race=(sig=%d/nz=%d:0x%x,wCls=%d/nz=%d:0x%x,wDea=%d/nz=%d:0x%x,wLive=%d:0x%x,swCls=%d/nz=%d:0x%x,swDea=%d/nz=%d:0x%x,w0=%d:0x%x)",
                                           ev36SigOk, ev36SigNz, ev36SigFirstNz,
                                           ev36WClsOk, ev36WClsNz, ev36WClsFirstNz,
                                           ev36WDeaOk, ev36WDeaNz, ev36WDeaFirstNz,
                                           ev36WLiveNz, ev36WLiveFirstNz,
-                                          ev36SwOk, ev36SwNz, ev36SwFirstNz,
+                                          ev36SwClsOk, ev36SwClsNz, ev36SwClsFirstNz,
+                                          ev36SwDeaOk, ev36SwDeaNz, ev36SwDeaFirstNz,
                                           ev36W0Nz, ev36W0FirstNz]];
                         if (srEvConn) {
                             io->serviceClose(srEvConn);
@@ -4252,6 +4255,42 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 }
                                 io->serviceClose(m2Ut);
                             }
+                        }
+                        // Verify sel[1] blit/geometry side effects with {srcSid@0, dstSid@4} and purged/OOB bounds
+                        if (dstS1 && liveSurf) {
+                            uint32_t sSeed = 0, dSeed = 0;
+                            if (IOSurfaceLock(liveSurf, 0, &sSeed) == KERN_SUCCESS) {
+                                void *sb = IOSurfaceGetBaseAddress(liveSurf);
+                                if (sb) memset(sb, 0x5a, 64 * 64 * 4);
+                                IOSurfaceUnlock(liveSurf, 0, &sSeed);
+                            }
+                            if (IOSurfaceLock(dstS1, 0, &dSeed) == KERN_SUCCESS) {
+                                void *db = IOSurfaceGetBaseAddress(dstS1);
+                                if (db) memset(db, 0x00, 64 * 64 * 4);
+                                IOSurfaceUnlock(dstS1, 0, &dSeed);
+                            }
+                            memset(s1Scan, 0, 432);
+                            uint32_t *wBlit = (uint32_t *)s1Scan;
+                            wBlit[0] = liveSid;
+                            wBlit[1] = dstS1Id;
+                            wBlit[0x48 / 4] = 64; wBlit[0x4c / 4] = 64;
+                            wBlit[0x68 / 4] = 64; wBlit[0x6c / 4] = 64;
+                            wBlit[0x70 / 4] = 64; wBlit[0x74 / 4] = 64;
+                            kern_return_t blitKr = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                            uint32_t dstW0 = 0;
+                            if (IOSurfaceLock(dstS1, kIOSurfaceLockReadOnly, &dSeed) == KERN_SUCCESS) {
+                                void *db = IOSurfaceGetBaseAddress(dstS1);
+                                if (db) memcpy(&dstW0, db, 4);
+                                IOSurfaceUnlock(dstS1, kIOSurfaceLockReadOnly, &dSeed);
+                            }
+                            wBlit[0x70 / 4] = 4096; wBlit[0x74 / 4] = 4096;
+                            kern_return_t oobKr = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                            wBlit[0x70 / 4] = 64; wBlit[0x74 / 4] = 64;
+                            uint32_t oldPrg = 0;
+                            IOSurfaceSetPurgeable(dstS1, kIOSurfacePurgeableEmpty, &oldPrg);
+                            kern_return_t prgKr = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                            IOSurfaceSetPurgeable(dstS1, kIOSurfacePurgeableNonVolatile, &oldPrg);
+                            [s1OffHits addObject:[NSString stringWithFormat:@"blit=0x%x(w0=0x%x,oob=0x%x,prg=0x%x)", (unsigned)blitKr, dstW0, (unsigned)oobKr, (unsigned)prgKr]];
                         }
                         if (dstS1) CFRelease(dstS1);
                     }
