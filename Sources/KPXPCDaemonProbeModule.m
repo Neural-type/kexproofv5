@@ -2370,6 +2370,49 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     if (openCases[ci].path) [cFh closeFile];
                                     [report appendFormat:@"  NSXPC(iso-opt0) permOpen(%s): %@ (nx=%@)\n", openCases[ci].label, cRes, cNxSt];
                                 }
+                                // Probe follow-up listAdditionsOfStorage(rem=0/1) on etc_hosts+ownDoc and tz+ownDoc where permOpen returned err=none with num=nil
+                                for (NSString *nilPath in @[@"/etc/hosts", @"/private/var/db/timezone/zoneinfo/UTC"]) {
+                                    NSFileHandle *nFh = [NSFileHandle fileHandleForReadingAtPath:nilPath];
+                                    if (!nFh) continue;
+                                    id nxNil = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
+                                    [nxNil setRemoteObjectInterface:openIface];
+                                    __block NSString *nSt = @"LIVE", *nList0 = @"WAIT", *nList1 = @"WAIT";
+                                    dispatch_semaphore_t nSem = dispatch_semaphore_create(0);
+                                    [nxNil setInterruptionHandler:^{ nSt = @"INTERRUPTED"; dispatch_semaphore_signal(nSem); }];
+                                    [nxNil setInvalidationHandler:^{ nSt = @"INVALIDATED"; dispatch_semaphore_signal(nSem); }];
+                                    [nxNil resume];
+                                    id pNil = [nxNil remoteObjectProxyWithErrorHandler:^(NSError *err) {
+                                        nList0 = [NSString stringWithFormat:@"XPCERR(%ld)", (long)err.code];
+                                        dispatch_semaphore_signal(nSem);
+                                    }];
+                                    ((void (*)(id, SEL, NSFileHandle *, uint64_t, id, void (^)(NSNumber *, NSData *, NSData *, NSError *)))objc_msgSend)(
+                                        pNil, openStorSel, nFh, 1ULL, docIdObj, ^(NSNumber *num, NSData *d1, NSData *d2, NSError *e) {
+                                            (void)num; (void)d1; (void)d2; (void)e;
+                                            dispatch_semaphore_signal(nSem);
+                                        });
+                                    dispatch_semaphore_wait(nSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                    if (protocol_getMethodDescription(gsProto, listStSel, YES, YES).name != NULL) {
+                                        dispatch_semaphore_t l0Sem = dispatch_semaphore_create(0);
+                                        ((void (*)(id, SEL, int64_t, NSString *, uint64_t, uint64_t, NSData *, void (^)(NSArray *, NSData *, NSData *, id, NSError *)))objc_msgSend)(
+                                            pNil, listStSel, 0LL, @"com.apple.documentversions", 0ULL, 0ULL, nil, ^(NSArray *arr, NSData *ld1, NSData *ld2, id st, NSError *e) {
+                                                (void)ld1; (void)ld2; (void)st;
+                                                nList0 = [NSString stringWithFormat:@"cnt=%ld err=%@", arr ? (long)arr.count : -1L, e ? e.localizedDescription : @"none"];
+                                                dispatch_semaphore_signal(l0Sem);
+                                            });
+                                        dispatch_semaphore_wait(l0Sem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                        dispatch_semaphore_t l1Sem = dispatch_semaphore_create(0);
+                                        ((void (*)(id, SEL, int64_t, NSString *, uint64_t, uint64_t, NSData *, void (^)(NSArray *, NSData *, NSData *, id, NSError *)))objc_msgSend)(
+                                            pNil, listStSel, 1LL, @"com.apple.documentversions", 0ULL, 0ULL, nil, ^(NSArray *arr, NSData *ld1, NSData *ld2, id st, NSError *e) {
+                                                (void)ld1; (void)ld2; (void)st;
+                                                nList1 = [NSString stringWithFormat:@"cnt=%ld err=%@", arr ? (long)arr.count : -1L, e ? e.localizedDescription : @"none"];
+                                                dispatch_semaphore_signal(l1Sem);
+                                            });
+                                        dispatch_semaphore_wait(l1Sem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                    }
+                                    [nxNil invalidate];
+                                    [nFh closeFile];
+                                    [report appendFormat:@"  NSXPC(nil-open %@) list0=(%@) list1=(%@) nx=%@\n", nilPath, nList0, nList1, nSt];
+                                }
                             }
 
                             // Probe listAdditionsUnderPath across own cache vs PerUID vs system preferences

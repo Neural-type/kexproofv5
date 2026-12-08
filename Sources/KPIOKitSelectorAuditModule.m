@@ -2362,6 +2362,80 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             }
                             if (cqKcIn) free(cqKcIn);
                         }
+                        // 5) IOSurfaceSharedEvent (sel=36) port close race vs IOGPU cmd_id=3 (signal) / cmd_id=4 (wait)
+                        int ev36Ok = 0, ev36Nz = 0;
+                        uint32_t ev36FirstNz = 0;
+                        if (subHitSz > 0 && srEvSvc) {
+                            uint8_t *cq36In = (uint8_t *)calloc(1, cqHitSz ? cqHitSz : 0x408);
+                            for (int e36i = 0; e36i < 12; e36i++) {
+                                kp_io_connect_t ev36Conn = 0;
+                                if (io->serviceOpen(srEvSvc, mach_task_self(), 0, &ev36Conn) != KERN_SUCCESS || !ev36Conn) continue;
+                                uint64_t s36i = 0ULL, s36o[2] = {0, 0};
+                                uint32_t s36oc = 2;
+                                kern_return_t s36r = io->callMethod(ev36Conn, 36, &s36i, 1, NULL, 0, s36o, &s36oc, NULL, NULL);
+                                if (s36r != KERN_SUCCESS || !s36o[0]) {
+                                    io->serviceClose(ev36Conn);
+                                    continue;
+                                }
+                                uint32_t qId36 = cqId;
+                                BOOL created36 = NO;
+                                if (cq36In && cqHitSz >= 0x408) {
+                                    uint8_t cq36Out[16] = {0};
+                                    size_t cq36OutSz = sizeof(cq36Out);
+                                    if (io->callMethod(gpuConn, 6, NULL, 0, cq36In, cqHitSz, NULL, NULL, cq36Out, &cq36OutSz) == KERN_SUCCESS) {
+                                        uint32_t qn = 0;
+                                        memcpy(&qn, cq36Out, 4);
+                                        if (qn != 0) {
+                                            qId36 = qn;
+                                            created36 = YES;
+                                            if (nqKr == KERN_SUCCESS && nqId != 0) {
+                                                uint64_t snq36[2] = { (uint64_t)qId36, (uint64_t)nqId };
+                                                io->callMethod(gpuConn, 24, snq36, 2, NULL, 0, NULL, NULL, NULL, NULL);
+                                            }
+                                        }
+                                    }
+                                }
+                                memset((void *)(uintptr_t)cmdShm[0], 0, 0x1000);
+                                memset((void *)(uintptr_t)segShm[0], 0, 0x200);
+                                uint32_t prevTail36 = (nqKr == KERN_SUCCESS && nqOut[0]) ? ((const volatile uint32_t *)(uintptr_t)nqOut[0])[2] : 0;
+                                uint8_t *b36 = (uint8_t *)(uintptr_t)cmdShm[0];
+                                uint32_t id3 = 3U, sz3 = 0x18U, pt36 = (uint32_t)(s36o[0] & 0xffffffffULL);
+                                uint64_t val36 = 10ULL;
+                                memcpy(b36 + 0, &id3, 4); memcpy(b36 + 4, &sz3, 4);
+                                memcpy(b36 + 8, &pt36, 4); memcpy(b36 + 0x10, &val36, 8);
+                                kSeg[0] = 1; kSeg[1] = 0; kSeg[2] = 1U; kSeg[3] = 0xC0000001U; kSeg[4] = 0U; kSeg[5] = sz3;
+                                memcpy(cbIn + 16, &sz3, 4);
+                                __block atomic_int ev36Gate = 0;
+                                __block kern_return_t ev36SubKr = KERN_FAILURE;
+                                dispatch_group_async(sGrp, sQ, ^{
+                                    uint64_t sc36[4] = { (uint64_t)qId36, 0, 1, (uint64_t)subHitSz };
+                                    uint32_t oc36 = 1; uint64_t out36 = 0;
+                                    atomic_store_explicit(&ev36Gate, 1, memory_order_release);
+                                    while (atomic_load_explicit(&ev36Gate, memory_order_acquire) < 2) {}
+                                    ev36SubKr = io->callMethod(gpuConn, 25, sc36, 4, cbIn, subHitSz, &out36, &oc36, NULL, NULL);
+                                });
+                                while (atomic_load_explicit(&ev36Gate, memory_order_acquire) < 1) {}
+                                atomic_store_explicit(&ev36Gate, 2, memory_order_release);
+                                int e36Delay = e36i % 6;
+                                if (e36Delay > 0) usleep((useconds_t)e36Delay);
+                                io->serviceClose(ev36Conn);
+                                mach_port_deallocate(mach_task_self(), (mach_port_name_t)pt36);
+                                dispatch_group_wait(sGrp, DISPATCH_TIME_FOREVER);
+                                usleep(5000);
+                                if (ev36SubKr == KERN_SUCCESS) ev36Ok++;
+                                if (nqKr == KERN_SUCCESS && nqOut[0]) {
+                                    uint32_t st36 = 0;
+                                    KPReadIODataQueueEntries(nqOut[0], prevTail36, NULL, NULL, &st36, NULL, NULL, NULL);
+                                    if (st36 != 0) { if (ev36Nz == 0) ev36FirstNz = st36; ev36Nz++; }
+                                }
+                                if (created36) {
+                                    uint64_t dq36 = (uint64_t)qId36;
+                                    io->callMethod(gpuConn, 7, &dq36, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                                }
+                            }
+                            if (cq36In) free(cq36In);
+                        }
+                        [kcRes addObject:[NSString stringWithFormat:@"ev36_race=(ok=%d,nz=%d:0x%x)", ev36Ok, ev36Nz, ev36FirstNz]];
                         if (srEvConn) {
                             io->serviceClose(srEvConn);
                         }
@@ -4045,6 +4119,43 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         s1FreshKr = io->callMethod(m2CFresh, 1, NULL, 0, s1In432, 432, NULL, NULL, NULL, NULL);
                         io->serviceClose(m2CFresh);
                     }
+                    // sel=1 offset probe: place liveSid at 4-byte offsets 0x00..0x180 inside zeroed 432B buffer (besides uptr@0)
+                    NSMutableArray<NSString *> *s1OffHits = [NSMutableArray array];
+                    uint8_t *s1Scan = (uint8_t *)calloc(1, 432);
+                    if (s1Scan && liveSid) {
+                        for (size_t off = 0; off <= 0x180 && s1OffHits.count < 8; off += 4) {
+                            memset(s1Scan, 0, 432);
+                            if (off >= 8 && s1UserBuf) {
+                                uint64_t uptr = (uint64_t)s1UserBuf;
+                                memcpy(s1Scan, &uptr, sizeof(uptr));
+                            }
+                            memcpy(s1Scan + off, &liveSid, sizeof(liveSid));
+                            kern_return_t rOff = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                            if (rOff != (kern_return_t)0xe00002f0 && rOff != (kern_return_t)0xe00002c2) {
+                                [s1OffHits addObject:[NSString stringWithFormat:@"@0x%zx=0x%x", off, (unsigned)rOff]];
+                            }
+                        }
+                        // Also test dual-sid pair (src=liveSid, dst=liveSid) at common pairs
+                        if (s1OffHits.count == 0) {
+                            for (size_t off = 8; off <= 0x120 && s1OffHits.count < 8; off += 4) {
+                                memset(s1Scan, 0, 432);
+                                if (s1UserBuf) {
+                                    uint64_t uptr = (uint64_t)s1UserBuf;
+                                    memcpy(s1Scan, &uptr, sizeof(uptr));
+                                }
+                                uint32_t *wScan = (uint32_t *)s1Scan;
+                                wScan[0x48 / 4] = 64; wScan[0x4c / 4] = 64;
+                                wScan[0x68 / 4] = 64; wScan[0x6c / 4] = 64;
+                                wScan[0x70 / 4] = 64; wScan[0x74 / 4] = 64;
+                                memcpy(s1Scan + off, &liveSid, sizeof(liveSid));
+                                kern_return_t rOff = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                                if (rOff != (kern_return_t)0xe00002f0 && rOff != (kern_return_t)0xe00002c2) {
+                                    [s1OffHits addObject:[NSString stringWithFormat:@"g@0x%zx=0x%x", off, (unsigned)rOff]];
+                                }
+                            }
+                        }
+                    }
+                    if (s1Scan) free(s1Scan);
                     if (s1UserBuf) {
                         const uint8_t *ub = (const uint8_t *)(uintptr_t)s1UserBuf;
                         for (size_t ui = 0; ui < 4096; ui++) {
@@ -4233,9 +4344,11 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
                 if (dstComm) CFRelease(dstComm);
 
-                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,null=0x%x,unm=0x%x,nz=%lu) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard=[1k=0x%x,512=0x%x,128=0x%x,16=0x%x,8=0x%x,4=0x%x,0=0x%x,null=0x%x,unm=0x%x],max16x64=0x%x,xfer=(def=0x%x,null=0x%x,unm=0x%x,t0=0x%x)) commEx=[%@]\n",
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,null=0x%x,unm=0x%x,nz=%lu,offs=[%@]) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard=[1k=0x%x,512=0x%x,128=0x%x,16=0x%x,8=0x%x,4=0x%x,0=0x%x,null=0x%x,unm=0x%x],max16x64=0x%x,xfer=(def=0x%x,null=0x%x,unm=0x%x,t0=0x%x)) commEx=[%@]\n",
                  [capsNz componentsJoinedByString:@","],
-                 (unsigned)s1Kr, (unsigned)s1FreshKr, (unsigned)s1PostKr, (unsigned)s1NullKr, (unsigned)s1UnmKr, (unsigned long)s1Nz, (unsigned)s6Kr,
+                 (unsigned)s1Kr, (unsigned)s1FreshKr, (unsigned)s1PostKr, (unsigned)s1NullKr, (unsigned)s1UnmKr, (unsigned long)s1Nz,
+                 s1OffHits.count ? [s1OffHits componentsJoinedByString:@","] : @"none",
+                 (unsigned)s6Kr,
                  (unsigned)s10Kr, (unsigned)s10OobKr,
                  (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
                  (unsigned)s8Kr, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],

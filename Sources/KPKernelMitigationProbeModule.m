@@ -3088,6 +3088,22 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                         if (tlvTags.count > 0) {
                             [post4Hex appendFormat:@",tlv=[%@]", [tlvTags componentsJoinedByString:@","]];
                         }
+                        if (postConnRes > 5) {
+                            NSMutableString *p4Body = [NSMutableString string];
+                            int bodyLim = (postConnRes > 53) ? 53 : postConnRes;
+                            for (int bi = 5; bi < bodyLim; bi++) {
+                                [p4Body appendFormat:@"%02x", pcBuf[bi]];
+                            }
+                            [post4Hex appendFormat:@",b=%@", p4Body];
+                        }
+                    }
+                    const uint32_t postExtraActs[5] = { 8, 10, 11, 16, 18 };
+                    for (int pei = 0; pei < 5; pei++) {
+                        uint8_t peBuf[128] = {0};
+                        errno = 0;
+                        int perc = necpActionFn(nfd, postExtraActs[pei], cid2, sizeof(cid2), peBuf, sizeof(peBuf));
+                        int pee = (perc >= 0) ? 0 : errno;
+                        [epActs addObject:[NSString stringWithFormat:@"post%u=%d(%d)", postExtraActs[pei], perc, pee]];
                     }
                     errno = 0;
                     postConnUpd = necpActionFn(nfd, 5, cid2, sizeof(cid2), pcBuf, sizeof(pcBuf));

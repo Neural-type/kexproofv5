@@ -655,29 +655,68 @@
                                 evKoKr = mpkoFn(mach_task_self(), (mach_port_name_t)evOut0, &evKoType, &evKoAddr);
                             }
                         }
-                        // Track sel[35] port liveness across CFRelease(surf) and IOServiceClose(conn)
+                        // Track sel[35] port liveness across CFRelease(surf) and IOServiceClose(conn) after binding sid35 via sel[4]
                         mach_port_type_t evPtPre = 0, evPtSurfRel = 0, evPtConnCls = 0;
+                        mach_port_urefs_t evRefsCls = 0;
+                        uint64_t evOut35 = 0;
+                        kern_return_t evLu35Kr = (kern_return_t)0xe00002bd, evCall35Kr = (kern_return_t)0xe00002bd;
                         IOSurfaceRef surf35 = IOSurfaceCreate((__bridge CFDictionaryRef)props);
                         uint32_t sid35 = surf35 ? IOSurfaceGetID(surf35) : 0;
                         kp_io_connect_t conn35 = 0;
                         if (sid35 && io->serviceOpen(srSvc, mach_task_self(), 0, &conn35) == KERN_SUCCESS && conn35) {
+                            uint8_t *lu35Buf = (uint8_t *)calloc(1, 0xc68);
+                            if (lu35Buf) {
+                                uint64_t lu35In = (uint64_t)sid35;
+                                size_t lu35Sz = 0xc68;
+                                evLu35Kr = io->callMethod(conn35, 4, &lu35In, 1, NULL, 0, NULL, NULL, lu35Buf, &lu35Sz);
+                                free(lu35Buf);
+                            }
                             uint64_t in35[2] = { (uint64_t)sid35, 0ULL };
-                            uint64_t out35 = 0; uint32_t cnt35 = 1;
-                            if (io->callMethod(conn35, 35, in35, 2, NULL, 0, &out35, &cnt35, NULL, NULL) == KERN_SUCCESS && out35) {
-                                mach_port_type(mach_task_self(), (mach_port_name_t)out35, &evPtPre);
+                            uint32_t cnt35 = 1;
+                            evCall35Kr = io->callMethod(conn35, 35, in35, 2, NULL, 0, &evOut35, &cnt35, NULL, NULL);
+                            if (evCall35Kr == KERN_SUCCESS && evOut35) {
+                                mach_port_type(mach_task_self(), (mach_port_name_t)evOut35, &evPtPre);
                                 CFRelease(surf35);
                                 surf35 = NULL;
-                                mach_port_type(mach_task_self(), (mach_port_name_t)out35, &evPtSurfRel);
+                                mach_port_type(mach_task_self(), (mach_port_name_t)evOut35, &evPtSurfRel);
                                 io->serviceClose(conn35);
                                 conn35 = 0;
-                                mach_port_type(mach_task_self(), (mach_port_name_t)out35, &evPtConnCls);
-                                mach_port_deallocate(mach_task_self(), (mach_port_name_t)out35);
+                                mach_port_type(mach_task_self(), (mach_port_name_t)evOut35, &evPtConnCls);
+                                mach_port_get_refs(mach_task_self(), (mach_port_name_t)evOut35, MACH_PORT_RIGHT_SEND, &evRefsCls);
+                                mach_port_deallocate(mach_task_self(), (mach_port_name_t)evOut35);
                             } else {
                                 io->serviceClose(conn35);
                                 conn35 = 0;
                             }
                         }
                         if (surf35) CFRelease(surf35);
+                        // Also check sel[36] (IOSurfaceSharedEvent) port type, refs, kernel object, and IOServiceClose lifecycle
+                        kern_return_t s36Kr = (kern_return_t)0xe00002bd, s36KoKr = KERN_NOT_SUPPORTED;
+                        mach_port_type_t s36PtPre = 0, s36PtCls = 0;
+                        mach_port_urefs_t s36Refs = 0;
+                        unsigned int s36KoType = 0, s36KoAddr = 0;
+                        uint64_t s36Out[2] = {0, 0};
+                        kp_io_connect_t conn36 = 0;
+                        if (io->serviceOpen(srSvc, mach_task_self(), 0, &conn36) == KERN_SUCCESS && conn36) {
+                            uint64_t in36Ev = 0ULL;
+                            uint32_t cnt36Ev = 2;
+                            s36Kr = io->callMethod(conn36, 36, &in36Ev, 1, NULL, 0, s36Out, &cnt36Ev, NULL, NULL);
+                            if (s36Kr == KERN_SUCCESS && s36Out[0]) {
+                                mach_port_type(mach_task_self(), (mach_port_name_t)s36Out[0], &s36PtPre);
+                                mach_port_get_refs(mach_task_self(), (mach_port_name_t)s36Out[0], MACH_PORT_RIGHT_SEND, &s36Refs);
+                                typedef kern_return_t (*kp_mpko36_fn)(ipc_space_t, mach_port_name_t, unsigned int *, unsigned int *);
+                                kp_mpko36_fn mpko36 = (kp_mpko36_fn)dlsym(RTLD_DEFAULT, "mach_port_kernel_object");
+                                if (mpko36) {
+                                    s36KoKr = mpko36(mach_task_self(), (mach_port_name_t)s36Out[0], &s36KoType, &s36KoAddr);
+                                }
+                            }
+                            io->serviceClose(conn36);
+                            conn36 = 0;
+                            if (s36Kr == KERN_SUCCESS && s36Out[0]) {
+                                mach_port_type(mach_task_self(), (mach_port_name_t)s36Out[0], &s36PtCls);
+                                mach_port_deallocate(mach_task_self(), (mach_port_name_t)s36Out[0]);
+                            }
+                        }
                         if (evKr2 == KERN_SUCCESS && evOut2) mach_port_deallocate(mach_task_self(), (mach_port_name_t)evOut2);
                         if (evKr1 == KERN_SUCCESS && evOut1) mach_port_deallocate(mach_task_self(), (mach_port_name_t)evOut1);
                         if (evKr0b == KERN_SUCCESS && evOut0b) mach_port_deallocate(mach_task_self(), (mach_port_name_t)evOut0b);
@@ -753,6 +792,13 @@
                         for (int ei = 0; ei < 18; ei++) {
                             kp_io_connect_t evConn = 0;
                             if (io->serviceOpen(srSvc, mach_task_self(), 0, &evConn) != KERN_SUCCESS || !evConn) continue;
+                            uint8_t *evLuBuf = (uint8_t *)calloc(1, 0xc68);
+                            if (evLuBuf) {
+                                uint64_t evLuIn = (uint64_t)realSid;
+                                size_t evLuSz = 0xc68;
+                                io->callMethod(evConn, 4, &evLuIn, 1, NULL, 0, NULL, NULL, evLuBuf, &evLuSz);
+                                free(evLuBuf);
+                            }
                             kern_return_t evRet = mach_port_mod_refs(mach_task_self(), evConn, MACH_PORT_RIGHT_SEND, 1);
                             __block atomic_int evGate = 0;
                             __block kern_return_t evCallKr = KERN_FAILURE;
@@ -785,14 +831,14 @@
                                              slotOk[0], slotInv[0], slotOth[0], slotOk[1], slotInv[1], slotOth[1],
                                              slotOk[2], slotInv[2], slotOth[2], slotOk[3], slotInv[3], slotOth[3],
                                              slotOk[4], slotInv[4], slotOth[4], slotOk[5], slotInv[5], slotOth[5]];
-                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,xRem=0x%x,sRem=0x%x,cls=0x%x,post=0x%x) race24=(ok=%d,nr=%d,inv=%d,oth=%d:0x%x@%d,slots=[%@],last=0x%x,rx=%d,postRx=%d) postClose=(cls=0x%x,pt=0x%x,lu=0x%x,add=0x%x,s14=0x%x,s15=0x%x,inUse=%d->%d,rx=%d,rem=0x%x) sel35=(k0=0x%x:0x%llx/t=0x%x/r=%u->%u/eq=%d,k1=0x%x:0x%llx/t=0x%x/r=%u,k2=0x%x,km=0x%x,attr=0x%x:q=%u,ko=0x%x:t=%u/a=0x%x,life=0x%x->0x%x->0x%x,kz=0x%x,race=%d/%d/%d:0x%x)\n",
+                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,xRem=0x%x,sRem=0x%x,cls=0x%x,post=0x%x) race24=(ok=%d,nr=%d,inv=%d,oth=%d:0x%x@%d,slots=[%@],last=0x%x,rx=%d,postRx=%d) postClose=(cls=0x%x,pt=0x%x,lu=0x%x,add=0x%x,s14=0x%x,s15=0x%x,inUse=%d->%d,rx=%d,rem=0x%x) sel35=(k0=0x%x:0x%llx/t=0x%x/r=%u->%u/eq=%d,k1=0x%x:0x%llx/t=0x%x/r=%u,k2=0x%x,km=0x%x,attr=0x%x:q=%u,ko=0x%x:t=%u/a=0x%x,c35=(lu=0x%x,call=0x%x,p=0x%llx,life=0x%x->0x%x->0x%x,rc=%u),s36=(kr=0x%x,p=0x%llx,id=0x%llx,life=0x%x->0x%x,rc=%u,ko=0x%x:t=%u),kz=0x%x,race=%d/%d/%d:0x%x)\n",
                          luKr, luW[0], luW[1], luW[2], nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, (unsigned)firstMsgSz,
                          rxQ[0], rxQ[1], rxQ[2], rxQ[3], remKr, rem2Kr, kShAfterLu, (unsigned long)nzConn1, slotConn1,
                          pb38Kr, pb38Out[0], pb38Out[1], pb41Kr, pb30Kr, pb30StSz, pb30W0, pb36Kr, pb36Out[0], pb36Out[1],
                          bLuKr, bAddKr, bCrossRemKr, bSelfRemKr, bCloseKr, cAddKr,
                          raceOk, raceNotReady, raceInvDest, raceOther, raceOthCode, raceOthIdx, slotStr, raceLastAdd, raceRx, racePostRx,
                          pcClsKr, (unsigned)pcPt, pcLuKr, pcAddKr, pc14Kr, pc15Kr, pcInUsePre, pcInUsePost, pcRx, pcRemKr,
-                         evKr0, evOut0, (unsigned)evPt0, (unsigned)evRefs0, (unsigned)evRefs0b, evSame0, evKr1, evOut1, (unsigned)evPt1, (unsigned)evRefs1, evKr2, (unsigned)evKindMask, evAttrKr, (unsigned)evQLim, evKoKr, evKoType, evKoAddr, (unsigned)evPtPre, (unsigned)evPtSurfRel, (unsigned)evPtConnCls, evKrZ, evRaceOk, evRaceInv, evRaceOth, evRaceOthKr];
+                         evKr0, evOut0, (unsigned)evPt0, (unsigned)evRefs0, (unsigned)evRefs0b, evSame0, evKr1, evOut1, (unsigned)evPt1, (unsigned)evRefs1, evKr2, (unsigned)evKindMask, evAttrKr, (unsigned)evQLim, evKoKr, evKoType, evKoAddr, evLu35Kr, evCall35Kr, evOut35, (unsigned)evPtPre, (unsigned)evPtSurfRel, (unsigned)evPtConnCls, (unsigned)evRefsCls, s36Kr, s36Out[0], s36Out[1], (unsigned)s36PtPre, (unsigned)s36PtCls, (unsigned)s36Refs, s36KoKr, s36KoType, evKrZ, evRaceOk, evRaceInv, evRaceOth, evRaceOthKr];
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_SEND, -1);
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_RECEIVE, -1);
                     } else if (wakePort != MACH_PORT_NULL) {
