@@ -3196,6 +3196,25 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                         }
                                     }
                                 }
+                                // Sweep higher necp_client_action IDs 36..48 + integer/TLV probes on 16/25/26
+                                for (uint32_t hiAct = 36; hiAct <= 48 && rawHits.count < 24; hiAct++) {
+                                    uint8_t hiBuf[64] = {0};
+                                    errno = 0;
+                                    int hirc = necpActionFn(nfd, hiAct, cid2, sizeof(cid2), hiBuf, sizeof(hiBuf));
+                                    int hie = (hirc >= 0) ? 0 : errno;
+                                    if (hirc >= 0 || (hie != EINVAL && hie != ENOTSUP && hie != EPERM)) {
+                                        [rawHits addObject:[NSString stringWithFormat:@"a%u=%d(%d)", hiAct, hirc, hie]];
+                                    }
+                                }
+                                const uint32_t intVals[3] = { 0, 1, 2 };
+                                NSMutableArray<NSString *> *intProbes = [NSMutableArray array];
+                                for (int vi = 0; vi < 3; vi++) {
+                                    uint32_t iv16 = intVals[vi], iv26 = intVals[vi];
+                                    errno = 0; int r16i = necpActionFn(nfd, 16, cid2, sizeof(cid2), &iv16, sizeof(iv16)); int e16i = (r16i >= 0) ? 0 : errno;
+                                    errno = 0; int r26i = necpActionFn(nfd, 26, cid2, sizeof(cid2), &iv26, sizeof(iv26)); int e26i = (r26i >= 0) ? 0 : errno;
+                                    [intProbes addObject:[NSString stringWithFormat:@"v%u:%d(%d)/%d(%d)", intVals[vi], r16i, e16i, r26i, e26i]];
+                                }
+                                [rawHits addObject:[NSString stringWithFormat:@"iv=[%@]", [intProbes componentsJoinedByString:@","]]];
                                 uint8_t c0Buf[64] = {0};
                                 errno = 0; int c0_16 = necpActionFn(nfd, 16, cid, sizeof(cid), c0Buf, sizeof(c0Buf)); int c0_16e = (c0_16 >= 0) ? 0 : errno;
                                 errno = 0; int c0_25 = necpActionFn(nfd, 25, cid, sizeof(cid), c0Buf, sizeof(c0Buf)); int c0_25e = (c0_25 >= 0) ? 0 : errno;
