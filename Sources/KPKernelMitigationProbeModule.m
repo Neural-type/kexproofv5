@@ -3153,6 +3153,26 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                     int aee = (arc >= 0) ? 0 : errno;
                                     [agActs addObject:[NSString stringWithFormat:@"t%u=%d(%d)", agCmds[ai], arc, aee]];
                                 }
+                                // Sweep necp_client_action 1..35 with raw agentUuid-prefilled buffers (16/24/32/64B) on connected cid2
+                                NSMutableArray<NSString *> *rawHits = [NSMutableArray array];
+                                const size_t rawSzs[4] = { 16, 24, 32, 64 };
+                                for (uint32_t act = 3; act <= 35 && rawHits.count < 16; act++) {
+                                    if (act == 4 || act == 5 || act == 17 || act == 18) continue;
+                                    for (int si = 0; si < 4; si++) {
+                                        uint8_t rBufA[64] = {0};
+                                        memcpy(rBufA, agentUuid, 16);
+                                        errno = 0;
+                                        int rrc = necpActionFn(nfd, act, cid2, sizeof(cid2), rBufA, rawSzs[si]);
+                                        int ree = (rrc >= 0) ? 0 : errno;
+                                        if (rrc >= 0 || (ree != EINVAL && ree != ENOTSUP && ree != EPERM && ree != ENOENT && ree != ENETDOWN)) {
+                                            [rawHits addObject:[NSString stringWithFormat:@"a%u(%zu)=%d(%d)", act, rawSzs[si], rrc, ree]];
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (rawHits.count > 0) {
+                                    [post4Hex appendFormat:@",raw=[%@]", [rawHits componentsJoinedByString:@","]];
+                                }
                                 [post4Hex appendFormat:@",ag=[%@]", [agActs componentsJoinedByString:@","]];
                             }
                         }
