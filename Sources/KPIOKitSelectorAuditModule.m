@@ -1567,6 +1567,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     if ([rSet2 respondsToSelector:invResSel]) ((void (*)(id, SEL))[rSet2 methodForSelector:invResSel])(rSet2, invResSel);
                     [evBufs removeAllObjects];
                     // Active-command-buffer evictsImmediately check
+                    [KPLog.shared append:@"[iokit.selectors] MTLResidencySet evictsImmediately start"];
                     int evImmOk = 0;
                     id rDescImm = [[resDescCls alloc] init];
                     SEL setEvImmSel = NSSelectorFromString(@"setEvictsImmediately:");
@@ -2739,6 +2740,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         }
                     }
                     // Also race sel=25 (cmd_id=16 UpdateMappings) against sel=9 (delete_resource) on open mConn
+                    [KPLog.shared append:@"[iokit.selectors] IOGPU mapRace24 start"];
                     int mapOk = 0, mapErr = 0, mapS9Err = 0, mapNzSt = 0;
                     kern_return_t mapFirstErr = KERN_SUCCESS, mapS9FirstErr = KERN_SUCCESS;
                     uint32_t mapFirstNzSt = 0;
@@ -4201,6 +4203,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
 
                 // CommApi extra payload probes (array-of-NSData lengths 16..4096 to map accepted Comm data size)
+                [KPLog.shared append:@"[iokit.selectors] IOSA CommApi sweep start"];
                 NSMutableArray<NSString *> *commApiExtra = [NSMutableArray array];
                 IOSurfaceRef dstComm = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
                 if (dstComm && extraKeyMap[@"Comm"]) {

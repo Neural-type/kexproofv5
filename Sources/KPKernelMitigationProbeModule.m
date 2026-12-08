@@ -1837,6 +1837,7 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             unlink(phPath.fileSystemRepresentation);
                         }
                         // Unfaulted F_NOCACHE MAP_PRIVATE -> vm_remap(COPY=TRUE) -> F_PUNCHHOLE(page 1)
+                        [KPLog.shared append:@"[kernel.mitigations] fileSnapPunchHole pfPunch start"];
                         int pfPhRc = -1, pfPhErr = 0;
                         kern_return_t pfPhRemKr = KERN_INVALID_ARGUMENT, pfPhRd0 = KERN_INVALID_ARGUMENT, pfPhRd1 = KERN_INVALID_ARGUMENT;
                         uint8_t pfPhB0 = 0, pfPhB1 = 0;
