@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <dlfcn.h>
 #import <string.h>
 
@@ -293,6 +294,81 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             AudioConverterDispose(ac3Conv);
         }
         [report appendFormat:@"  AudioConverterAC3(fill): new=%d fill=%d outPkts=%u\n", (int)ac3St, (int)fillSt, (unsigned)outPkts];
+    }
+
+    // CoreGraphics PDF Type 5 shading range_dimension vs ColorSpace components boundary check (27.0.1 vs 27.2 CG-SEC-187882049)
+    {
+        auto buildType5Pdf = ^NSData *(BOOL mismatch) {
+            NSMutableData *pdf = [NSMutableData data];
+            [pdf appendData:[@"%PDF-1.4\n" dataUsingEncoding:NSASCIIStringEncoding]];
+            NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
+            auto addObj = ^(NSData *body) {
+                [offsets addObject:@(pdf.length)];
+                [pdf appendData:body];
+            };
+            addObj([@"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
+            addObj([@"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
+            addObj([@"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16 16] /Resources << /Shading << /Sh1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
+            const char *cStr = "/Sh1 sh\n";
+            NSString *cHdr = [NSString stringWithFormat:@"4 0 obj\n<< /Length %zu >>\nstream\n%sendstream\nendobj\n", strlen(cStr), cStr];
+            addObj([cHdr dataUsingEncoding:NSASCIIStringEncoding]);
+            uint8_t mesh[12] = { 0, 0, 0,  255, 0, 128,  0, 255, 128,  255, 255, 255 };
+            NSMutableData *shObj = [NSMutableData data];
+            NSString *fnRef = mismatch ? @"[6 0 R 7 0 R]" : @"6 0 R";
+            NSString *shHdr = [NSString stringWithFormat:@"5 0 obj\n<< /ShadingType 5 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /VerticesPerRow 2 /Decode [0 16 0 16 0 1] /Function %@ /Length %zu >>\nstream\n", fnRef, sizeof(mesh)];
+            [shObj appendData:[shHdr dataUsingEncoding:NSASCIIStringEncoding]];
+            [shObj appendBytes:mesh length:sizeof(mesh)];
+            [shObj appendData:[@"\nendstream\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]];
+            addObj(shObj);
+            addObj([@"6 0 obj\n<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
+            if (mismatch) {
+                addObj([@"7 0 obj\n<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
+            }
+            NSUInteger xrefOff = pdf.length;
+            NSMutableString *xref = [NSMutableString stringWithFormat:@"xref\n0 %lu\n0000000000 65535 f \n", (unsigned long)(offsets.count + 1)];
+            for (NSNumber *off in offsets) {
+                [xref appendFormat:@"%010lu 00000 n \n", (unsigned long)off.unsignedIntegerValue];
+            }
+            [xref appendFormat:@"trailer\n<< /Size %lu /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n",
+             (unsigned long)(offsets.count + 1), (unsigned long)xrefOff];
+            [pdf appendData:[xref dataUsingEncoding:NSASCIIStringEncoding]];
+            return pdf;
+        };
+        auto renderType5 = ^(NSData *pdfData, size_t *outPages, int *outNonZero, uint32_t *outFirstPx) {
+            *outPages = 0; *outNonZero = 0; *outFirstPx = 0;
+            if (!pdfData) return;
+            CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)pdfData);
+            if (!prov) return;
+            CGPDFDocumentRef doc = CGPDFDocumentCreateWithProvider(prov);
+            if (doc) {
+                *outPages = CGPDFDocumentGetNumberOfPages(doc);
+                CGPDFPageRef page = (*outPages >= 1) ? CGPDFDocumentGetPage(doc, 1) : NULL;
+                if (page) {
+                    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                    uint8_t px[16 * 16 * 4] = {0};
+                    CGContextRef ctx = CGBitmapContextCreate(px, 16, 16, 8, 16 * 4, cs,
+                                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                    if (ctx) {
+                        CGContextDrawPDFPage(ctx, page);
+                        for (size_t pi = 0; pi < sizeof(px); pi += 4) {
+                            if (px[pi] || px[pi + 1] || px[pi + 2] || px[pi + 3]) (*outNonZero)++;
+                        }
+                        memcpy(outFirstPx, px, 4);
+                        CGContextRelease(ctx);
+                    }
+                    if (cs) CGColorSpaceRelease(cs);
+                }
+                CGPDFDocumentRelease(doc);
+            }
+            CGDataProviderRelease(prov);
+        };
+        size_t ctrlPages = 0, misPages = 0;
+        int ctrlNz = 0, misNz = 0;
+        uint32_t ctrlPx0 = 0, misPx0 = 0;
+        renderType5(buildType5Pdf(NO), &ctrlPages, &ctrlNz, &ctrlPx0);
+        renderType5(buildType5Pdf(YES), &misPages, &misNz, &misPx0);
+        [report appendFormat:@"  CGPDFShadingType5: ctrl=(p=%zu,nz=%d,px0=0x%08x) mismatch=(p=%zu,nz=%d,px0=0x%08x)\n",
+         ctrlPages, ctrlNz, ctrlPx0, misPages, misNz, misPx0];
     }
 
     [report appendString:@"\nVERDICT: AUDIO_COMPRESS_AUDITED\n"];

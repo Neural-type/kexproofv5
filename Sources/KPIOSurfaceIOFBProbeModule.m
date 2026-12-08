@@ -452,6 +452,7 @@
                         // Bounded concurrent teardown/registration timing probe on isolated connections (sel=17 vs IOServiceClose)
                         // Retain an extra send right so IOServiceClose triggers stop() in kernel without dropping local port name first
                         int raceOk = 0, raceNotReady = 0, raceInvDest = 0, raceOther = 0, raceRx = 0, racePostRx = 0, raceOthIdx = -1;
+                        int slotOk[6] = {0}, slotInv[6] = {0}, slotOth[6] = {0};
                         kern_return_t raceLastAdd = KERN_SUCCESS, raceOthCode = KERN_SUCCESS;
                         mach_port_t raceWake = MACH_PORT_NULL, padWake = MACH_PORT_NULL;
                         if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &raceWake) == KERN_SUCCESS &&
@@ -493,8 +494,9 @@
                                 kern_return_t retainKr = mach_port_mod_refs(mach_task_self(), rConn, MACH_PORT_RIGHT_SEND, 1);
                                 __block kern_return_t thAddKr = KERN_FAILURE;
                                 __block atomic_int gate = 0;
-                                const int rDelays[6] = { 8, 10, 12, 14, 16, 18 };
-                                int selDelayUs = rDelays[ri % 6];
+                                const int rDelays[6] = { 11, 12, 13, 14, 15, 16 };
+                                int delaySlot = ri % 6;
+                                int selDelayUs = rDelays[delaySlot];
                                 dispatch_group_async(rGrp, rQ, ^{
                                     uint64_t rRef[2] = { 0x4b50373500000001ULL + (uint64_t)ri, 0 };
                                     uint64_t rIn[3] = { 0x3344556677889900ULL + (uint64_t)ri, (uint64_t)bSid, 0x99aabbccddeeff00ULL };
@@ -542,16 +544,19 @@
                                 raceLastAdd = thAddKr;
                                 if (thAddKr == KERN_SUCCESS) {
                                     raceOk++;
+                                    slotOk[delaySlot]++;
                                 } else if (thAddKr == (kern_return_t)0xe00002d8) {
                                     raceNotReady++;
                                 } else if (thAddKr == (kern_return_t)0x10000003 || thAddKr == (kern_return_t)0x10000004 || thAddKr == (kern_return_t)0xe00002c0) {
                                     raceInvDest++;
+                                    slotInv[delaySlot]++;
                                 } else {
                                     if (raceOther == 0) {
                                         raceOthCode = thAddKr;
                                         raceOthIdx = ri;
                                     }
                                     raceOther++;
+                                    slotOth[delaySlot]++;
                                 }
                             }
                             if (padWake != MACH_PORT_NULL) {
@@ -668,12 +673,16 @@
                             }
                         }
                         if (pcSurf) CFRelease(pcSurf);
-                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,xRem=0x%x,sRem=0x%x,cls=0x%x,post=0x%x) race24=(ok=%d,nr=%d,inv=%d,oth=%d:0x%x@%d,last=0x%x,rx=%d,postRx=%d) postClose=(cls=0x%x,pt=0x%x,lu=0x%x,add=0x%x,s14=0x%x,s15=0x%x,inUse=%d->%d,rx=%d,rem=0x%x) sel35=(k0=0x%x:0x%llx/t=0x%x,k1=0x%x:0x%llx/t=0x%x)\n",
+                        NSString *slotStr = [NSString stringWithFormat:@"%d/%d/%d,%d/%d/%d,%d/%d/%d,%d/%d/%d,%d/%d/%d,%d/%d/%d",
+                                             slotOk[0], slotInv[0], slotOth[0], slotOk[1], slotInv[1], slotOth[1],
+                                             slotOk[2], slotInv[2], slotOth[2], slotOk[3], slotInv[3], slotOth[3],
+                                             slotOk[4], slotInv[4], slotOth[4], slotOk[5], slotInv[5], slotOth[5]];
+                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,xRem=0x%x,sRem=0x%x,cls=0x%x,post=0x%x) race24=(ok=%d,nr=%d,inv=%d,oth=%d:0x%x@%d,slots=[%@],last=0x%x,rx=%d,postRx=%d) postClose=(cls=0x%x,pt=0x%x,lu=0x%x,add=0x%x,s14=0x%x,s15=0x%x,inUse=%d->%d,rx=%d,rem=0x%x) sel35=(k0=0x%x:0x%llx/t=0x%x,k1=0x%x:0x%llx/t=0x%x)\n",
                          luKr, luW[0], luW[1], luW[2], nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, (unsigned)firstMsgSz,
                          rxQ[0], rxQ[1], rxQ[2], rxQ[3], remKr, rem2Kr, kShAfterLu, (unsigned long)nzConn1, slotConn1,
                          pb38Kr, pb38Out[0], pb38Out[1], pb41Kr, pb30Kr, pb30StSz, pb30W0, pb36Kr, pb36Out[0], pb36Out[1],
                          bLuKr, bAddKr, bCrossRemKr, bSelfRemKr, bCloseKr, cAddKr,
-                         raceOk, raceNotReady, raceInvDest, raceOther, raceOthCode, raceOthIdx, raceLastAdd, raceRx, racePostRx,
+                         raceOk, raceNotReady, raceInvDest, raceOther, raceOthCode, raceOthIdx, slotStr, raceLastAdd, raceRx, racePostRx,
                          pcClsKr, (unsigned)pcPt, pcLuKr, pcAddKr, pc14Kr, pc15Kr, pcInUsePre, pcInUsePost, pcRx, pcRemKr,
                          evKr0, evOut0, (unsigned)evPt0, evKr1, evOut1, (unsigned)evPt1];
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_SEND, -1);
