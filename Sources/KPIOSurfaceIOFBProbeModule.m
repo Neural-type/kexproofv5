@@ -841,10 +841,21 @@
                                         kp_io_connect_t c2 = 0;
                                         kern_return_t krC2 = (b4k && io->serviceOpen(srSvc, mach_task_self(), 0, &c2) == KERN_SUCCESS && c2) ?
                                             io->callMethod(c2, 4, &evLuIn, 1, NULL, 0, NULL, NULL, b4k, &szLk) : (kern_return_t)0xe00002bd;
+                                        size_t szSr = 0xc68;
+                                        kern_return_t krSr = b4k ? io->callMethod(srConn, 4, &evLuIn, 1, NULL, 0, NULL, NULL, b4k, &szSr) : (kern_return_t)0xe00002bd;
+                                        size_t szE40 = 0xe40;
+                                        uint8_t *bE40 = (uint8_t *)calloc(1, szE40);
+                                        kern_return_t krE40 = bE40 ? io->callMethod(evConn, 4, &evLuIn, 1, NULL, 0, NULL, NULL, bE40, &szE40) : (kern_return_t)0xe00002bd;
+                                        if (bE40) free(bE40);
+                                        mach_port_t fMp = IOSurfaceCreateMachPort(evRSurf);
+                                        IOSurfaceRef fLkMp = (fMp != MACH_PORT_NULL) ? IOSurfaceLookupFromMachPort(fMp) : NULL;
+                                        uint32_t fMpSid = fLkMp ? IOSurfaceGetID(fLkMp) : 0;
+                                        if (fLkMp) CFRelease(fLkMp);
+                                        if (fMp != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), fMp);
                                         if (c2) io->serviceClose(c2);
                                         if (lkS) CFRelease(lkS);
                                         if (b4k) free(b4k);
-                                        evFailDiag = [NSString stringWithFormat:@"ei=%d,sid=%u,4k=0x%x(sz=%zu),lk=%d:0x%x,c2=0x%x", ei, evRSid, kr4k, sz4k, lkS != NULL, krLk, krC2];
+                                        evFailDiag = [NSString stringWithFormat:@"ei=%d,sid=%u,4k=0x%x(sz=%zu),lk=%d:0x%x,c2=0x%x,sr=0x%x,e40=0x%x(sz=%zu),mp=%u", ei, evRSid, kr4k, sz4k, lkS != NULL, krLk, krC2, krSr, krE40, szE40, fMpSid];
                                     }
                                     if (evLuFirstErr == KERN_SUCCESS) evLuFirstErr = elr;
                                 }
@@ -854,6 +865,21 @@
                                 io->serviceClose(evConn);
                                 CFRelease(evRSurf);
                                 continue;
+                            }
+                            NSMutableArray *evPadSurfs = [NSMutableArray array];
+                            for (int epi = 0; epi < 8; epi++) {
+                                IOSurfaceRef eps = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+                                if (eps) {
+                                    uint64_t epLuIn = (uint64_t)IOSurfaceGetID(eps);
+                                    size_t epLuSz = 0xc68;
+                                    uint8_t *epBuf = (uint8_t *)calloc(1, 0xc68);
+                                    if (epBuf) {
+                                        io->callMethod(evConn, 4, &epLuIn, 1, NULL, 0, NULL, NULL, epBuf, &epLuSz);
+                                        free(epBuf);
+                                    }
+                                    [evPadSurfs addObject:(__bridge id)eps];
+                                    CFRelease(eps);
+                                }
                             }
                             kern_return_t evRet = mach_port_mod_refs(mach_task_self(), evConn, MACH_PORT_RIGHT_SEND, 1);
                             __block atomic_int evGate = 0;
@@ -866,13 +892,14 @@
                                 uint32_t eOc = 1;
                                 atomic_store_explicit(&evGate, 1, memory_order_release);
                                 while (atomic_load_explicit(&evGate, memory_order_acquire) < 2) {}
+                                if (evDelay > 0) usleep((useconds_t)evDelay);
                                 evCallKr = io->callMethod(evConn, 35, eIn, 2, NULL, 0, &evCallOut, &eOc, NULL, NULL);
                             });
                             while (atomic_load_explicit(&evGate, memory_order_acquire) < 1) {}
                             atomic_store_explicit(&evGate, 2, memory_order_release);
-                            if (evDelay > 0) usleep((useconds_t)evDelay);
                             io->serviceClose(evConn);
                             dispatch_group_wait(evGrp, DISPATCH_TIME_FOREVER);
+                            [evPadSurfs removeAllObjects];
                             if (evRet == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), evConn);
                             if (evCallKr == KERN_SUCCESS) {
                                 evRaceOk++;
@@ -1281,6 +1308,27 @@
                 }
                 [report appendFormat:@"  IOFB sel85=[%@] sel78(t0..2)=[0x%x,0x%x,0x%x] sel79bc(t1..2)=[0x%x:%u,0x%x:%u]\n",
                  [s85Blk componentsJoinedByString:@","], r78t0, r78t1, r78t2, r79t1, cnt79t1, r79t2, cnt79t2];
+
+                // Probe IOMobileFramebuffer.framework swap symbols & main display handle (27.3b3 swap_submit_with_tags diff)
+                void *iomfbFw = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_LAZY);
+                if (iomfbFw) {
+                    typedef kern_return_t (*kp_iomfb_main_fn)(void **);
+                    typedef kern_return_t (*kp_iomfb_swap_create_fn)(void *, uint32_t *);
+                    typedef kern_return_t (*kp_iomfb_swap_end_fn)(void *, uint32_t);
+                    kp_iomfb_main_fn fMain = (kp_iomfb_main_fn)dlsym(iomfbFw, "IOMobileFramebufferGetMainDisplay");
+                    kp_iomfb_swap_create_fn fSwapCreate = (kp_iomfb_swap_create_fn)dlsym(iomfbFw, "IOMobileFramebufferSwapCreate");
+                    kp_iomfb_swap_end_fn fSwapEnd = (kp_iomfb_swap_end_fn)dlsym(iomfbFw, "IOMobileFramebufferSwapEnd");
+                    void *fSwapSubmit = dlsym(iomfbFw, "IOMobileFramebufferSwapSubmit");
+                    void *fSwapSetLayer = dlsym(iomfbFw, "IOMobileFramebufferSwapSetLayer");
+                    void *mainDisp = NULL;
+                    kern_return_t mainKr = fMain ? fMain(&mainDisp) : (kern_return_t)0xe00002bd;
+                    uint32_t swapId = 0;
+                    kern_return_t scKr = (mainKr == KERN_SUCCESS && mainDisp && fSwapCreate) ? fSwapCreate(mainDisp, &swapId) : (kern_return_t)0xe00002bd;
+                    kern_return_t seKr = (scKr == KERN_SUCCESS && mainDisp && fSwapEnd) ? fSwapEnd(mainDisp, swapId) : (kern_return_t)0xe00002bd;
+                    [report appendFormat:@"  IOMFB fw: syms=(main=%d,sc=%d,sl=%d,ss=%d,se=%d) main=0x%x(%p) swapCreate=0x%x(id=%u) swapEnd=0x%x\n",
+                     fMain != NULL, fSwapCreate != NULL, fSwapSetLayer != NULL, fSwapSubmit != NULL, fSwapEnd != NULL,
+                     (unsigned)mainKr, mainDisp, (unsigned)scKr, swapId, (unsigned)seKr];
+                }
 
                 io->serviceClose(fbC);
             }

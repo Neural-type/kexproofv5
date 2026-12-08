@@ -4276,12 +4276,27 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 if (in432) free(in432);
                 if (out24) free(out24);
 
-                // sel=8 (8B): { uint64 ptrDiagBuf } -> GetDiag (debug-gated in 27.3)
+                // sel=8 (8B): { uint64 ptrDiagBuf } -> GetDiag (27.3b2 5037i->5049d diff)
                 uint8_t *diagBuf = (uint8_t *)calloc(1, 65536);
                 kern_return_t s8Kr = (kern_return_t)0xe00002bd;
-                NSUInteger diagNz = 0;
+                kern_return_t s8NullKr = (kern_return_t)0xe00002bd;
+                kern_return_t s8SmallKr = (kern_return_t)0xe00002bd;
+                kern_return_t s8PageKr = (kern_return_t)0xe00002bd;
+                NSUInteger diagNz = 0, diagSmallNz = 0;
                 uint32_t diagW[8] = {0};
                 if (diagBuf) {
+                    uint64_t diagNull = 0;
+                    s8NullKr = io->callMethod(m2C5, 8, NULL, 0, &diagNull, sizeof(diagNull), NULL, NULL, NULL, NULL);
+                    uint8_t smallDiag[64] = {0};
+                    uint64_t smallPtr = (uint64_t)(uintptr_t)smallDiag;
+                    s8SmallKr = io->callMethod(m2C5, 8, NULL, 0, &smallPtr, sizeof(smallPtr), NULL, NULL, NULL, NULL);
+                    for (size_t di = 0; di < sizeof(smallDiag); di++) if (smallDiag[di]) diagSmallNz++;
+                    vm_address_t pageDiag = 0;
+                    if (vm_allocate(mach_task_self(), &pageDiag, 16384, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && pageDiag) {
+                        uint64_t pgPtr = (uint64_t)pageDiag;
+                        s8PageKr = io->callMethod(m2C5, 8, NULL, 0, &pgPtr, sizeof(pgPtr), NULL, NULL, NULL, NULL);
+                        vm_deallocate(mach_task_self(), pageDiag, 16384);
+                    }
                     uint64_t diagPtr = (uint64_t)(uintptr_t)diagBuf;
                     s8Kr = io->callMethod(m2C5, 8, NULL, 0, &diagPtr, sizeof(diagPtr), NULL, NULL, NULL, NULL);
                     for (size_t di = 0; di < 65536; di++) {
@@ -4591,7 +4606,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 kern_return_t p2S110 = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
                                 wBlit[0x110 / 4] = 0U; wBlit[0x138 / 4] = 1U;
                                 kern_return_t p2S138 = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
-                                [s1OffHits addObject:[NSString stringWithFormat:@"p2(base=0x%x,110=0x%x,138=0x%x)", (unsigned)p2Base, (unsigned)p2S110, (unsigned)p2S138]];
+                                wBlit[0x138 / 4] = 0U; wBlit[0x20 / 4] = 1U; wBlit[0x24 / 4] = 1U;
+                                kern_return_t p2Fmt = io->callMethod(m2C5, 1, NULL, 0, s1Scan, 432, NULL, NULL, NULL, NULL);
+                                [s1OffHits addObject:[NSString stringWithFormat:@"p2(base=0x%x,110=0x%x,138=0x%x,fmt=0x%x)", (unsigned)p2Base, (unsigned)p2S110, (unsigned)p2S138, (unsigned)p2Fmt]];
                             }
                             if (p2Src) CFRelease(p2Src);
                             if (p2Dst) CFRelease(p2Dst);
@@ -4796,14 +4813,14 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
                 if (dstComm) CFRelease(dstComm);
 
-                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,null=0x%x,unm=0x%x,nz=%lu,offs=[%@]) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard=[1k=0x%x,512=0x%x,128=0x%x,16=0x%x,8=0x%x,4=0x%x,0=0x%x,null=0x%x,unm=0x%x],max16x64=0x%x,xfer=(def=0x%x,null=0x%x,unm=0x%x,t0=0x%x)) commEx=[%@]\n",
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,null=0x%x,unm=0x%x,nz=%lu,offs=[%@]) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,null=0x%x,sm=0x%x:%lu,pg=0x%x,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard=[1k=0x%x,512=0x%x,128=0x%x,16=0x%x,8=0x%x,4=0x%x,0=0x%x,null=0x%x,unm=0x%x],max16x64=0x%x,xfer=(def=0x%x,null=0x%x,unm=0x%x,t0=0x%x)) commEx=[%@]\n",
                  [capsNz componentsJoinedByString:@","],
                  (unsigned)s1Kr, (unsigned)s1FreshKr, (unsigned)s1PostKr, (unsigned)s1NullKr, (unsigned)s1UnmKr, (unsigned long)s1Nz,
                  s1OffHits.count ? [s1OffHits componentsJoinedByString:@","] : @"none",
                  (unsigned)s6Kr,
                  (unsigned)s10Kr, (unsigned)s10OobKr,
                  (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
-                 (unsigned)s8Kr, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],
+                 (unsigned)s8Kr, (unsigned)s8NullKr, (unsigned)s8SmallKr, (unsigned long)diagSmallNz, (unsigned)s8PageKr, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],
                  (unsigned)hXfer, (unsigned)s7Kr, (unsigned long)histNz, histW0, histW1,
                  (unsigned)s4Kr, s4Res.count ? [s4Res componentsJoinedByString:@","] : @"none",
                  (unsigned)s4Guard4kKr, (unsigned)s4Guard512Kr, (unsigned)s4Guard128Kr, (unsigned)s4Guard16Kr,

@@ -1384,15 +1384,21 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                         mach_port_t ovEnt = MACH_PORT_NULL; memory_object_size_t ovEntSz = ps * 4;
                         kern_return_t ovMk = (makeEntryFn && ovPriv != MAP_FAILED) ?
                             makeEntryFn(mach_task_self(), &ovEntSz, (memory_object_offset_t)(uintptr_t)ovPriv, VM_PROT_READ | 0x200000, &ovEnt, MACH_PORT_NULL) : KERN_INVALID_ARGUMENT;
-                        uint8_t ovB0 = 0, ovB1 = 0, remB1 = 0;
+                        vm_address_t ovMapEnt = 0;
+                        kern_return_t ovMapKr = (ovMk == KERN_SUCCESS && ovEnt != MACH_PORT_NULL) ?
+                            vm_map(mach_task_self(), &ovMapEnt, ps * 4, 0, VM_FLAGS_ANYWHERE, ovEnt, 0, FALSE, VM_PROT_READ, VM_PROT_READ, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+                        uint8_t ovB0 = 0, ovB1 = 0, remB1 = 0, entB1 = 0;
                         kern_return_t ovRd0 = (ovPriv != MAP_FAILED) ?
                             vm_read_overwrite(mach_task_self(), (vm_address_t)ovPriv, 1, (vm_address_t)&ovB0, &gotSz) : KERN_INVALID_ARGUMENT;
                         kern_return_t ovRd1 = (ovPriv != MAP_FAILED) ?
                             vm_read_overwrite(mach_task_self(), (vm_address_t)ovPriv + ps, 1, (vm_address_t)&ovB1, &gotSz) : KERN_INVALID_ARGUMENT;
                         kern_return_t remRd1 = (ovRemKr == KERN_SUCCESS && ovRem) ?
                             vm_read_overwrite(mach_task_self(), ovRem + ps, 1, (vm_address_t)&remB1, &gotSz) : KERN_INVALID_ARGUMENT;
-                        [report appendFormat:@"  fileSnapOvermapEOF(1p->4p): p0=(0x%x:0x%02x) p1=(0x%x:0x%02x) rem=(0x%x,p1=0x%x:0x%02x) entCopy=(0x%x,sz=0x%llx)\n",
-                         ovRd0, ovB0, ovRd1, ovB1, ovRemKr, remRd1, remB1, ovMk, (unsigned long long)ovEntSz];
+                        kern_return_t entRd1 = (ovMapKr == KERN_SUCCESS && ovMapEnt) ?
+                            vm_read_overwrite(mach_task_self(), ovMapEnt + ps, 1, (vm_address_t)&entB1, &gotSz) : KERN_INVALID_ARGUMENT;
+                        [report appendFormat:@"  fileSnapOvermapEOF(1p->4p): p0=(0x%x:0x%02x) p1=(0x%x:0x%02x) rem=(0x%x,p1=0x%x:0x%02x) entCopy=(0x%x,sz=0x%llx,map=0x%x,p1=0x%x:0x%02x)\n",
+                         ovRd0, ovB0, ovRd1, ovB1, ovRemKr, remRd1, remB1, ovMk, (unsigned long long)ovEntSz, ovMapKr, entRd1, entB1];
+                        if (ovMapEnt) vm_deallocate(mach_task_self(), ovMapEnt, ps * 4);
                         if (ovEnt != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ovEnt);
                         if (ovRem) vm_deallocate(mach_task_self(), ovRem, ps * 4);
                         if (ovPriv != MAP_FAILED) munmap(ovPriv, ps * 4);
