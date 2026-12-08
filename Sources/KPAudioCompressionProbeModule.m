@@ -9,10 +9,26 @@
 typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *src, size_t srcSize, void *scratch, int algo);
 
 typedef struct {
-    uint8_t frame[1536];
+    uint8_t frame[1280];
+    uint32_t frameBytes;
     uint32_t sent;
     AudioStreamPacketDescription pktDesc;
 } KPAC3FeedCtx;
+
+static uint16_t KPAC3Crc16(const uint8_t *buf, size_t len) {
+    uint16_t crc = 0;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint16_t)buf[i] << 8;
+        for (int b = 0; b < 8; b++) {
+            if (crc & 0x8000U) {
+                crc = (uint16_t)((crc << 1) ^ 0x8005U);
+            } else {
+                crc = (uint16_t)(crc << 1);
+            }
+        }
+    }
+    return crc;
+}
 
 static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                                     UInt32 *ioNumberDataPackets,
@@ -34,13 +50,13 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
     *ioNumberDataPackets = 1;
     ctx->pktDesc.mStartOffset = 0;
     ctx->pktDesc.mVariableFramesInPacket = 0;
-    ctx->pktDesc.mDataByteSize = sizeof(ctx->frame);
+    ctx->pktDesc.mDataByteSize = ctx->frameBytes;
     if (outDataPacketDescription) {
         *outDataPacketDescription = &ctx->pktDesc;
     }
     if (ioData && ioData->mNumberBuffers > 0) {
         ioData->mBuffers[0].mNumberChannels = 2;
-        ioData->mBuffers[0].mDataByteSize = sizeof(ctx->frame);
+        ioData->mBuffers[0].mDataByteSize = ctx->frameBytes;
         ioData->mBuffers[0].mData = ctx->frame;
     }
     return noErr;
@@ -179,9 +195,20 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         if (ac3St == noErr && ac3Conv) {
             KPAC3FeedCtx feedCtx;
             memset(&feedCtx, 0, sizeof(feedCtx));
+            feedCtx.frameBytes = sizeof(feedCtx.frame);
+            // Valid 48 kHz 320 kbps stereo AC-3 frame (frmsizecod=0x1c -> 640 words = 1280 bytes, bsid=8, acmod=2)
             feedCtx.frame[0] = 0x0b;
             feedCtx.frame[1] = 0x77;
             feedCtx.frame[4] = 0x1c;
+            feedCtx.frame[5] = 0x40;
+            feedCtx.frame[6] = 0x40;
+            // CRC1 covers 5/8 of 640 words = 400 words (bytes 4..799); CRC2 covers bytes 800..1277
+            uint16_t crc1 = KPAC3Crc16(&feedCtx.frame[4], 800 - 4);
+            feedCtx.frame[2] = (uint8_t)(crc1 >> 8);
+            feedCtx.frame[3] = (uint8_t)(crc1 & 0xff);
+            uint16_t crc2 = KPAC3Crc16(&feedCtx.frame[800], sizeof(feedCtx.frame) - 800 - 2);
+            feedCtx.frame[sizeof(feedCtx.frame) - 2] = (uint8_t)(crc2 >> 8);
+            feedCtx.frame[sizeof(feedCtx.frame) - 1] = (uint8_t)(crc2 & 0xff);
             uint8_t outPcm[1536 * 4] = {0};
             AudioBufferList abl;
             abl.mNumberBuffers = 1;

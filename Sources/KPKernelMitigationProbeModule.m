@@ -2189,11 +2189,13 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
             kern_return_t rmSrcCpKr = (kern_return_t)0xdead, rmSrc40CpKr = (kern_return_t)0xdead;
             kern_return_t rmBigAllocKr = (kern_return_t)0xdead, rmBigOvwKr = (kern_return_t)0xdead;
             kern_return_t txtOvwKr = (kern_return_t)0xdead, txtCpOvwKr = (kern_return_t)0xdead;
-            kern_return_t mmOvwKr = (kern_return_t)0xdead, mmCpOvwKr = (kern_return_t)0xdead;
+            kern_return_t mmOvwKr = (kern_return_t)0xdead, mmCpOvwKr = (kern_return_t)0xdead, mmProtKr = (kern_return_t)0xdead;
             uint32_t refPre = 0, refPostPerm = 0, refPostRlim = 0, refRm1 = 0, refRm16 = 0;
-            uint32_t rmDstRefPre = 0, rmDstRefPost = 0, rmBigRefPre = 0, rmBigRefPost = 0;
+            uint32_t rmDstRefPre = 0, rmDstRefPost = 0, rmBigRefPre = 0, rmBigRefMid = 0, rmBigRefPost = 0;
             uint32_t rm40RefPre = 0, rm40RefPost = 0, rmFreshRefPre = 0, rmFreshRefPost = 0;
-            uint32_t txtRefPre = 0, txtRefPost = 0, mmRefPre = 0, mmRefPost = 0;
+            uint32_t txtRefBase = 0, txtRefPre = 0, txtRefMid = 0, txtRefPost = 0;
+            uint32_t mmRefBase = 0, mmRefPre = 0, mmRefMid = 0, mmRefPost = 0;
+            vm_prot_t txtCurP = 0, txtMaxP = 0;
             int mmErr = 0;
             uint32_t anonRefPre = 0, anonRef1 = 0, anonRef16 = 0;
             int rlimRc = -1, rlimErr = 0;
@@ -2400,8 +2402,26 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             }
                             vm_deallocate(mach_task_self(), rcsCpTarget, vrSz * 2);
                         }
-                        // Probe app's own __TEXT page (not dyld shared cache) + mmap(PROT_READ, MAP_PRIVATE | MAP_RESILIENT_CODESIGN) overwrite onto IOSurface-backed dst
+                        // Probe app's own __TEXT page + mmap(MAP_PRIVATE | MAP_RESILIENT_CODESIGN) overwrite onto IOSurface-backed dst
                         vm_address_t txtPage = ((vm_address_t)(uintptr_t)&KPMitigationTextAnchor) & ~(vm_address_t)(vrSz - 1);
+                        {
+                            vm_address_t tqAddr = txtPage;
+                            vm_size_t tqSz = 0;
+                            vm_region_basic_info_data_64_t tqInfo = {0};
+                            mach_msg_type_number_t tqCnt = VM_REGION_BASIC_INFO_COUNT_64;
+                            mach_port_t tqObj = MACH_PORT_NULL;
+                            if (vm_region_64(mach_task_self(), &tqAddr, &tqSz, VM_REGION_BASIC_INFO_64,
+                                             (vm_region_info_t)&tqInfo, &tqCnt, &tqObj) == KERN_SUCCESS) {
+                                txtCurP = tqInfo.protection;
+                                txtMaxP = tqInfo.max_protection;
+                                if (tqObj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), tqObj);
+                            }
+                        }
+                        ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                        if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                            txtRefBase = rei0.ref_count;
+                            if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                        }
                         vm_address_t txtDst = 0;
                         vm_prot_t tdC = 0, tdM = 0;
                         if (vm_remap(mach_task_self(), &txtDst, vrSz, 0, VM_FLAGS_ANYWHERE,
@@ -2417,12 +2437,22 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             tT = txtDst;
                             txtCpOvwKr = vm_remap(mach_task_self(), &tT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
                                                   mach_task_self(), txtPage, TRUE, &tdC, &tdM, VM_INHERIT_NONE);
+                            ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                            if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                txtRefMid = rei0.ref_count;
+                                if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                            }
                             vm_deallocate(mach_task_self(), txtDst, vrSz);
                             ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
                             if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
                                 txtRefPost = rei0.ref_count;
                                 if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
                             }
+                        }
+                        ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                        if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                            mmRefBase = rei0.ref_count;
+                            if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
                         }
                         vm_address_t mmDst = 0;
                         vm_prot_t mdC = 0, mdM = 0;
@@ -2440,6 +2470,7 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                 void *mm = mmap(NULL, vrSz, PROT_READ, MAP_PRIVATE | MAP_RESILIENT_CODESIGN, exeFd, 0);
                                 mmErr = (mm != MAP_FAILED) ? 0 : errno;
                                 if (mm != MAP_FAILED) {
+                                    mmProtKr = vm_protect(mach_task_self(), (vm_address_t)mm, vrSz, FALSE, VM_PROT_READ | VM_PROT_WRITE);
                                     vm_address_t mT = mmDst;
                                     mmOvwKr = vm_remap(mach_task_self(), &mT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
                                                        mach_task_self(), (vm_address_t)mm, FALSE, &mdC, &mdM, VM_INHERIT_NONE);
@@ -2451,6 +2482,11 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                 close(exeFd);
                             } else {
                                 mmErr = errno;
+                            }
+                            ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                            if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                mmRefMid = rei0.ref_count;
+                                if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
                             }
                             vm_deallocate(mach_task_self(), mmDst, vrSz);
                             ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
@@ -2508,6 +2544,11 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             vm_address_t bT = rmBigDst;
                             rmBigOvwKr = vm_remap(mach_task_self(), &bT, bigSz, 0, VM_FLAGS_FIXED | 0x4000,
                                                   mach_task_self(), rmBigSrc, FALSE, &bC, &bM, VM_INHERIT_NONE);
+                            ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                            if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                rmBigRefMid = rei0.ref_count;
+                                if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                            }
                             vm_deallocate(mach_task_self(), rmBigDst, bigSz);
                             ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
                             if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
@@ -2526,14 +2567,15 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
             struct statfs sfs;
             memset(&sfs, 0, sizeof(sfs));
             statfs(NSTemporaryDirectory().fileSystemRepresentation, &sfs);
-            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x,cp=0x%x,cp40=0x%x,ref=%u->%u,l40=%u->%u,fr=%u->%u) rmBig=(ak=0x%x,ovw=0x%x,ref=%u->%u) resCS=(mk=0x%x,ovw=0x%x,cp=0x%x,prot=0x%x,cpOvw=0x%x,txt=0x%x/0x%x:ref=%u->%u,mm=0x%x/0x%x:e=%d:ref=%u->%u) tmpfs=(%s)\n",
+            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x,cp=0x%x,cp40=0x%x,ref=%u->%u,l40=%u->%u,fr=%u->%u) rmBig=(ak=0x%x,ovw=0x%x,ref=%u->%u->%u) resCS=(mk=0x%x,ovw=0x%x,cp=0x%x,prot=0x%x,cpOvw=0x%x,txt=0x%x/0x%x:p=0x%x/0x%x:ref=%u->%u->%u->%u,mm=0x%x/0x%x:p=0x%x:e=%d:ref=%u->%u->%u->%u) tmpfs=(%s)\n",
              permAllocKr, permOvwKr, refPre, refPostPerm, rlimRc, rlimErr, rlimOvwKr, refPostRlim,
              rmMakeKr, rmOvw1Kr, rmOvw16Kr, refPre, refRm1, refRm16,
              anonOvw1Kr, anonOvw16Kr, anonRefPre, anonRef1, anonRef16,
              rmSrcKr, rmSrc40Kr, f49Kr, rmSrcCpKr, rmSrc40CpKr, rmDstRefPre, rmDstRefPost, rm40RefPre, rm40RefPost, rmFreshRefPre, rmFreshRefPost,
-             rmBigAllocKr, rmBigOvwKr, rmBigRefPre, rmBigRefPost,
+             rmBigAllocKr, rmBigOvwKr, rmBigRefPre, rmBigRefMid, rmBigRefPost,
              rcsMakeKr, rcsOvwKr, rcsCpKr, rcsProtKr, rcsCpOvwKr,
-             txtOvwKr, txtCpOvwKr, txtRefPre, txtRefPost, mmOvwKr, mmCpOvwKr, mmErr, mmRefPre, mmRefPost, sfs.f_fstypename];
+             txtOvwKr, txtCpOvwKr, (unsigned)txtCurP, (unsigned)txtMaxP, txtRefBase, txtRefPre, txtRefMid, txtRefPost,
+             mmOvwKr, mmCpOvwKr, mmProtKr, mmErr, mmRefBase, mmRefPre, mmRefMid, mmRefPost, sfs.f_fstypename];
 
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }

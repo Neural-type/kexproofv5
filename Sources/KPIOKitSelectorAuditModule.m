@@ -2459,7 +2459,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     const int srDelays[6] = { 0, 0, 1, 1, 2, 3 };
                                     int sDelay = srDelays[(sri >> 1) % 6];
                                     if (sDelay > 0) usleep((useconds_t)sDelay);
-                                    for (int qbi = 0; qbi < 4; qbi++) {
+                                    for (int qbi = 0; qbi < 6; qbi++) {
                                         kern_return_t bkr = io->callMethod(sConn, 25, sSc25, 4, sCbIn, subHitSz, &sOut25, &sOc25, NULL, NULL);
                                         if (qbi == 0) thSubKr = bkr;
                                         if (bkr == KERN_SUCCESS) thBurstOk++;
@@ -2468,7 +2468,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 while (atomic_load_explicit(&sGate, memory_order_acquire) < 1) {
                                 }
                                 atomic_store_explicit(&sGate, 2, memory_order_release);
-                                int closeStagger = ((sri >> 1) & 3) * 2;
+                                int closeStagger = ((sri >> 1) & 3) * 3 + 2;
                                 if ((sri & 1) && closeStagger > 0) usleep((useconds_t)closeStagger);
                                 if (sri & 1) {
                                     uint64_t delSCq = (uint64_t)sCqId;
@@ -3762,6 +3762,12 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 {
                     int iosaOk = 0, iosaErr = 0;
                     kern_return_t iosaFirstErr = KERN_SUCCESS;
+                    kern_return_t diagPreKr = (kern_return_t)0xe00002c7, diagPostKr = (kern_return_t)0xe00002c7;
+                    uint64_t diagPreW0 = 0, diagPostW0 = 0;
+                    uint8_t iosaDiagBuf[256] = {0};
+                    size_t iosaDiagSz = sizeof(iosaDiagBuf);
+                    diagPreKr = io->callMethod(m2C5, 8, NULL, 0, NULL, 0, NULL, NULL, iosaDiagBuf, &iosaDiagSz);
+                    if (diagPreKr == KERN_SUCCESS && iosaDiagSz >= 8) memcpy(&diagPreW0, iosaDiagBuf, 8);
                     IOSurfaceRef rDstA = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
                     IOSurfaceRef rDstB = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
                     if (rDstA && rDstB) {
@@ -3787,7 +3793,13 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     }
                     if (rDstA) CFRelease(rDstA);
                     if (rDstB) CFRelease(rDstB);
-                    [report appendFormat:@"  IOSA flush_race: ok=%d err=%d:0x%x\n", iosaOk, iosaErr, (unsigned)iosaFirstErr];
+                    memset(iosaDiagBuf, 0, sizeof(iosaDiagBuf));
+                    iosaDiagSz = sizeof(iosaDiagBuf);
+                    diagPostKr = io->callMethod(m2C5, 8, NULL, 0, NULL, 0, NULL, NULL, iosaDiagBuf, &iosaDiagSz);
+                    if (diagPostKr == KERN_SUCCESS && iosaDiagSz >= 8) memcpy(&diagPostW0, iosaDiagBuf, 8);
+                    [report appendFormat:@"  IOSA flush_race: ok=%d err=%d:0x%x diag=(pre=0x%x:0x%llx,post=0x%x:0x%llx)\n",
+                     iosaOk, iosaErr, (unsigned)iosaFirstErr,
+                     (unsigned)diagPreKr, diagPreW0, (unsigned)diagPostKr, diagPostW0];
                 }
                 io->serviceClose(m2C5);
             }
