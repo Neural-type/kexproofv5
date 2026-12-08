@@ -4406,6 +4406,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
         NSMutableArray<NSString *> *aksMapHits = [NSMutableArray array];
         NSMutableArray<NSString *> *aksSelHits = [NSMutableArray array];
         NSMutableArray<NSString *> *aksUcSelHits = [NSMutableArray array];
+        NSMutableArray<NSString *> *s31Swp = [NSMutableArray array];
         if (aksSvc) {
             for (uint32_t ut = 0; ut <= 8; ut++) {
                 kp_io_connect_t uC = 0;
@@ -4466,7 +4467,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 memcpy(&s31Q0, s31Out, 8);
                 memcpy(&s31Q1, s31Out + 8, 8);
             }
-            NSMutableArray<NSString *> *s31Swp = [NSMutableArray array];
             if (s31Kr == KERN_SUCCESS) {
                 for (size_t bi = 0; bi < s31OutSz && bi < sizeof(s31Out); bi++) {
                     if (s31Out[bi]) s31Nz++;
