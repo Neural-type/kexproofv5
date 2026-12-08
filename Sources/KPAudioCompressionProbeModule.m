@@ -2,6 +2,7 @@
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <dlfcn.h>
 #import <string.h>
 
@@ -99,10 +100,33 @@ typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *s
         }
     }
 
-    [report appendString:@"\n--- Phase 3: Audio Session Surface ---\n"];
+    [report appendString:@"\n--- Phase 3: Audio Session & Codec Surface ---\n"];
     AVAudioSession *session = [AVAudioSession sharedInstance];
     [report appendFormat:@"  sampleRate=%.0f ioBufferDuration=%.4f inputAvailable=%d\n",
      session.sampleRate, session.IOBufferDuration, session.isInputAvailable];
+    AudioStreamBasicDescription pcmDesc = {0};
+    pcmDesc.mSampleRate = 48000.0;
+    pcmDesc.mFormatID = kAudioFormatLinearPCM;
+    pcmDesc.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+    pcmDesc.mBytesPerPacket = 4;
+    pcmDesc.mFramesPerPacket = 1;
+    pcmDesc.mBytesPerFrame = 4;
+    pcmDesc.mChannelsPerFrame = 2;
+    pcmDesc.mBitsPerChannel = 16;
+    const AudioFormatID codecIds[] = { kAudioFormatAC3, kAudioFormatEnhancedAC3, kAudioFormatMPEG4AAC };
+    const char *codecNames[] = { "AC3", "EAC3", "AAC" };
+    NSMutableArray<NSString *> *codecHits = [NSMutableArray array];
+    for (size_t ci = 0; ci < 3; ci++) {
+        AudioStreamBasicDescription inDesc = {0};
+        inDesc.mSampleRate = 48000.0;
+        inDesc.mFormatID = codecIds[ci];
+        inDesc.mChannelsPerFrame = 2;
+        AudioConverterRef conv = NULL;
+        OSStatus cst = AudioConverterNew(&inDesc, &pcmDesc, &conv);
+        if (conv) AudioConverterDispose(conv);
+        [codecHits addObject:[NSString stringWithFormat:@"%s=%d", codecNames[ci], (int)cst]];
+    }
+    [report appendFormat:@"  AudioConverterNew(->PCM): [%@]\n", [codecHits componentsJoinedByString:@","]];
 
     [report appendString:@"\nVERDICT: AUDIO_COMPRESS_AUDITED\n"];
     return report;

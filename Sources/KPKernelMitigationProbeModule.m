@@ -2181,6 +2181,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             kern_return_t permAllocKr = (kern_return_t)0xdead, permOvwKr = (kern_return_t)0xdead, rlimOvwKr = (kern_return_t)0xdead;
             kern_return_t rmMakeKr = (kern_return_t)0xdead, rmOvw1Kr = (kern_return_t)0xdead, rmOvw16Kr = (kern_return_t)0xdead;
             kern_return_t rcsMakeKr = (kern_return_t)0xdead, rcsOvwKr = (kern_return_t)0xdead;
+            kern_return_t rcsCpKr = (kern_return_t)0xdead, rcsProtKr = (kern_return_t)0xdead, rcsCpOvwKr = (kern_return_t)0xdead;
             kern_return_t anonOvw1Kr = (kern_return_t)0xdead, anonOvw16Kr = (kern_return_t)0xdead;
             kern_return_t rmSrcKr = (kern_return_t)0xdead, rmSrc40Kr = (kern_return_t)0xdead, f49Kr = (kern_return_t)0xdead;
             kern_return_t rmSrcCpKr = (kern_return_t)0xdead, rmSrc40CpKr = (kern_return_t)0xdead;
@@ -2338,7 +2339,7 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                             if (rmFreshRaw) vm_deallocate(mach_task_self(), rmFreshRaw, vrSz * 2);
                             vm_deallocate(mach_task_self(), rmTarget, vrSz * 2);
                         }
-                        // Also probe RESILIENT_CODESIGN (0x20) target overwrite
+                        // Also probe RESILIENT_CODESIGN (0x20) target overwrite + copy=TRUE + vm_protect RW checks
                         vm_address_t rcsTarget = 0;
                         vm_prot_t rcsC = 0, rcsM = 0;
                         rcsMakeKr = vm_remap(mach_task_self(), &rcsTarget, vrSz * 2, 0, VM_FLAGS_ANYWHERE | 0x20 /* RESILIENT_CODESIGN */,
@@ -2349,6 +2350,21 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                             rcsOvwKr = vm_remap(mach_task_self(), &rcT, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
                                                 mach_task_self(), lSrc, FALSE, &rcC, &rcM, VM_INHERIT_NONE);
                             vm_deallocate(mach_task_self(), rcsTarget, vrSz * 2);
+                        }
+                        vm_address_t rcsCpTarget = 0;
+                        vm_prot_t rccC = 0, rccM = 0;
+                        rcsCpKr = vm_remap(mach_task_self(), &rcsCpTarget, vrSz * 2, 0, VM_FLAGS_ANYWHERE | 0x20,
+                                           mach_task_self(), rmRaw, TRUE, &rccC, &rccM, VM_INHERIT_NONE);
+                        if (rcsCpKr == KERN_SUCCESS && rcsCpTarget) {
+                            rcsProtKr = vm_protect(mach_task_self(), rcsCpTarget, vrSz * 2, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+                            vm_address_t rccDst = 0;
+                            if (vm_allocate(mach_task_self(), &rccDst, vrSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && rccDst) {
+                                vm_address_t rccT = rccDst;
+                                rcsCpOvwKr = vm_remap(mach_task_self(), &rccT, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
+                                                      mach_task_self(), rcsCpTarget, TRUE, &rccC, &rccM, VM_INHERIT_NONE);
+                                vm_deallocate(mach_task_self(), rccDst, vrSz * 2);
+                            }
+                            vm_deallocate(mach_task_self(), rcsCpTarget, vrSz * 2);
                         }
                         vm_deallocate(mach_task_self(), rmRaw, vrSz * 2);
                     }
@@ -2417,13 +2433,13 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             struct statfs sfs;
             memset(&sfs, 0, sizeof(sfs));
             statfs(NSTemporaryDirectory().fileSystemRepresentation, &sfs);
-            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x,cp=0x%x,cp40=0x%x,ref=%u->%u) rmBig=(ak=0x%x,ovw=0x%x,ref=%u->%u) resCS=(mk=0x%x,ovw=0x%x) tmpfs=(%s)\n",
+            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x,cp=0x%x,cp40=0x%x,ref=%u->%u) rmBig=(ak=0x%x,ovw=0x%x,ref=%u->%u) resCS=(mk=0x%x,ovw=0x%x,cp=0x%x,prot=0x%x,cpOvw=0x%x) tmpfs=(%s)\n",
              permAllocKr, permOvwKr, refPre, refPostPerm, rlimRc, rlimErr, rlimOvwKr, refPostRlim,
              rmMakeKr, rmOvw1Kr, rmOvw16Kr, refPre, refRm1, refRm16,
              anonOvw1Kr, anonOvw16Kr, anonRefPre, anonRef1, anonRef16,
              rmSrcKr, rmSrc40Kr, f49Kr, rmSrcCpKr, rmSrc40CpKr, rmDstRefPre, rmDstRefPost,
              rmBigAllocKr, rmBigOvwKr, rmBigRefPre, rmBigRefPost,
-             rcsMakeKr, rcsOvwKr, sfs.f_fstypename];
+             rcsMakeKr, rcsOvwKr, rcsCpKr, rcsProtKr, rcsCpOvwKr, sfs.f_fstypename];
 
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }

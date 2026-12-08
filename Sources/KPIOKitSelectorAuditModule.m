@@ -2388,14 +2388,14 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     [report appendFormat:@"  IOGPU spill_iso: [%@]\n", [isoRes componentsJoinedByString:@", "]];
                 }
 
-                // Bounded 12x concurrent IOGPUCommandQueue submit (sel=25 kc_sleep2) vs IOServiceClose (6x) / sel=7+close (6x) (IOGPUFamily old#1040)
+                // Bounded 16x concurrent IOGPUCommandQueue submit (sel=25 kc_sleep2) vs IOServiceClose (8x) / sel=7+close (8x) (IOGPUFamily old#1040)
                 {
                     int srClsOk = 0, srClsInv = 0, srClsErr = 0;
-                    int srDelOk = 0, srDelInv = 0, srDelErr = 0;
-                    kern_return_t srFirstClsErr = KERN_SUCCESS, srFirstDelErr = KERN_SUCCESS;
+                    int srDelOk = 0, srDelInv = 0, srDelErr = 0, srDelBurstOk = 0;
+                    kern_return_t srFirstClsErr = KERN_SUCCESS, srFirstDelErr = KERN_SUCCESS, srPostDelKr = KERN_SUCCESS;
                     dispatch_queue_t sQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
                     dispatch_group_t sGrp = dispatch_group_create();
-                    for (int sri = 0; sri < 12; sri++) {
+                    for (int sri = 0; sri < 16; sri++) {
                         kp_io_connect_t sConn = 0;
                         if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &sConn) != KERN_SUCCESS || !sConn) continue;
                         uint8_t *sCqIn = (uint8_t *)calloc(1, cqHitSz);
@@ -2445,6 +2445,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 kern_return_t sRetKr = mach_port_mod_refs(mach_task_self(), sConn, MACH_PORT_RIGHT_SEND, 1);
                                 __block atomic_int sGate = 0;
                                 __block kern_return_t thSubKr = KERN_FAILURE;
+                                __block int thBurstOk = 0;
                                 dispatch_group_async(sGrp, sQ, ^{
                                     uint64_t sSc25[4] = { (uint64_t)sCqId, 0, 1, (uint64_t)subHitSz };
                                     uint32_t sOc25 = 1;
@@ -2453,9 +2454,10 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     while (atomic_load_explicit(&sGate, memory_order_acquire) < 2) {
                                     }
                                     if ((sri & 3) == 0 || (sri & 3) == 1) usleep(1);
-                                    for (int qbi = 0; qbi < 3; qbi++) {
+                                    for (int qbi = 0; qbi < 4; qbi++) {
                                         kern_return_t bkr = io->callMethod(sConn, 25, sSc25, 4, sCbIn, subHitSz, &sOut25, &sOc25, NULL, NULL);
                                         if (qbi == 0) thSubKr = bkr;
+                                        if (bkr == KERN_SUCCESS) thBurstOk++;
                                     }
                                 });
                                 while (atomic_load_explicit(&sGate, memory_order_acquire) < 1) {
@@ -2470,10 +2472,16 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     io->serviceClose(sConn);
                                 }
                                 dispatch_group_wait(sGrp, DISPATCH_TIME_FOREVER);
+                                if (sri == 1) {
+                                    uint64_t pSc25[4] = { (uint64_t)sCqId, 0, 1, (uint64_t)subHitSz };
+                                    uint32_t pOc25 = 1; uint64_t pOut25 = 0;
+                                    srPostDelKr = io->callMethod(sConn, 25, pSc25, 4, sCbIn, subHitSz, &pOut25, &pOc25, NULL, NULL);
+                                }
                                 if (sRetKr == KERN_SUCCESS) {
                                     mach_port_deallocate(mach_task_self(), sConn);
                                 }
                                 if (sri & 1) {
+                                    srDelBurstOk += thBurstOk;
                                     if (thSubKr == KERN_SUCCESS) srDelOk++;
                                     else if (thSubKr == (kern_return_t)0x10000003 || thSubKr == (kern_return_t)0x10000004 || thSubKr == (kern_return_t)0xe00002c0) srDelInv++;
                                     else { if (srDelErr == 0) srFirstDelErr = thSubKr; srDelErr++; }
@@ -2500,8 +2508,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             KPDeallocateIfSameObj((vm_address_t)sNqOut[0], 0x8000, snqo);
                         }
                     }
-                    [report appendFormat:@"  IOGPU sched_race: [cls=(ok=%d,inv=%d,err=%d:0x%x), del=(ok=%d,inv=%d,err=%d:0x%x)]\n",
-                     srClsOk, srClsInv, srClsErr, srFirstClsErr, srDelOk, srDelInv, srDelErr, srFirstDelErr];
+                    [report appendFormat:@"  IOGPU sched_race: [cls=(ok=%d,inv=%d,err=%d:0x%x), del=(ok=%d,burst=%d,inv=%d,err=%d:0x%x,post=0x%x)]\n",
+                     srClsOk, srClsInv, srClsErr, srFirstClsErr, srDelOk, srDelBurstOk, srDelInv, srDelErr, srFirstDelErr, srPostDelKr];
                 }
             }
         }
@@ -3744,6 +3752,37 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                  (unsigned)s4Kr, s4Res.count ? [s4Res componentsJoinedByString:@","] : @"none",
                  (unsigned)s4Guard4kKr, (unsigned)s4MaxKr, (unsigned)s4XferKr,
                  [commApiExtra componentsJoinedByString:@","]];
+                // Bounded 16x concurrent TransferSurface on shared IOSurfaceAccelerator (M2Scaler arenaReturnPage/flush path)
+                {
+                    int iosaOk = 0, iosaErr = 0;
+                    kern_return_t iosaFirstErr = KERN_SUCCESS;
+                    IOSurfaceRef rDstA = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+                    IOSurfaceRef rDstB = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+                    if (rDstA && rDstB) {
+                        dispatch_queue_t iQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+                        dispatch_group_t iGrp = dispatch_group_create();
+                        for (int ii = 0; ii < 16; ii++) {
+                            __block atomic_int iGate = 0;
+                            __block kern_return_t krA = KERN_FAILURE, krB = KERN_FAILURE;
+                            dispatch_group_async(iGrp, iQ, ^{
+                                atomic_fetch_add_explicit(&iGate, 1, memory_order_release);
+                                while (atomic_load_explicit(&iGate, memory_order_acquire) < 2) {
+                                }
+                                krB = fTransfer(accel, liveSurf, rDstB, NULL, NULL, NULL, NULL);
+                            });
+                            while (atomic_load_explicit(&iGate, memory_order_acquire) < 1) {
+                            }
+                            atomic_store_explicit(&iGate, 2, memory_order_release);
+                            krA = fTransfer(accel, liveSurf, rDstA, NULL, NULL, NULL, NULL);
+                            dispatch_group_wait(iGrp, DISPATCH_TIME_FOREVER);
+                            if (krA == KERN_SUCCESS) iosaOk++; else { if (!iosaErr) iosaFirstErr = krA; iosaErr++; }
+                            if (krB == KERN_SUCCESS) iosaOk++; else { if (!iosaErr) iosaFirstErr = krB; iosaErr++; }
+                        }
+                    }
+                    if (rDstA) CFRelease(rDstA);
+                    if (rDstB) CFRelease(rDstB);
+                    [report appendFormat:@"  IOSA flush_race: ok=%d err=%d:0x%x\n", iosaOk, iosaErr, (unsigned)iosaFirstErr];
+                }
                 io->serviceClose(m2C5);
             }
             if (m2S5) io->objectRelease(m2S5);
