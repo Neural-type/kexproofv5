@@ -3972,6 +3972,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 NSMutableArray<NSString *> *s4Res = [NSMutableArray array];
                 kern_return_t s4Kr = (kern_return_t)0xe00002bd;
                 kern_return_t s4Guard4kKr = (kern_return_t)0xe00002bd;
+                kern_return_t s4Guard512Kr = (kern_return_t)0xe00002bd;
+                kern_return_t s4Guard128Kr = (kern_return_t)0xe00002bd;
+                kern_return_t s4Guard16Kr = (kern_return_t)0xe00002bd;
                 kern_return_t s4MaxKr = (kern_return_t)0xe00002bd;
                 kern_return_t s4XferKr = (kern_return_t)0xe00002bd;
                 if (vm_allocate(mach_task_self(), &coeffAddr, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && coeffAddr) {
@@ -4012,9 +4015,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     // Verify SetCustomFilter copy-in boundary (1024/512/128/16B valid tails before unmapped 16KB guard page) & max 16x64
                     vm_address_t p4k = 0;
                     vm_size_t pgSz = vm_page_size ? vm_page_size : 16384;
-                    kern_return_t s4Guard512Kr = (kern_return_t)0xe00002bd;
-                    kern_return_t s4Guard128Kr = (kern_return_t)0xe00002bd;
-                    kern_return_t s4Guard16Kr = (kern_return_t)0xe00002bd;
                     if (vm_allocate(mach_task_self(), &p4k, pgSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && p4k) {
                         vm_deallocate(mach_task_self(), p4k + pgSz, pgSz);
                         const size_t tailLens[] = { 1024, 512, 128, 16 };
