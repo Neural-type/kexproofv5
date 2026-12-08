@@ -494,7 +494,7 @@
                                 kern_return_t retainKr = mach_port_mod_refs(mach_task_self(), rConn, MACH_PORT_RIGHT_SEND, 1);
                                 __block kern_return_t thAddKr = KERN_FAILURE;
                                 __block atomic_int gate = 0;
-                                const int rDelays[6] = { 14, 15, 16, 17, 18, 19 };
+                                const int rDelays[6] = { 12, 13, 14, 15, 16, 17 };
                                 int delaySlot = ri % 6;
                                 int selDelayUs = rDelays[delaySlot];
                                 dispatch_group_async(rGrp, rQ, ^{
@@ -673,18 +673,54 @@
                             }
                         }
                         if (pcSurf) CFRelease(pcSurf);
+                        // Race sel=35 (create/copy surface event Mach port) vs IOServiceClose across 12..17us
+                        int evRaceOk = 0, evRaceInv = 0, evRaceOth = 0;
+                        kern_return_t evRaceOthKr = KERN_SUCCESS;
+                        dispatch_queue_t evQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+                        dispatch_group_t evGrp = dispatch_group_create();
+                        for (int ei = 0; ei < 18; ei++) {
+                            kp_io_connect_t evConn = 0;
+                            if (io->serviceOpen(srSvc, mach_task_self(), 0, &evConn) != KERN_SUCCESS || !evConn) continue;
+                            kern_return_t evRet = mach_port_mod_refs(mach_task_self(), evConn, MACH_PORT_RIGHT_SEND, 1);
+                            __block atomic_int evGate = 0;
+                            __block kern_return_t evCallKr = KERN_FAILURE;
+                            __block uint64_t evCallOut = 0;
+                            int evDelay = 12 + (ei % 6);
+                            dispatch_group_async(evGrp, evQ, ^{
+                                uint64_t eIn[2] = { (uint64_t)realSid, (uint64_t)(ei & 1) };
+                                uint32_t eOc = 1;
+                                atomic_store_explicit(&evGate, 1, memory_order_release);
+                                while (atomic_load_explicit(&evGate, memory_order_acquire) < 2) {}
+                                usleep((useconds_t)evDelay);
+                                evCallKr = io->callMethod(evConn, 35, eIn, 2, NULL, 0, &evCallOut, &eOc, NULL, NULL);
+                            });
+                            while (atomic_load_explicit(&evGate, memory_order_acquire) < 1) {}
+                            atomic_store_explicit(&evGate, 2, memory_order_release);
+                            io->serviceClose(evConn);
+                            dispatch_group_wait(evGrp, DISPATCH_TIME_FOREVER);
+                            if (evRet == KERN_SUCCESS) mach_port_deallocate(mach_task_self(), evConn);
+                            if (evCallKr == KERN_SUCCESS) {
+                                evRaceOk++;
+                                if (evCallOut) mach_port_deallocate(mach_task_self(), (mach_port_name_t)evCallOut);
+                            } else if (evCallKr == (kern_return_t)0x10000003 || evCallKr == (kern_return_t)0x10000004 || evCallKr == (kern_return_t)0xe00002c0) {
+                                evRaceInv++;
+                            } else {
+                                if (evRaceOth == 0) evRaceOthKr = evCallKr;
+                                evRaceOth++;
+                            }
+                        }
                         NSString *slotStr = [NSString stringWithFormat:@"%d/%d/%d,%d/%d/%d,%d/%d/%d,%d/%d/%d,%d/%d/%d,%d/%d/%d",
                                              slotOk[0], slotInv[0], slotOth[0], slotOk[1], slotInv[1], slotOth[1],
                                              slotOk[2], slotInv[2], slotOth[2], slotOk[3], slotInv[3], slotOth[3],
                                              slotOk[4], slotInv[4], slotOth[4], slotOk[5], slotInv[5], slotOth[5]];
-                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,xRem=0x%x,sRem=0x%x,cls=0x%x,post=0x%x) race24=(ok=%d,nr=%d,inv=%d,oth=%d:0x%x@%d,slots=[%@],last=0x%x,rx=%d,postRx=%d) postClose=(cls=0x%x,pt=0x%x,lu=0x%x,add=0x%x,s14=0x%x,s15=0x%x,inUse=%d->%d,rx=%d,rem=0x%x) sel35=(k0=0x%x:0x%llx/t=0x%x,k1=0x%x:0x%llx/t=0x%x)\n",
+                        [report appendFormat:@"  IOSurfaceRoot notify(sel17/18): lu4=0x%x(w=[0x%x,0x%x,0x%x]) nullWake=0x%x add=0x%x dup=0x%x rx=(cnt=%d,first=0x%x,id=0x%x,sz=%u,q=[0x%llx,0x%llx,0x%llx,0x%llx]) rem=0x%x rem2=0x%x sel32_c1=(kr=0x%x,nz=%lu,slot=0x%llx) postBind=(s38=0x%x[0x%llx,0x%llx],s41=0x%x,s30=0x%x(sz=%zu,w0=0x%llx),s36=0x%x[0x%llx,0x%llx]) closeB=(lu=0x%x,add=0x%x,xRem=0x%x,sRem=0x%x,cls=0x%x,post=0x%x) race24=(ok=%d,nr=%d,inv=%d,oth=%d:0x%x@%d,slots=[%@],last=0x%x,rx=%d,postRx=%d) postClose=(cls=0x%x,pt=0x%x,lu=0x%x,add=0x%x,s14=0x%x,s15=0x%x,inUse=%d->%d,rx=%d,rem=0x%x) sel35=(k0=0x%x:0x%llx/t=0x%x,k1=0x%x:0x%llx/t=0x%x,race=%d/%d/%d:0x%x)\n",
                          luKr, luW[0], luW[1], luW[2], nullWakeKr, addKr, dupKr, rxCount, firstRxKr, (unsigned)firstMsgId, (unsigned)firstMsgSz,
                          rxQ[0], rxQ[1], rxQ[2], rxQ[3], remKr, rem2Kr, kShAfterLu, (unsigned long)nzConn1, slotConn1,
                          pb38Kr, pb38Out[0], pb38Out[1], pb41Kr, pb30Kr, pb30StSz, pb30W0, pb36Kr, pb36Out[0], pb36Out[1],
                          bLuKr, bAddKr, bCrossRemKr, bSelfRemKr, bCloseKr, cAddKr,
                          raceOk, raceNotReady, raceInvDest, raceOther, raceOthCode, raceOthIdx, slotStr, raceLastAdd, raceRx, racePostRx,
                          pcClsKr, (unsigned)pcPt, pcLuKr, pcAddKr, pc14Kr, pc15Kr, pcInUsePre, pcInUsePost, pcRx, pcRemKr,
-                         evKr0, evOut0, (unsigned)evPt0, evKr1, evOut1, (unsigned)evPt1];
+                         evKr0, evOut0, (unsigned)evPt0, evKr1, evOut1, (unsigned)evPt1, evRaceOk, evRaceInv, evRaceOth, evRaceOthKr];
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_SEND, -1);
                         mach_port_mod_refs(mach_task_self(), wakePort, MACH_PORT_RIGHT_RECEIVE, -1);
                     } else if (wakePort != MACH_PORT_NULL) {

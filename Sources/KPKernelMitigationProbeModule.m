@@ -1401,6 +1401,60 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                     unlink(snapPath8.fileSystemRepresentation);
                 }
 
+                // Phase 2C.6d: 2-page file overmapped to 4 pages -> vm_remap(COPY) + entry(COPY) BEFORE ftruncate(ps) -> vm_fault_page via pipe/mlock/vm_read (27.3b2 target)
+                NSString *snapPath8d = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_snap_bcopy_%d.bin", getpid()]];
+                int wfd8d = open(snapPath8d.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                if (wfd8d >= 0) {
+                    fcntl(wfd8d, F_NOCACHE, 1);
+                    void *p2Buf = malloc(ps * 2);
+                    ssize_t w8d = -1;
+                    if (p2Buf) {
+                        memset(p2Buf, 0x61, ps);
+                        memset((uint8_t *)p2Buf + ps, 0x62, ps);
+                        w8d = write(wfd8d, p2Buf, ps * 2);
+                        fsync(wfd8d);
+                        free(p2Buf);
+                    }
+                    close(wfd8d);
+                    int rfd8d = open(snapPath8d.fileSystemRepresentation, O_RDONLY);
+                    int tfd8d = open(snapPath8d.fileSystemRepresentation, O_RDWR);
+                    if (rfd8d >= 0 && tfd8d >= 0 && w8d == (ssize_t)(ps * 2)) {
+                        fcntl(rfd8d, F_NOCACHE, 1);
+                        void *bcPriv = mmap(NULL, ps * 4, PROT_READ, MAP_PRIVATE, rfd8d, 0);
+                        vm_address_t bcRem = 0; vm_prot_t bcCur = 0, bcMax = 0;
+                        kern_return_t bcRemKr = (bcPriv != MAP_FAILED) ?
+                            vm_remap(mach_task_self(), &bcRem, ps * 4, 0, VM_FLAGS_ANYWHERE,
+                                     mach_task_self(), (vm_address_t)bcPriv, TRUE, &bcCur, &bcMax, VM_INHERIT_NONE) : KERN_INVALID_ARGUMENT;
+                        int bcTrunc = ftruncate(tfd8d, (off_t)ps);
+                        uint8_t bcB0 = 0, bcB1 = 0, bcB2 = 0;
+                        kern_return_t bcRd0 = (bcRemKr == KERN_SUCCESS && bcRem) ?
+                            vm_read_overwrite(mach_task_self(), bcRem, 1, (vm_address_t)&bcB0, &gotSz) : KERN_INVALID_ARGUMENT;
+                        kern_return_t bcRd1 = (bcRemKr == KERN_SUCCESS && bcRem) ?
+                            vm_read_overwrite(mach_task_self(), bcRem + ps, 1, (vm_address_t)&bcB1, &gotSz) : KERN_INVALID_ARGUMENT;
+                        kern_return_t bcRd2 = (bcRemKr == KERN_SUCCESS && bcRem) ?
+                            vm_read_overwrite(mach_task_self(), bcRem + ps * 2, 1, (vm_address_t)&bcB2, &gotSz) : KERN_INVALID_ARGUMENT;
+                        int bcMl1 = (bcRemKr == KERN_SUCCESS && bcRem) ? mlock((const void *)(bcRem + ps), ps) : -1;
+                        int bcMlErr = (bcMl1 == 0) ? 0 : errno;
+                        if (bcMl1 == 0) munlock((const void *)(bcRem + ps), ps);
+                        int bcPipe[2] = {-1, -1};
+                        ssize_t bcPW = -1; int bcPErr = 0;
+                        if (bcRemKr == KERN_SUCCESS && bcRem && pipe(bcPipe) == 0) {
+                            errno = 0;
+                            bcPW = write(bcPipe[1], (const void *)(bcRem + ps), 16);
+                            bcPErr = (bcPW >= 0) ? 0 : errno;
+                            close(bcPipe[0]);
+                            close(bcPipe[1]);
+                        }
+                        [report appendFormat:@"  fileSnapBeyondCopy(2p->4p,tr1=%d): rem=0x%x p0=(0x%x:0x%02x) p1=(0x%x:0x%02x) p2=(0x%x:0x%02x) ml1=%d(%d) pipe=%zd(%d)\n",
+                         bcTrunc, bcRemKr, bcRd0, bcB0, bcRd1, bcB1, bcRd2, bcB2, bcMl1, bcMlErr, bcPW, bcPErr];
+                        if (bcRem) vm_deallocate(mach_task_self(), bcRem, ps * 4);
+                        if (bcPriv != MAP_FAILED) munmap(bcPriv, ps * 4);
+                    }
+                    if (rfd8d >= 0) close(rfd8d);
+                    if (tfd8d >= 0) close(tfd8d);
+                    unlink(snapPath8d.fileSystemRepresentation);
+                }
+
                 // Phase 2C.7: Shared memory entry + vm_remap protection boundary (27.0->27.2 vm_protect_privileged / VM entry lock)
                 vm_address_t slBase = 0;
                 if (vm_allocate(mach_task_self(), &slBase, ps * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS) {
@@ -3179,20 +3233,46 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                 }
             }
         }
+        // 27.3 NECP resolve-preservation across interface-property update + mismatched ifindex flow-add check
+        int necp27Add = -1, necp27Res1 = -1, necp27Upd = -1, necp27Res2 = -1, necp27Flow = -1, necp27FlowErr = 0;
+        if (nfd >= 0 && necpActionFn) {
+            uuid_t c27 = {0};
+            uint8_t b27[128] = {0};
+            size_t p27 = 0;
+            struct sockaddr_in l27, r27;
+            memset(&l27, 0, sizeof(l27)); l27.sin_len = sizeof(l27); l27.sin_family = AF_INET; l27.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            memset(&r27, 0, sizeof(r27)); r27.sin_len = sizeof(r27); r27.sin_family = AF_INET; r27.sin_port = htons(443); r27.sin_addr.s_addr = htonl(0x01010101U);
+            uint32_t sLen27 = 28, iLen27 = 4, reqIf = 999U;
+            b27[p27++] = 200; memcpy(b27 + p27, &sLen27, 4); p27 += 4; memcpy(b27 + p27, &l27, 28); p27 += 28;
+            b27[p27++] = 201; memcpy(b27 + p27, &sLen27, 4); p27 += 4; memcpy(b27 + p27, &r27, 28); p27 += 28;
+            b27[p27++] = 4; memcpy(b27 + p27, &iLen27, 4); p27 += 4; memcpy(b27 + p27, &reqIf, 4); p27 += 4;
+            necp27Add = necpActionFn(nfd, 1, c27, sizeof(c27), b27, p27);
+            if (necp27Add >= 0) {
+                uint8_t rBuf1[256] = {0}, rBuf2[256] = {0}, fBuf27[64] = {0};
+                necp27Res1 = necpActionFn(nfd, 4, c27, sizeof(c27), rBuf1, sizeof(rBuf1));
+                necp27Upd = necpActionFn(nfd, 5, c27, sizeof(c27), rBuf1, sizeof(rBuf1));
+                necp27Res2 = necpActionFn(nfd, 4, c27, sizeof(c27), rBuf2, sizeof(rBuf2));
+                errno = 0;
+                necp27Flow = necpActionFn(nfd, 17, c27, sizeof(c27), fBuf27, sizeof(fBuf27));
+                necp27FlowErr = (necp27Flow >= 0) ? 0 : errno;
+                necpActionFn(nfd, 2, c27, sizeof(c27), NULL, 0);
+            }
+        }
         if (nfd >= 0) close(nfd);
         [report appendFormat:@"  necp: syms=(%d,%d) open=(fd=%d,e=%d) add=(%d,e=%d,cid0=%02x) acts=[%@] sock=%d(%d) so[0x1111=(%d,%d,g=%d/%d:%02x),0x1120=(%d,%d),0x1109=(%d,%d)]\n",
          necpOpenFn != NULL, necpActionFn != NULL, nfd, nErr, addRc, addErr, cid[0],
          [actRes componentsJoinedByString:@","],
          sockRc, sockErr, soUuidRc, soUuidErr, gUuidRc, gUuidErr, gotUuid[0],
          soListenRc, soListenErr, soAttrRc, soAttrErr];
-        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@] | tlvBad=[z=%d(%d),big=%d(%d)] udp=[add=%d(%d),res=%d(%d),nex=%d(%d),pf=%d(%d),pn=%d(%d)] mcast=[v4=%d(%d)/%d(%d):s%d/b%d/c%d/r%d,v6=%d(%d)/%d(%d):g%d/s%d/c%d/r%d]\n",
+        [report appendFormat:@"  necp_ep: add=%d(%d) res=%d(%d,t=0x%02x) flow=%d(%d) nex16=%d(%d) nex64=%d(%d) remF=%d(%d) listen=%d(%d) conn=%d(%d) extra=[%@] | tlvBad=[z=%d(%d),big=%d(%d)] udp=[add=%d(%d),res=%d(%d),nex=%d(%d),pf=%d(%d),pn=%d(%d)] mcast=[v4=%d(%d)/%d(%d):s%d/b%d/c%d/r%d,v6=%d(%d)/%d(%d):g%d/s%d/c%d/r%d] | n27_3=[add=%d,r1=%d,u=%d,r2=%d,fl=%d(%d)]\n",
          epAddRc, epAddErr, epResLen, epResErr, epResTag, epFlowRc, epFlowErr, epNex16Rc, epNex16Err,
          epNex64Rc, epNex64Err, epRemFlowRc, epRemFlowErr, epListenRc, epListenErr, epConnRc, epConnErr,
          [epActs componentsJoinedByString:@","],
          badTlv0Rc, badTlv0Err, badTlvBigRc, badTlvBigErr, udpAddRc, udpAddErr, udpResRc, udpResErr, udpNexRc, udpNexErr,
          udpPostFlowRc, udpPostFlowErr, udpPostNexRc, udpPostNexErr,
          mc4AddRc, mc4AddErr, mc4DropRc, mc4DropErr, mc4SrcOk, mc4BlkOk, mc4ChurnOk, mc4RaceOk,
-         mc6JoinRc, mc6JoinErr, mc6LeaveRc, mc6LeaveErr, mc6GrpOk, mc6SrcOk, mc6ChurnOk, mc6RaceOk];
+         mc6JoinRc, mc6JoinErr, mc6LeaveRc, mc6LeaveErr, mc6GrpOk, mc6SrcOk, mc6ChurnOk, mc6RaceOk,
+         necp27Add, necp27Res1, necp27Upd, necp27Res2, necp27Flow, necp27FlowErr];
     }
 
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
