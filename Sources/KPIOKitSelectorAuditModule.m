@@ -2394,7 +2394,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 // Bounded 16x concurrent IOGPUCommandQueue submit (sel=25 kc_sleep2) vs IOServiceClose (8x) / sel=7+close (8x) (IOGPUFamily old#1040)
                 {
                     int srClsOk = 0, srClsInv = 0, srClsErr = 0;
-                    int srDelOk = 0, srDelInv = 0, srDelErr = 0, srDelBurstOk = 0, srDelBurstMax = 0, srDelBurstInv = 0, srDel7ErrCnt = 0;
+                    int srDelOk = 0, srDelInv = 0, srDelErr = 0, srDelBurstOk = 0, srDelBurstMax = 0, srDelBurstInv = 0, srDelBurstErr = 0, srDel7ErrCnt = 0;
                     kern_return_t srFirstClsErr = KERN_SUCCESS, srFirstDelErr = KERN_SUCCESS, srPostDelKr = KERN_SUCCESS, srDel7FirstErr = KERN_SUCCESS;
                     dispatch_queue_t sQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
                     dispatch_group_t sGrp = dispatch_group_create();
@@ -2448,7 +2448,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 kern_return_t sRetKr = mach_port_mod_refs(mach_task_self(), sConn, MACH_PORT_RIGHT_SEND, 1);
                                 __block atomic_int sGate = 0;
                                 __block kern_return_t thSubKr = KERN_FAILURE;
-                                __block int thBurstOk = 0, thBurstInv = 0;
+                                __block int thBurstOk = 0, thBurstInv = 0, thBurstErr = 0;
                                 dispatch_group_async(sGrp, sQ, ^{
                                     uint64_t sSc25[4] = { (uint64_t)sCqId, 0, 1, (uint64_t)subHitSz };
                                     uint32_t sOc25 = 1;
@@ -2464,6 +2464,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                         if (qbi == 0) thSubKr = bkr;
                                         if (bkr == KERN_SUCCESS) thBurstOk++;
                                         else if (bkr == (kern_return_t)0x10000003 || bkr == (kern_return_t)0x10000004 || bkr == (kern_return_t)0xe00002c0) thBurstInv++;
+                                        else thBurstErr++;
                                     }
                                 });
                                 while (atomic_load_explicit(&sGate, memory_order_acquire) < 1) {
@@ -2475,6 +2476,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 if (sri & 1) {
                                     uint64_t delSCq = (uint64_t)sCqId;
                                     del7Kr = io->callMethod(sConn, 7, &delSCq, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                                    const int delGaps[4] = { 0, 2, 4, 8 };
+                                    int delCloseGap = delGaps[(sri >> 1) & 3];
+                                    if (delCloseGap > 0) usleep((useconds_t)delCloseGap);
                                     io->serviceClose(sConn);
                                 } else {
                                     io->serviceClose(sConn);
@@ -2492,6 +2496,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     srDelBurstOk += thBurstOk;
                                     if (thBurstOk > srDelBurstMax) srDelBurstMax = thBurstOk;
                                     srDelBurstInv += thBurstInv;
+                                    srDelBurstErr += thBurstErr;
                                     if (del7Kr != KERN_SUCCESS) { if (srDel7ErrCnt == 0) srDel7FirstErr = del7Kr; srDel7ErrCnt++; }
                                     if (thSubKr == KERN_SUCCESS) srDelOk++;
                                     else if (thSubKr == (kern_return_t)0x10000003 || thSubKr == (kern_return_t)0x10000004 || thSubKr == (kern_return_t)0xe00002c0) srDelInv++;
@@ -2519,8 +2524,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             KPDeallocateIfSameObj((vm_address_t)sNqOut[0], 0x8000, snqo);
                         }
                     }
-                    [report appendFormat:@"  IOGPU sched_race: [cls=(ok=%d,inv=%d,err=%d:0x%x), del=(ok=%d,burst=%d,maxB=%d,bInv=%d,inv=%d,err=%d:0x%x,d7=%d:0x%x,post=0x%x)]\n",
-                     srClsOk, srClsInv, srClsErr, srFirstClsErr, srDelOk, srDelBurstOk, srDelBurstMax, srDelBurstInv, srDelInv, srDelErr, srFirstDelErr, srDel7ErrCnt, srDel7FirstErr, srPostDelKr];
+                    [report appendFormat:@"  IOGPU sched_race: [cls=(ok=%d,inv=%d,err=%d:0x%x), del=(ok=%d,burst=%d,maxB=%d,bInv=%d,bErr=%d,inv=%d,err=%d:0x%x,d7=%d:0x%x,post=0x%x)]\n",
+                     srClsOk, srClsInv, srClsErr, srFirstClsErr, srDelOk, srDelBurstOk, srDelBurstMax, srDelBurstInv, srDelBurstErr, srDelInv, srDelErr, srFirstDelErr, srDel7ErrCnt, srDel7FirstErr, srPostDelKr];
                 }
             }
         }
