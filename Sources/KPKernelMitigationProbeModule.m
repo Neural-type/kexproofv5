@@ -2863,6 +2863,64 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
 
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }
+        // UAT-mapped page cache-attribute / vm_remap / madvise boundary (27.2->27.3 wimg_bits target)
+        void *uatMtlFw = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
+        typedef id (*KPUatMtlDevFn)(void);
+        KPUatMtlDevFn uatMtlCreate = uatMtlFw ? (KPUatMtlDevFn)dlsym(uatMtlFw, "MTLCreateSystemDefaultDevice") : NULL;
+        id uatDev = uatMtlCreate ? uatMtlCreate() : nil;
+        NSDictionary *uatProps = @{
+            (__bridge NSString *)kIOSurfaceWidth: @64,
+            (__bridge NSString *)kIOSurfaceHeight: @64,
+            (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+        };
+        IOSurfaceRef uatSurf = IOSurfaceCreate((__bridge CFDictionaryRef)uatProps);
+        id uatTex = nil;
+        if (uatDev && uatSurf) {
+            Class uatTdCls = NSClassFromString(@"MTLTextureDescriptor");
+            SEL uatTdSel = NSSelectorFromString(@"texture2DDescriptorWithPixelFormat:width:height:mipmapped:");
+            SEL uatNtSel = NSSelectorFromString(@"newTextureWithDescriptor:iosurface:plane:");
+            if (uatTdCls && [uatTdCls respondsToSelector:uatTdSel] && [uatDev respondsToSelector:uatNtSel]) {
+                id td = ((id (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger, BOOL))[uatTdCls methodForSelector:uatTdSel])(uatTdCls, uatTdSel, 80, 64, 64, NO);
+                if (td) uatTex = ((id (*)(id, SEL, id, IOSurfaceRef, NSUInteger))[uatDev methodForSelector:uatNtSel])(uatDev, uatNtSel, td, uatSurf, 0);
+            }
+        }
+        kern_return_t uatRemCp = (kern_return_t)0xe00002bd, uatRemSh = (kern_return_t)0xe00002bd;
+        kern_return_t uatProt = (kern_return_t)0xe00002bd, uatPurge = (kern_return_t)0xe00002bd, uatRest = (kern_return_t)0xe00002bd;
+        int uatMadvFree = -1, uatMadvErr = 0, uatMsyncInv = -1, uatMsyncErr = 0;
+        if (uatSurf) {
+            uint32_t uSeed = 0;
+            if (IOSurfaceLock(uatSurf, 0, &uSeed) == KERN_SUCCESS) {
+                void *uBase = IOSurfaceGetBaseAddress(uatSurf);
+                size_t uSz = IOSurfaceGetAllocSize(uatSurf);
+                if (uBase && uSz >= 16384) {
+                    vm_address_t rCp = 0, rSh = 0;
+                    vm_prot_t cP = 0, mP = 0;
+                    uatRemCp = vm_remap(mach_task_self(), &rCp, 16384, 0, VM_FLAGS_ANYWHERE, mach_task_self(), (vm_address_t)uBase, TRUE, &cP, &mP, VM_INHERIT_NONE);
+                    if (uatRemCp == KERN_SUCCESS && rCp) vm_deallocate(mach_task_self(), rCp, 16384);
+                    uatRemSh = vm_remap(mach_task_self(), &rSh, 16384, 0, VM_FLAGS_ANYWHERE, mach_task_self(), (vm_address_t)uBase, FALSE, &cP, &mP, VM_INHERIT_NONE);
+                    if (uatRemSh == KERN_SUCCESS && rSh) {
+                        uatProt = vm_protect(mach_task_self(), rSh, 16384, FALSE, VM_PROT_READ);
+                        errno = 0;
+                        uatMadvFree = madvise((void *)(uintptr_t)rSh, 16384, MADV_FREE);
+                        uatMadvErr = (uatMadvFree == 0) ? 0 : errno;
+                        errno = 0;
+                        uatMsyncInv = msync((void *)(uintptr_t)rSh, 16384, MS_INVALIDATE);
+                        uatMsyncErr = (uatMsyncInv == 0) ? 0 : errno;
+                        vm_deallocate(mach_task_self(), rSh, 16384);
+                    }
+                }
+                IOSurfaceUnlock(uatSurf, 0, &uSeed);
+            }
+            uint32_t uOld = 0;
+            uatPurge = IOSurfaceSetPurgeable(uatSurf, kIOSurfacePurgeableEmpty, &uOld);
+            uatRest = IOSurfaceSetPurgeable(uatSurf, kIOSurfacePurgeableNonVolatile, &uOld);
+        }
+        [report appendFormat:@"  uat_wimg: tex=%d rem=(cp:0x%x,sh:0x%x) prot=0x%x madv=%d(%d) msync=%d(%d) purge=(0x%x,0x%x)\n",
+         uatTex != nil, uatRemCp, uatRemSh, uatProt, uatMadvFree, uatMadvErr, uatMsyncInv, uatMsyncErr, uatPurge, uatRest];
+        uatTex = nil;
+        if (uatSurf) CFRelease(uatSurf);
+        uatDev = nil;
     }
 
     [report appendString:@"\n--- Phase 3D: NECP Client & Resolver Signature Surface (27.0.1 vs 27.2) ---\n"];
