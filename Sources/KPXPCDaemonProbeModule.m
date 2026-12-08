@@ -2386,7 +2386,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                         dispatch_semaphore_signal(nSem);
                                     }];
                                     ((void (*)(id, SEL, NSFileHandle *, uint64_t, id, void (^)(NSNumber *, NSData *, NSData *, NSError *)))objc_msgSend)(
-                                        pNil, openStorSel, nFh, 1ULL, docIdObj, ^(NSNumber *num, NSData *d1, NSData *d2, NSError *e) {
+                                        pNil, openStorSel, nFh, 1ULL, docIdObj ?: @(xpcDocId), ^(NSNumber *num, NSData *d1, NSData *d2, NSError *e) {
                                             (void)num; (void)d1; (void)d2; (void)e;
                                             dispatch_semaphore_signal(nSem);
                                         });
