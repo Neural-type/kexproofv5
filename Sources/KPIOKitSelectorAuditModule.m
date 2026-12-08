@@ -4018,6 +4018,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 kern_return_t s4UnmapKr = (kern_return_t)0xe00002bd;
                 kern_return_t s4MaxKr = (kern_return_t)0xe00002bd;
                 kern_return_t s4XferKr = (kern_return_t)0xe00002bd;
+                kern_return_t s4NullXfer = (kern_return_t)0xe00002bd;
+                kern_return_t s4UnmXfer = (kern_return_t)0xe00002bd;
+                kern_return_t s4Tail0Xfer = (kern_return_t)0xe00002bd;
                 if (vm_allocate(mach_task_self(), &coeffAddr, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && coeffAddr) {
                     int16_t *coeffBuf = (int16_t *)(uintptr_t)coeffAddr;
                     for (size_t ci = 0; ci < 32768; ci++) coeffBuf[ci] = 0x100;
@@ -4064,9 +4067,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         };
                         dstFlt = IOSurfaceCreate((__bridge CFDictionaryRef)bgra128Props);
                     }
-                    kern_return_t s4NullXfer = (kern_return_t)0xe00002bd;
-                    kern_return_t s4UnmXfer = (kern_return_t)0xe00002bd;
-                    kern_return_t s4Tail0Xfer = (kern_return_t)0xe00002bd;
                     vm_address_t p4k = 0;
                     vm_size_t pgSz = vm_page_size ? vm_page_size : 16384;
                     if (vm_allocate(mach_task_self(), &p4k, pgSz * 2, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && p4k) {
@@ -4318,6 +4318,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
         kp_io_connect_t aksConn = 0;
         kern_return_t aksOpen = aksSvc ? io->serviceOpen(aksSvc, mach_task_self(), 0, &aksConn) : (kern_return_t)0xe00002f0;
         kern_return_t aksSel0 = (kern_return_t)0xe00002bd, aksSel2 = (kern_return_t)0xe00002bd, aksSel10 = (kern_return_t)0xe00002bd, aksSel147 = (kern_return_t)0xe00002bd;
+        kern_return_t s31Kr = (kern_return_t)0xe00002bd;
+        size_t s31OutSz = 0, s31Nz = 0;
+        uint64_t s31Q0 = 0, s31Q1 = 0;
         NSMutableArray<NSString *> *aksUcTypes = [NSMutableArray array];
         NSMutableArray<NSString *> *aksMapHits = [NSMutableArray array];
         NSMutableArray<NSString *> *aksSelHits = [NSMutableArray array];
@@ -4364,15 +4367,14 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     }
                 }
             }
-            uint8_t s31Out[256] = {0}; size_t s31OutSz = sizeof(s31Out);
+            uint8_t s31Out[256] = {0};
+            s31OutSz = sizeof(s31Out);
             uint64_t s31Sc = 0; uint32_t s31In32 = 0;
-            kern_return_t s31Kr = io->callMethod(aksConn, 31, &s31Sc, 1, &s31In32, sizeof(s31In32), NULL, NULL, s31Out, &s31OutSz);
-            uint64_t s31Q0 = 0, s31Q1 = 0;
+            s31Kr = io->callMethod(aksConn, 31, &s31Sc, 1, &s31In32, sizeof(s31In32), NULL, NULL, s31Out, &s31OutSz);
             if (s31Kr == KERN_SUCCESS && s31OutSz >= 16) {
                 memcpy(&s31Q0, s31Out, 8);
                 memcpy(&s31Q1, s31Out + 8, 8);
             }
-            size_t s31Nz = 0;
             if (s31Kr == KERN_SUCCESS) {
                 for (size_t bi = 0; bi < s31OutSz && bi < sizeof(s31Out); bi++) {
                     if (s31Out[bi]) s31Nz++;
