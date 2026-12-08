@@ -11,6 +11,7 @@ typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *s
 typedef struct {
     uint8_t frame[1536];
     uint32_t sent;
+    AudioStreamPacketDescription pktDesc;
 } KPAC3FeedCtx;
 
 static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
@@ -19,10 +20,10 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                                     AudioStreamPacketDescription **outDataPacketDescription,
                                     void *inUserData) {
     (void)inAudioConverter;
-    (void)outDataPacketDescription;
     KPAC3FeedCtx *ctx = (KPAC3FeedCtx *)inUserData;
     if (!ctx || ctx->sent > 0) {
         *ioNumberDataPackets = 0;
+        if (outDataPacketDescription) *outDataPacketDescription = NULL;
         if (ioData && ioData->mNumberBuffers > 0) {
             ioData->mBuffers[0].mDataByteSize = 0;
             ioData->mBuffers[0].mData = NULL;
@@ -31,6 +32,12 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
     }
     ctx->sent = 1;
     *ioNumberDataPackets = 1;
+    ctx->pktDesc.mStartOffset = 0;
+    ctx->pktDesc.mVariableFramesInPacket = 0;
+    ctx->pktDesc.mDataByteSize = sizeof(ctx->frame);
+    if (outDataPacketDescription) {
+        *outDataPacketDescription = &ctx->pktDesc;
+    }
     if (ioData && ioData->mNumberBuffers > 0) {
         ioData->mBuffers[0].mNumberChannels = 2;
         ioData->mBuffers[0].mDataByteSize = sizeof(ctx->frame);

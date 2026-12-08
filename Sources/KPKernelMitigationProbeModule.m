@@ -23,6 +23,8 @@ typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t use
 typedef kern_return_t (*KPMakeMemEntry64Fn)(vm_map_t target_task, memory_object_size_t *size, memory_object_offset_t offset, vm_prot_t permission, mach_port_t *object_handle, mach_port_t parent_handle);
 typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, vm_size_t size, vm_address_t mask, int flags, mach_port_t object, vm_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance);
 
+__attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
+
 @interface KPKernelMitigationProbeModule ()
 @property (nonatomic, copy) NSString *identifier;
 @property (nonatomic, copy) NSString *title;
@@ -2190,7 +2192,9 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             kern_return_t mmOvwKr = (kern_return_t)0xdead, mmCpOvwKr = (kern_return_t)0xdead;
             uint32_t refPre = 0, refPostPerm = 0, refPostRlim = 0, refRm1 = 0, refRm16 = 0;
             uint32_t rmDstRefPre = 0, rmDstRefPost = 0, rmBigRefPre = 0, rmBigRefPost = 0;
-            uint32_t txtRefPre = 0, txtRefPost = 0;
+            uint32_t rm40RefPre = 0, rm40RefPost = 0, rmFreshRefPre = 0, rmFreshRefPost = 0;
+            uint32_t txtRefPre = 0, txtRefPost = 0, mmRefPre = 0, mmRefPost = 0;
+            int mmErr = 0;
             uint32_t anonRefPre = 0, anonRef1 = 0, anonRef16 = 0;
             int rlimRc = -1, rlimErr = 0;
             if (leakSurf) {
@@ -2316,15 +2320,42 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                                     rmDstRefPre = rei0.ref_count;
                                     if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
                                 }
+                                ra0 = rmSrcUse; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                                if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                    rmFreshRefPre = rei0.ref_count;
+                                    if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                                }
                                 vm_address_t dT = rmDst;
                                 rmSrcKr = vm_remap(mach_task_self(), &dT, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
                                                    mach_task_self(), rmSrcUse, FALSE, &dC, &dM, VM_INHERIT_NONE);
-                                dT = rmDst;
-                                rmSrc40Kr = vm_remap(mach_task_self(), &dT, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000 | 0x40,
-                                                     mach_task_self(), rmSrcUse, FALSE, &dC, &dM, VM_INHERIT_NONE);
-                                dT = rmDst;
-                                f49Kr = vm_remap(mach_task_self(), &dT, vrSz * 2, 0, 0x4049,
-                                                 mach_task_self(), lSrc, FALSE, &dC, &dM, VM_INHERIT_NONE);
+                                // Dedicated rmDst40 mapped to lSrc so rmSrc40Kr (0x4) & f49Kr (0x4) execute against intact lSrc backing
+                                vm_address_t rmDst40 = 0;
+                                vm_prot_t d40C = 0, d40M = 0;
+                                if (vm_remap(mach_task_self(), &rmDst40, vrSz * 2, 0, VM_FLAGS_ANYWHERE,
+                                             mach_task_self(), lSrc, FALSE, &d40C, &d40M, VM_INHERIT_NONE) == KERN_SUCCESS && rmDst40) {
+                                    ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                                    if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                        rm40RefPre = rei0.ref_count;
+                                        if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                                    }
+                                    vm_address_t d40T = rmDst40;
+                                    rmSrc40Kr = vm_remap(mach_task_self(), &d40T, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000 | 0x40,
+                                                         mach_task_self(), rmSrcUse, FALSE, &d40C, &d40M, VM_INHERIT_NONE);
+                                    d40T = rmDst40;
+                                    f49Kr = vm_remap(mach_task_self(), &d40T, vrSz * 2, 0, 0x4049,
+                                                     mach_task_self(), lSrc, FALSE, &d40C, &d40M, VM_INHERIT_NONE);
+                                    ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                                    if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                        rm40RefPost = rei0.ref_count;
+                                        if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                                    }
+                                    vm_deallocate(mach_task_self(), rmDst40, vrSz * 2);
+                                }
+                                ra0 = rmSrcUse; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                                if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                    rmFreshRefPost = rei0.ref_count;
+                                    if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                                }
                                 dT = rmDst;
                                 rmSrcCpKr = vm_remap(mach_task_self(), &dT, vrSz * 2, 0, VM_FLAGS_FIXED | 0x4000,
                                                      mach_task_self(), rmSrcUse, TRUE, &dC, &dM, VM_INHERIT_NONE);
@@ -2369,9 +2400,8 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                             }
                             vm_deallocate(mach_task_self(), rcsCpTarget, vrSz * 2);
                         }
-                        // Probe R-X __TEXT page + mmap(PROT_READ|PROT_EXEC) overwrite onto IOSurface-backed dst (helper_4234 KERN_PROTECTION_FAILURE path)
-                        void *txtSym = dlsym(RTLD_DEFAULT, "malloc");
-                        vm_address_t txtPage = ((vm_address_t)(uintptr_t)txtSym) & ~(vm_address_t)(vrSz - 1);
+                        // Probe app's own __TEXT page (not dyld shared cache) + mmap(PROT_READ, MAP_PRIVATE | MAP_RESILIENT_CODESIGN) overwrite onto IOSurface-backed dst
+                        vm_address_t txtPage = ((vm_address_t)(uintptr_t)&KPMitigationTextAnchor) & ~(vm_address_t)(vrSz - 1);
                         vm_address_t txtDst = 0;
                         vm_prot_t tdC = 0, tdM = 0;
                         if (vm_remap(mach_task_self(), &txtDst, vrSz, 0, VM_FLAGS_ANYWHERE,
@@ -2387,25 +2417,45 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
                             tT = txtDst;
                             txtCpOvwKr = vm_remap(mach_task_self(), &tT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
                                                   mach_task_self(), txtPage, TRUE, &tdC, &tdM, VM_INHERIT_NONE);
-                            const char *exePath = NSBundle.mainBundle.executablePath.fileSystemRepresentation;
-                            int exeFd = exePath ? open(exePath, O_RDONLY) : -1;
-                            if (exeFd >= 0) {
-                                void *mm = mmap(NULL, vrSz, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_RESILIENT_CODESIGN, exeFd, 0);
-                                if (mm != MAP_FAILED) {
-                                    tT = txtDst;
-                                    mmOvwKr = vm_remap(mach_task_self(), &tT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
-                                                       mach_task_self(), (vm_address_t)mm, FALSE, &tdC, &tdM, VM_INHERIT_NONE);
-                                    tT = txtDst;
-                                    mmCpOvwKr = vm_remap(mach_task_self(), &tT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
-                                                         mach_task_self(), (vm_address_t)mm, TRUE, &tdC, &tdM, VM_INHERIT_NONE);
-                                    munmap(mm, vrSz);
-                                }
-                                close(exeFd);
-                            }
                             vm_deallocate(mach_task_self(), txtDst, vrSz);
                             ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
                             if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
                                 txtRefPost = rei0.ref_count;
+                                if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                            }
+                        }
+                        vm_address_t mmDst = 0;
+                        vm_prot_t mdC = 0, mdM = 0;
+                        if (vm_remap(mach_task_self(), &mmDst, vrSz, 0, VM_FLAGS_ANYWHERE,
+                                     mach_task_self(), lSrc, FALSE, &mdC, &mdM, VM_INHERIT_NONE) == KERN_SUCCESS && mmDst) {
+                            ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                            if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                mmRefPre = rei0.ref_count;
+                                if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
+                            }
+                            const char *exePath = NSBundle.mainBundle.executablePath.fileSystemRepresentation;
+                            int exeFd = exePath ? open(exePath, O_RDONLY) : -1;
+                            if (exeFd >= 0) {
+                                errno = 0;
+                                void *mm = mmap(NULL, vrSz, PROT_READ, MAP_PRIVATE | MAP_RESILIENT_CODESIGN, exeFd, 0);
+                                mmErr = (mm != MAP_FAILED) ? 0 : errno;
+                                if (mm != MAP_FAILED) {
+                                    vm_address_t mT = mmDst;
+                                    mmOvwKr = vm_remap(mach_task_self(), &mT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                                       mach_task_self(), (vm_address_t)mm, FALSE, &mdC, &mdM, VM_INHERIT_NONE);
+                                    mT = mmDst;
+                                    mmCpOvwKr = vm_remap(mach_task_self(), &mT, vrSz, 0, VM_FLAGS_FIXED | 0x4000,
+                                                         mach_task_self(), (vm_address_t)mm, TRUE, &mdC, &mdM, VM_INHERIT_NONE);
+                                    munmap(mm, vrSz);
+                                }
+                                close(exeFd);
+                            } else {
+                                mmErr = errno;
+                            }
+                            vm_deallocate(mach_task_self(), mmDst, vrSz);
+                            ra0 = lSrc; rs0 = 0; rc0 = VM_REGION_EXTENDED_INFO_COUNT; ro0 = MACH_PORT_NULL;
+                            if (vm_region_64(mach_task_self(), &ra0, &rs0, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&rei0, &rc0, &ro0) == KERN_SUCCESS) {
+                                mmRefPost = rei0.ref_count;
                                 if (ro0 != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), ro0);
                             }
                         }
@@ -2476,14 +2526,14 @@ typedef kern_return_t (*KPVmMapFn)(vm_map_t target_task, vm_address_t *address, 
             struct statfs sfs;
             memset(&sfs, 0, sizeof(sfs));
             statfs(NSTemporaryDirectory().fileSystemRepresentation, &sfs);
-            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x,cp=0x%x,cp40=0x%x,ref=%u->%u) rmBig=(ak=0x%x,ovw=0x%x,ref=%u->%u) resCS=(mk=0x%x,ovw=0x%x,cp=0x%x,prot=0x%x,cpOvw=0x%x,txt=0x%x/0x%x,mm=0x%x/0x%x,ref=%u->%u) tmpfs=(%s)\n",
+            [report appendFormat:@"  vm_remap_ovw_perm: perm=(alloc=0x%x,ovw=0x%x,ref=%u->%u) rlim=(rc=%d/%d,ovw=0x%x,ref->%u) resMed=(mk=0x%x,o1=0x%x,o16=0x%x,ref=%u->%u->%u) anon=(o1=0x%x,o16=0x%x,ref=%u->%u->%u) rmSrc=(0x%x,40=0x%x,49=0x%x,cp=0x%x,cp40=0x%x,ref=%u->%u,l40=%u->%u,fr=%u->%u) rmBig=(ak=0x%x,ovw=0x%x,ref=%u->%u) resCS=(mk=0x%x,ovw=0x%x,cp=0x%x,prot=0x%x,cpOvw=0x%x,txt=0x%x/0x%x:ref=%u->%u,mm=0x%x/0x%x:e=%d:ref=%u->%u) tmpfs=(%s)\n",
              permAllocKr, permOvwKr, refPre, refPostPerm, rlimRc, rlimErr, rlimOvwKr, refPostRlim,
              rmMakeKr, rmOvw1Kr, rmOvw16Kr, refPre, refRm1, refRm16,
              anonOvw1Kr, anonOvw16Kr, anonRefPre, anonRef1, anonRef16,
-             rmSrcKr, rmSrc40Kr, f49Kr, rmSrcCpKr, rmSrc40CpKr, rmDstRefPre, rmDstRefPost,
+             rmSrcKr, rmSrc40Kr, f49Kr, rmSrcCpKr, rmSrc40CpKr, rmDstRefPre, rmDstRefPost, rm40RefPre, rm40RefPost, rmFreshRefPre, rmFreshRefPost,
              rmBigAllocKr, rmBigOvwKr, rmBigRefPre, rmBigRefPost,
              rcsMakeKr, rcsOvwKr, rcsCpKr, rcsProtKr, rcsCpOvwKr,
-             txtOvwKr, txtCpOvwKr, mmOvwKr, mmCpOvwKr, txtRefPre, txtRefPost, sfs.f_fstypename];
+             txtOvwKr, txtCpOvwKr, txtRefPre, txtRefPost, mmOvwKr, mmCpOvwKr, mmErr, mmRefPre, mmRefPost, sfs.f_fstypename];
 
             vm_deallocate(mach_task_self(), vrSrc, vrSz);
         }

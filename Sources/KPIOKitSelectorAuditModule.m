@@ -2456,7 +2456,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     atomic_store_explicit(&sGate, 1, memory_order_release);
                                     while (atomic_load_explicit(&sGate, memory_order_acquire) < 2) {
                                     }
-                                    const int srDelays[6] = { 0, 2, 5, 10, 20, 40 };
+                                    const int srDelays[6] = { 0, 0, 1, 1, 2, 3 };
                                     int sDelay = srDelays[(sri >> 1) % 6];
                                     if (sDelay > 0) usleep((useconds_t)sDelay);
                                     for (int qbi = 0; qbi < 4; qbi++) {
@@ -2468,7 +2468,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 while (atomic_load_explicit(&sGate, memory_order_acquire) < 1) {
                                 }
                                 atomic_store_explicit(&sGate, 2, memory_order_release);
-                                if ((sri & 1) && ((sri >> 1) & 1)) usleep(4);
+                                int closeStagger = ((sri >> 1) & 3) * 2;
+                                if ((sri & 1) && closeStagger > 0) usleep((useconds_t)closeStagger);
                                 if (sri & 1) {
                                     uint64_t delSCq = (uint64_t)sCqId;
                                     io->callMethod(sConn, 7, &delSCq, 1, NULL, 0, NULL, NULL, NULL, NULL);
