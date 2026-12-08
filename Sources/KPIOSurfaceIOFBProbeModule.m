@@ -487,7 +487,7 @@
                                 kern_return_t retainKr = mach_port_mod_refs(mach_task_self(), rConn, MACH_PORT_RIGHT_SEND, 1);
                                 __block kern_return_t thAddKr = KERN_FAILURE;
                                 __block atomic_int gate = 0;
-                                const int rDelays[6] = { 4, 6, 8, 10, 12, 16 };
+                                const int rDelays[6] = { 6, 8, 9, 10, 11, 12 };
                                 int selDelayUs = rDelays[ri % 6];
                                 dispatch_group_async(rGrp, rQ, ^{
                                     uint64_t rRef[2] = { 0x4b50373500000001ULL + (uint64_t)ri, 0 };

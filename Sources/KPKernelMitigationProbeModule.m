@@ -18,6 +18,9 @@
 #import <stdatomic.h>
 #import <unistd.h>
 #import <uuid/uuid.h>
+#if __has_include(<ptrauth.h>)
+#include <ptrauth.h>
+#endif
 
 typedef int (*KPCsopsFn)(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
 typedef kern_return_t (*KPMakeMemEntry64Fn)(vm_map_t target_task, memory_object_size_t *size, memory_object_offset_t offset, vm_prot_t permission, mach_port_t *object_handle, mach_port_t parent_handle);
@@ -2402,8 +2405,13 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             }
                             vm_deallocate(mach_task_self(), rcsCpTarget, vrSz * 2);
                         }
-                        // Probe app's own __TEXT page + mmap(MAP_PRIVATE | MAP_RESILIENT_CODESIGN) overwrite onto IOSurface-backed dst
-                        vm_address_t txtPage = ((vm_address_t)(uintptr_t)&KPMitigationTextAnchor) & ~(vm_address_t)(vrSz - 1);
+                        // Probe app's own __TEXT page (PAC-stripped) + mmap(MAP_PRIVATE | MAP_RESILIENT_CODESIGN) overwrite onto IOSurface-backed dst
+#if defined(__arm64e__) || __has_feature(ptrauth_calls)
+                        uintptr_t txtAnchorRaw = (uintptr_t)ptrauth_strip((void *)&KPMitigationTextAnchor, ptrauth_key_function_pointer);
+#else
+                        uintptr_t txtAnchorRaw = (uintptr_t)&KPMitigationTextAnchor;
+#endif
+                        vm_address_t txtPage = ((vm_address_t)txtAnchorRaw) & ~(vm_address_t)(vrSz - 1);
                         {
                             vm_address_t tqAddr = txtPage;
                             vm_size_t tqSz = 0;

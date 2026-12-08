@@ -15,6 +15,22 @@ typedef struct {
     AudioStreamPacketDescription pktDesc;
 } KPAC3FeedCtx;
 
+typedef struct {
+    uint8_t *buf;
+    size_t capBytes;
+    size_t bitPos;
+} KPAC3BitWriter;
+
+static void KPAC3PutBits(KPAC3BitWriter *bw, uint32_t val, int nbits) {
+    for (int i = nbits - 1; i >= 0; i--) {
+        size_t byteIdx = bw->bitPos >> 3;
+        if (byteIdx < bw->capBytes && ((val >> i) & 1U)) {
+            bw->buf[byteIdx] |= (uint8_t)(1U << (7U - (bw->bitPos & 7U)));
+        }
+        bw->bitPos++;
+    }
+}
+
 static uint16_t KPAC3Crc16(const uint8_t *buf, size_t len) {
     uint16_t crc = 0;
     for (size_t i = 0; i < len; i++) {
@@ -196,12 +212,53 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             KPAC3FeedCtx feedCtx;
             memset(&feedCtx, 0, sizeof(feedCtx));
             feedCtx.frameBytes = sizeof(feedCtx.frame);
-            // Valid 48 kHz 320 kbps stereo AC-3 frame (frmsizecod=0x1c -> 640 words = 1280 bytes, bsid=8, acmod=2)
-            feedCtx.frame[0] = 0x0b;
-            feedCtx.frame[1] = 0x77;
-            feedCtx.frame[4] = 0x1c;
-            feedCtx.frame[5] = 0x40;
-            feedCtx.frame[6] = 0x40;
+            // Valid 48 kHz 320 kbps stereo AC-3 silent frame (frmsizecod=0x1c -> 640 words = 1280 bytes)
+            KPAC3BitWriter bw = { feedCtx.frame, sizeof(feedCtx.frame) - 2, 0 };
+            KPAC3PutBits(&bw, 0x0b77U, 16); // syncword
+            KPAC3PutBits(&bw, 0x0000U, 16); // crc1 placeholder
+            KPAC3PutBits(&bw, 0U, 2);       // fscod=0 (48 kHz)
+            KPAC3PutBits(&bw, 0x1cU, 6);    // frmsizecod=28 (640 words = 1280B)
+            KPAC3PutBits(&bw, 8U, 5);       // bsid=8
+            KPAC3PutBits(&bw, 0U, 3);       // bsmod=0
+            KPAC3PutBits(&bw, 2U, 3);       // acmod=2 (2/0 L,R)
+            KPAC3PutBits(&bw, 0U, 2);       // dsurmod=0
+            KPAC3PutBits(&bw, 0U, 1);       // lfeon=0
+            KPAC3PutBits(&bw, 16U, 5);      // dialnorm=16
+            KPAC3PutBits(&bw, 0U, 1);       // compre=0
+            KPAC3PutBits(&bw, 0U, 1);       // langcode=0
+            KPAC3PutBits(&bw, 0U, 1);       // audprodie=0
+            KPAC3PutBits(&bw, 0U, 1);       // copyrightb=0
+            KPAC3PutBits(&bw, 1U, 1);       // origbs=1
+            KPAC3PutBits(&bw, 0U, 1);       // timecod1e=0
+            KPAC3PutBits(&bw, 0U, 1);       // timecod2e=0
+            KPAC3PutBits(&bw, 0U, 1);       // addbsie=0
+            for (int blk = 0; blk < 6; blk++) {
+                KPAC3PutBits(&bw, 0U, 2);   // blksw[0..1]=0
+                KPAC3PutBits(&bw, 3U, 2);   // dithflag[0..1]=1
+                KPAC3PutBits(&bw, 0U, 1);   // dynrnge=0
+                if (blk == 0) {
+                    KPAC3PutBits(&bw, 1U, 1); // cplstre=1
+                    KPAC3PutBits(&bw, 0U, 1); // cplinu=0
+                    KPAC3PutBits(&bw, 1U, 2); // chexpstr[0]=D15
+                    KPAC3PutBits(&bw, 1U, 2); // chexpstr[1]=D15
+                    KPAC3PutBits(&bw, 0U, 6); // chbwcod[0]=0
+                    KPAC3PutBits(&bw, 0U, 6); // chbwcod[1]=0
+                    for (int ch = 0; ch < 2; ch++) {
+                        KPAC3PutBits(&bw, 0U, 2); // gainrng=0
+                        KPAC3PutBits(&bw, 0U, 4); // dexps[0]=0
+                        for (int g = 0; g < 24; g++) KPAC3PutBits(&bw, 0U, 7);
+                    }
+                    KPAC3PutBits(&bw, 1U, 1); // baie=1
+                    KPAC3PutBits(&bw, 0U, 11); // sdcy/fdcy/sgain/dbpb/floor
+                    KPAC3PutBits(&bw, 1U, 1); // snroffste=1
+                    KPAC3PutBits(&bw, 0U, 20); // csnroffst=0, fsnroffst/fgaincod=0
+                    KPAC3PutBits(&bw, 0U, 2); // deltbaie=0, skiple=0
+                } else {
+                    KPAC3PutBits(&bw, 0U, 1); // cplstre=0
+                    KPAC3PutBits(&bw, 0U, 4); // chexpstr[0..1]=EXP_REUSE
+                    KPAC3PutBits(&bw, 0U, 4); // baie=0, snroffste=0, deltbaie=0, skiple=0
+                }
+            }
             // CRC1 covers 5/8 of 640 words = 400 words (bytes 4..799); CRC2 covers bytes 800..1277
             uint16_t crc1 = KPAC3Crc16(&feedCtx.frame[4], 800 - 4);
             feedCtx.frame[2] = (uint8_t)(crc1 >> 8);
