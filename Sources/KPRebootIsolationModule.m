@@ -102,6 +102,16 @@
                 _title = @"Iso 3e-4: x420 UserPtr Pad";
                 _subtitle = @"Safe 128x128 x420 backed by vm_allocate 128KB via IOSurfaceAddress";
                 break;
+            case KPRebootIsolationModeAutoX420_96Pad:
+                _identifier = @"v5.iso.autox420_96pad";
+                _title = @"Iso 3e-5: x420 96 Pad+Span";
+                _subtitle = @"Safe 96x96 x420 (64KB padded) + full per-page DMA write span scan";
+                break;
+            case KPRebootIsolationModeAutoX420Tail:
+                _identifier = @"v5.iso.autox420_tail";
+                _title = @"Iso 3e-6: x420 128 TailDump";
+                _subtitle = @"Safe 128x128 x420 (128KB padded) tail-byte hex dump + reverse xfer";
+                break;
         }
     }
     return self;
@@ -332,7 +342,9 @@
                    self.mode == KPRebootIsolationModeAutoX420_64 ||
                    self.mode == KPRebootIsolationModeAutoX420Pad ||
                    self.mode == KPRebootIsolationModeAutoX420_256Pad ||
-                   self.mode == KPRebootIsolationModeAutoX420UserPtr) {
+                   self.mode == KPRebootIsolationModeAutoX420UserPtr ||
+                   self.mode == KPRebootIsolationModeAutoX420_96Pad ||
+                   self.mode == KPRebootIsolationModeAutoX420Tail) {
             uint32_t af = '&420';
             if (self.mode == KPRebootIsolationModeAuto422) af = '&422';
             else if (self.mode == KPRebootIsolationModeAutoA420) af = 'a420';
@@ -342,15 +354,20 @@
                      self.mode == KPRebootIsolationModeAutoX420_64 ||
                      self.mode == KPRebootIsolationModeAutoX420Pad ||
                      self.mode == KPRebootIsolationModeAutoX420_256Pad ||
-                     self.mode == KPRebootIsolationModeAutoX420UserPtr) af = 'x420';
+                     self.mode == KPRebootIsolationModeAutoX420UserPtr ||
+                     self.mode == KPRebootIsolationModeAutoX420_96Pad ||
+                     self.mode == KPRebootIsolationModeAutoX420Tail) af = 'x420';
             NSInteger dim = 128;
             if (self.mode == KPRebootIsolationModeAutoX420_64) dim = 64;
+            else if (self.mode == KPRebootIsolationModeAutoX420_96Pad) dim = 96;
             else if (self.mode == KPRebootIsolationModeAutoX420_256Pad) dim = 256;
             BOOL skipTransfer = (self.mode == KPRebootIsolationModeAutoX420Geom);
             const char *suffix = "";
             if (self.mode == KPRebootIsolationModeAutoX420Pad) suffix = "_pad";
             else if (self.mode == KPRebootIsolationModeAutoX420_256Pad) suffix = "_256pad";
             else if (self.mode == KPRebootIsolationModeAutoX420UserPtr) suffix = "_uptr";
+            else if (self.mode == KPRebootIsolationModeAutoX420_96Pad) suffix = "_96pad";
+            else if (self.mode == KPRebootIsolationModeAutoX420Tail) suffix = "_tail";
             else if (skipTransfer) suffix = "_geom";
             NSString *fmtName = [NSString stringWithFormat:@"%c%c%c%c_%ld%s",
                                  (char)(af >> 24), (char)(af >> 16), (char)(af >> 8), (char)af,
@@ -363,8 +380,11 @@
             }];
             vm_address_t userPtrBuf = 0;
             size_t userPtrSz = 131072;
-            if (self.mode == KPRebootIsolationModeAutoX420Pad) {
+            if (self.mode == KPRebootIsolationModeAutoX420Pad ||
+                self.mode == KPRebootIsolationModeAutoX420Tail) {
                 afProps[(__bridge NSString *)kIOSurfaceAllocSize] = @(131072);
+            } else if (self.mode == KPRebootIsolationModeAutoX420_96Pad) {
+                afProps[(__bridge NSString *)kIOSurfaceAllocSize] = @(65536);
             } else if (self.mode == KPRebootIsolationModeAutoX420_256Pad) {
                 afProps[(__bridge NSString *)kIOSurfaceAllocSize] = @(262144);
             } else if (self.mode == KPRebootIsolationModeAutoX420UserPtr) {
@@ -451,6 +471,40 @@
                     aLine = [NSString stringWithFormat:@"  iosa:autoTile:%@ -> sz=%zu pl=%zu kr=0x%x b0=0x%02x bEnd=0x%02x span=(%zd..%zd,cnt=%zu,pages=[%@])",
                              fmtName, afSz, afPl, (unsigned)afKr, afB0, afBEnd, firstDiff, lastDiff, diffCnt,
                              [pgSpans componentsJoinedByString:@","]];
+                    if (self.mode == KPRebootIsolationModeAutoX420Tail) {
+                        NSMutableString *tailHex = [NSMutableString string];
+                        if (IOSurfaceLock(afSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                            const uint8_t *ab = (const uint8_t *)IOSurfaceGetBaseAddress(afSurf);
+                            if (ab && afSz >= 16512) {
+                                for (size_t ti = 16384; ti < 16512 && ti < afSz; ti++) {
+                                    [tailHex appendFormat:@"%02x", ab[ti]];
+                                }
+                            }
+                            IOSurfaceUnlock(afSurf, kIOSurfaceLockReadOnly, NULL);
+                        }
+                        kern_return_t revKr = (kern_return_t)0xe00002c7;
+                        uint8_t revB0 = 0;
+                        IOSurfaceRef revDst = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                            (__bridge NSString *)kIOSurfaceWidth: @128,
+                            (__bridge NSString *)kIOSurfaceHeight: @128,
+                            (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+                            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA')
+                        });
+                        if (revDst) {
+                            @try { revKr = fTransfer(accel, afSurf, revDst, NULL, NULL, NULL, NULL); }
+                            @catch (NSException *ex) { (void)ex; revKr = (kern_return_t)0xe00002bc; }
+                            if (IOSurfaceLock(revDst, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                                const uint8_t *rb = (const uint8_t *)IOSurfaceGetBaseAddress(revDst);
+                                if (rb) revB0 = rb[0];
+                                IOSurfaceUnlock(revDst, kIOSurfaceLockReadOnly, NULL);
+                            }
+                            CFRelease(revDst);
+                        }
+                        NSString *tLine = [NSString stringWithFormat:@"  iosa:tail128 rev=(kr=0x%x,b0=0x%02x) p1[0..127]=%@",
+                                           (unsigned)revKr, revB0, tailHex];
+                        [KPLog.shared append:tLine];
+                        [report appendFormat:@"%@\n", tLine];
+                    }
                 }
                 CFRelease(afSurf);
             } else {

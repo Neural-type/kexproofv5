@@ -2449,7 +2449,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             }
                                             // v5.0.116-125: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs/raw variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; } n2uCases[25] = {
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; } n2uCases[27] = {
                                                     { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
                                                     { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
                                                     { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO },
@@ -2474,9 +2474,11 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     { "n2_dc_t3_zlib_ro", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES },
                                                     { "n2_dc_z_nodst", YES, NO, YES, NO, YES, NO, NO, YES, NO, NO, NO },
                                                     { "n2_plain_ro_data", NO, NO, NO, YES, YES, YES, NO, YES, NO, NO, YES },
-                                                    { "n2_plain_rw", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO }
+                                                    { "n2_plain_rw", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO },
+                                                    { "n1_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, YES, NO, YES },
+                                                    { "n2_dc_t3_rw", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO }
                                                 };
-                                                for (int ci = 0; ci < 25; ci++) {
+                                                for (int ci = 0; ci < 27; ci++) {
                                                     [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"xpc:rev:%s", n2uCases[ci].tag]];
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
