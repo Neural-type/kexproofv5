@@ -2109,6 +2109,9 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             kern_return_t fpRemKr = KERN_INVALID_ARGUMENT, fpRd1 = KERN_INVALID_ARGUMENT, fpRd2 = KERN_INVALID_ARGUMENT, fpWr1 = KERN_INVALID_ARGUMENT;
                             uint8_t fpB1 = 0, fpB2 = 0;
                             int fpSurf1 = 0, fpSurf2 = 0, fpSurfW = 0;
+                            int fpMadv = -1, fpMadvErr = 0;
+                            kern_return_t fpSwLk = KERN_INVALID_ARGUMENT, fpSwRd = KERN_INVALID_ARGUMENT, fpSwWr = KERN_INVALID_ARGUMENT;
+                            uint8_t fpSwB0 = 0;
                             if (fpW >= 0) {
                                 fcntl(fpW, F_NOCACHE, 1);
                                 uint8_t *fpBuf = (uint8_t *)malloc(ps * 2);
@@ -2157,9 +2160,6 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                             }
                                             vm_deallocate(mach_task_self(), fpRem, ps * 4);
                                         }
-                                        int fpMadv = -1, fpMadvErr = 0;
-                                        kern_return_t fpSwLk = KERN_INVALID_ARGUMENT, fpSwRd = KERN_INVALID_ARGUMENT, fpSwWr = KERN_INVALID_ARGUMENT;
-                                        uint8_t fpSwB0 = 0;
                                         void *fpMapW = mmap(NULL, ps * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE, fpR, 0);
                                         if (fpMapW != MAP_FAILED) {
                                             errno = 0;
