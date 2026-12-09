@@ -12,6 +12,7 @@
 #define UF_COMPRESSED 0x00000020
 #endif
 #import <arpa/inet.h>
+#import <sys/xattr.h>
 #import <zlib.h>
 #if __has_include(<sys/acl.h>)
 #import <sys/acl.h>
