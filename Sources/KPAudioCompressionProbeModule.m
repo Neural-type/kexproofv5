@@ -198,8 +198,19 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         size_t lz4RawOut1 = lz4RawCs ? dec(blkOut, 1, lz4RawComp, lz4RawCs, NULL, 0x101) : 0;
         uint8_t badLz4Raw[8] = { 0xf0, 0xff, 0xff, 0xff, 'X', 0x01, 0x00, 0x00 };
         size_t lz4RawBad = dec(blkOut, 16, badLz4Raw, sizeof(badLz4Raw), NULL, 0x101);
-        [report appendFormat:@"  27.2.1 bounds(BLOCK_SWITCH/lz4raw): lzfse(enc=%zu,rt=%zu,o1=%zu,o15=%zu,mut=%zu) lz4raw(enc=%zu,rt=%zu,o1=%zu,bad=%zu)\n",
-         lzfseCs, lzfseRt, lzfseOut1, lzfseOut15, lzfseMut, lz4RawCs, lz4RawRt, lz4RawOut1, lz4RawBad];
+
+        // 27.2.1 Brotli (COMPRESSION_BROTLI = 0xB02) round-trip + small dstSize + malformed stream bounds
+        uint8_t brotliComp[8192] = {0};
+        size_t brotliCs = enc(brotliComp, sizeof(brotliComp), blkSrc, sizeof(blkSrc), NULL, 0xB02);
+        size_t brotliRt = brotliCs ? dec(blkOut, sizeof(blkOut), brotliComp, brotliCs, NULL, 0xB02) : 0;
+        size_t brotliOut1 = brotliCs ? dec(blkOut, 1, brotliComp, brotliCs, NULL, 0xB02) : 0;
+        size_t brotliOut15 = brotliCs ? dec(blkOut, 15, brotliComp, brotliCs, NULL, 0xB02) : 0;
+        uint8_t badBrotli[12] = { 0x1b, 0xff, 0xff, 0xff, 0xff, 0x7f, 0xfe, 0xfd, 0x00, 0x00, 0x00, 0x00 };
+        size_t brotliBad = dec(blkOut, 64, badBrotli, sizeof(badBrotli), NULL, 0xB02);
+
+        [report appendFormat:@"  27.2.1 bounds(BLOCK_SWITCH/lz4raw/brotli): lzfse(enc=%zu,rt=%zu,o1=%zu,o15=%zu,mut=%zu) lz4raw(enc=%zu,rt=%zu,o1=%zu,bad=%zu) brotli(enc=%zu,rt=%zu,o1=%zu,o15=%zu,bad=%zu)\n",
+         lzfseCs, lzfseRt, lzfseOut1, lzfseOut15, lzfseMut, lz4RawCs, lz4RawRt, lz4RawOut1, lz4RawBad,
+         brotliCs, brotliRt, brotliOut1, brotliOut15, brotliBad];
     } else {
         [report appendString:@"  libcompression symbols unavailable\n"];
     }

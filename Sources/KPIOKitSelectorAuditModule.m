@@ -5751,6 +5751,27 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     [s31Swp addObject:[NSString stringWithFormat:@"%llu=0x%x(o%zu)", scv, skr2, so2Sz]];
                 }
             }
+            // 27.0->27.2 AppleSEPKeyStore DER cache size sweep (sels 17, 31, 35)
+            const size_t derSzs[] = { 4, 256, 1024, 4096 };
+            for (size_t di = 0; di < sizeof(derSzs) / sizeof(derSzs[0]); di++) {
+                size_t dSz = derSzs[di];
+                uint8_t *derBuf = (uint8_t *)calloc(1, dSz);
+                if (derBuf) {
+                    derBuf[0] = 0x30;
+                    derBuf[1] = (dSz <= 128) ? (uint8_t)(dSz - 2) : 0x82;
+                    if (dSz > 128) {
+                        size_t inner = dSz - 4;
+                        derBuf[2] = (uint8_t)((inner >> 8) & 0xff);
+                        derBuf[3] = (uint8_t)(inner & 0xff);
+                    }
+                    uint64_t dSc = 0; uint8_t dOut[256] = {0}; size_t dOutSz = sizeof(dOut);
+                    kern_return_t dk17 = io->callMethod(aksConn, 17, &dSc, 1, derBuf, dSz, NULL, NULL, dOut, &dOutSz);
+                    size_t dOut35Sz = sizeof(dOut);
+                    kern_return_t dk35 = io->callMethod(aksConn, 35, &dSc, 1, derBuf, dSz, NULL, NULL, dOut, &dOut35Sz);
+                    [aksT1Out addObject:[NSString stringWithFormat:@"der%zu(17=0x%x/o%zu,35=0x%x/o%zu)", dSz, dk17, dOutSz, dk35, dOut35Sz]];
+                    free(derBuf);
+                }
+            }
             uint8_t aksInSt[256] = {0};
             const size_t aksStSzs[] = { 4, 8, 16, 24, 32, 48, 64, 128, 256 };
             for (uint32_t sel = 0; sel < 160; sel++) {
