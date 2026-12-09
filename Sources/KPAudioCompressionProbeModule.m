@@ -393,7 +393,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
     {
         typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch; } KPCMTime;
         typedef struct { KPCMTime duration; KPCMTime presentationTimeStamp; KPCMTime decodeTimeStamp; } KPCMSampleTimingInfo;
-        typedef struct { uint32_t version; void (*outputCallback)(void *, void *, OSStatus, uint32_t, CFTypeRef); void *outputCallbackRefCon; } KPVTDecompCallbackRecord;
+        typedef struct { void (*outputCallback)(void *, void *, OSStatus, uint32_t, CFTypeRef, KPCMTime, KPCMTime); void *outputCallbackRefCon; } KPVTDecompCallbackRecord;
 
         void *vtH = dlopen("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox", RTLD_LAZY);
         void *cmH = dlopen("/System/Library/Frameworks/CoreMedia.framework/CoreMedia", RTLD_LAZY);
@@ -531,7 +531,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             }
             if (fmtSt == noErr && fmtDesc) {
                 CFTypeRef decSess = NULL;
-                KPVTDecompCallbackRecord cb = { 1, NULL, NULL };
+                KPVTDecompCallbackRecord cb = { NULL, NULL };
                 decCreateSt = fnDecCreate(kCFAllocatorDefault, fmtDesc, NULL, NULL, &cb, &decSess);
                 if (decCreateSt == noErr && decSess && fnBlkCreate && fnSmpCreate && fnDecDecode) {
                     if (avcCap.capturedSample) {
@@ -567,7 +567,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             }
             if (hevcCap.capturedFmt && hevcCap.capturedSample && fnDecDecode) {
                 CFTypeRef hDec = NULL;
-                KPVTDecompCallbackRecord hcb = { 1, NULL, NULL };
+                KPVTDecompCallbackRecord hcb = { NULL, NULL };
                 if (fnDecCreate(kCFAllocatorDefault, hevcCap.capturedFmt, NULL, NULL, &hcb, &hDec) == noErr && hDec) {
                     decHevcSt = fnDecDecode(hDec, hevcCap.capturedSample, 0, NULL, NULL);
                     if (fnDecWait) fnDecWait(hDec);
