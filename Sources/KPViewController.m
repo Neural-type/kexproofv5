@@ -160,6 +160,7 @@
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Split192AndBpr],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_BprWidthCross],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_PageBprSweep],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_SurfPlaneBounds],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModePosY],
     ];
     NSMutableArray<NSMutableArray<id<KPTestModule>> *> *groups = [NSMutableArray array];
