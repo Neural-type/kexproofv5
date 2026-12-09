@@ -197,7 +197,7 @@
 
 - (NSString *)runReport {
     NSMutableString *report = [NSMutableString string];
-    [report appendFormat:@"=== KexProofV5 · %@ (v5.0.123) ===\n", self.title];
+    [report appendFormat:@"=== KexProofV5 · %@ (v5.0.124) ===\n", self.title];
     [report appendFormat:@"iOS %@ uid=%d\n", UIDevice.currentDevice.systemVersion, getuid()];
 
     if (self.mode == KPRebootIsolationModeDecmpfs) {

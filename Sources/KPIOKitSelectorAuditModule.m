@@ -44,6 +44,14 @@ static BOOL KPQueryRegionTopObjID(vm_address_t addr, uint32_t *outObjID, vm_size
     return NO;
 }
 
+static BOOL KPSafeZeroRegion(vm_address_t addr, size_t len) {
+    if (!addr || !len) return NO;
+    vm_size_t avail = 0;
+    if (!KPQueryRegionTopObjID(addr, NULL, &avail) || avail < len) return NO;
+    memset((void *)(uintptr_t)addr, 0, len);
+    return YES;
+}
+
 static void KPDeallocateIfSameObj(vm_address_t addr, vm_size_t size, uint32_t expectedObjID) {
     if (!addr || !size || !expectedObjID) return;
     uint32_t curObjID = 0;
@@ -2845,12 +2853,13 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         size_t iCmdSz = sizeof(iCmdShm), iSegSz = sizeof(iSegShm);
                         kern_return_t iC1 = io->callMethod(isoConn, 12, iSArgs, 2, NULL, 0, NULL, NULL, iCmdShm, &iCmdSz);
                         kern_return_t iC2 = io->callMethod(isoConn, 12, iSArgs, 2, NULL, 0, NULL, NULL, iSegShm, &iSegSz);
-                        if (iCqId != 0 && iC1 == KERN_SUCCESS && iC2 == KERN_SUCCESS && iCmdShm[0] && iSegShm[0]) {
+                        if (iCqId != 0 && iC1 == KERN_SUCCESS && iC2 == KERN_SUCCESS &&
+                            KPSafeZeroRegion((vm_address_t)iCmdShm[0], 0x1000) &&
+                            KPSafeZeroRegion((vm_address_t)iSegShm[0], 0x200)) {
                             uint32_t sliceBytes = 0x9a8U;
                             uint32_t ctype = 1U;
                             uint32_t totalBytes = 8U + 0xc0U + sliceBytes;
                             uint32_t *ac = (uint32_t *)(uintptr_t)iCmdShm[0];
-                            memset(ac, 0, 0x1000);
                             ac[0] = 0x10000U;
                             ac[1] = totalBytes;
                             uint8_t *desc = (uint8_t *)(uintptr_t)(iCmdShm[0] + 8);
@@ -2879,7 +2888,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             uint32_t *c1Counts = (uint32_t *)(cmdData + 0xc8 + 0x34);
                             c1Counts[15] = spillIso[si].cnt15;
                             uint32_t *iSeg = (uint32_t *)(uintptr_t)iSegShm[0];
-                            memset(iSeg, 0, 0x200);
                             iSeg[0] = 1; iSeg[2] = 1; iSeg[6] = 0; iSeg[7] = totalBytes;
                             uint8_t *iCbIn = (uint8_t *)calloc(1, subHitSz);
                             uint32_t iCmdShmId = (uint32_t)(iCmdShm[1] >> 32);
@@ -2955,16 +2963,16 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         size_t sCmdSz = sizeof(sCmdShm), sSegSz = sizeof(sSegShm);
                         kern_return_t sC1 = io->callMethod(sConn, 12, sSArgs, 2, NULL, 0, NULL, NULL, sCmdShm, &sCmdSz);
                         kern_return_t sC2 = io->callMethod(sConn, 12, sSArgs, 2, NULL, 0, NULL, NULL, sSegShm, &sSegSz);
-                        if (sCqId != 0 && sC1 == KERN_SUCCESS && sC2 == KERN_SUCCESS && sCmdShm[0] && sSegShm[0]) {
+                        if (sCqId != 0 && sC1 == KERN_SUCCESS && sC2 == KERN_SUCCESS &&
+                            KPSafeZeroRegion((vm_address_t)sCmdShm[0], 0x1000) &&
+                            KPSafeZeroRegion((vm_address_t)sSegShm[0], 0x200)) {
                             uint8_t *sBase = (uint8_t *)(uintptr_t)sCmdShm[0];
-                            memset(sBase, 0, 0x1000);
                             uint32_t kId = 2U, kSz = 0x10U;
                             uint64_t kMs = 2ULL;
                             memcpy(sBase + 0, &kId, 4);
                             memcpy(sBase + 4, &kSz, 4);
                             memcpy(sBase + 8, &kMs, 8);
                             uint32_t *sSeg = (uint32_t *)(uintptr_t)sSegShm[0];
-                            memset(sSeg, 0, 0x200);
                             sSeg[0] = 1;
                             sSeg[2] = 1U;
                             sSeg[3] = 0xC0000001U;
