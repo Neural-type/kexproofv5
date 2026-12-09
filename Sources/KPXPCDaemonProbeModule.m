@@ -2446,23 +2446,26 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                 unlink(ufDst.fileSystemRepresentation);
                                                 unlink(ufCanary.fileSystemRepresentation);
                                             }
-                                            // v5.0.116-118: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs variants
+                                            // v5.0.116-121: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; } n2uCases[12] = {
-                                                    { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO },
-                                                    { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO },
-                                                    { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO },
-                                                    { "n2uf0", YES, NO, YES, YES, NO, NO, NO, NO, NO },
-                                                    { "n2nodst", YES, NO, YES, NO, NO, NO, NO, NO, NO },
-                                                    { "n2uf_stg", YES, NO, YES, YES, YES, NO, NO, NO, NO },
-                                                    { "n2dc_nodst", NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_nodst", NO, NO, NO, NO, NO, YES, NO, NO, NO },
-                                                    { "n2t4_nodst", YES, NO, YES, NO, NO, NO, YES, NO, NO },
-                                                    { "n2_same_stg", NO, NO, NO, YES, YES, YES, NO, NO, NO },
-                                                    { "n2_decmp_only", YES, NO, YES, YES, YES, NO, NO, YES, NO },
-                                                    { "n1_uf_dst", YES, NO, YES, YES, YES, NO, NO, NO, YES }
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; } n2uCases[15] = {
+                                                    { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2uf0", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2nodst", YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2uf_stg", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO },
+                                                    { "n2dc_nodst", NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_nodst", NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO },
+                                                    { "n2t4_nodst", YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO },
+                                                    { "n2_same_stg", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO },
+                                                    { "n2_decmp_only", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, NO },
+                                                    { "n1_uf_dst", YES, NO, YES, YES, YES, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, NO },
+                                                    { "n2_dc_ro", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, YES },
+                                                    { "n2_xa_stg", NO, NO, NO, YES, YES, YES, NO, YES, NO, YES, NO }
                                                 };
-                                                for (int ci = 0; ci < 12; ci++) {
+                                                for (int ci = 0; ci < 15; ci++) {
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
                                                     NSString *uDst = [uSrc stringByAppendingString:@"_XXXXXX"];
@@ -2474,6 +2477,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         truncate(uSrc.fileSystemRepresentation, 0);
                                                     }
                                                     [@"CANARY_N2UF_ORIG" writeToFile:uCan atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                    if (n2uCases[ci].roCan) {
+                                                        chmod(uCan.fileSystemRepresentation, 0444);
+                                                    }
                                                     unlink(uAli.fileSystemRepresentation);
                                                     unlink(uDst.fileSystemRepresentation);
                                                     int aliRc = n2uCases[ci].noAli ? 0 : link(uSrc.fileSystemRepresentation, uAli.fileSystemRepresentation);
@@ -2484,7 +2490,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                             : link(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation);
                                                     }
                                                     int xaRc = -1, chfRc = -1;
-                                                    if (!n2uCases[ci].noDecmp) {
+                                                    if (n2uCases[ci].plainXa) {
+                                                        const char *teStg = "utf-8;134217984";
+                                                        xaRc = setxattr(uSrc.fileSystemRepresentation, "com.apple.TextEncoding", teStg, strlen(teStg), 0, 0);
+                                                    } else if (!n2uCases[ci].noDecmp) {
                                                         if (n2uCases[ci].useT4) {
                                                             static const uint8_t decT4[16] = {
                                                                 'f','p','m','c', 0x04,0x00,0x00,0x00, 0x10,0x00,0x00,0x00, 0x00,0x00,0x00,0x00
@@ -2537,11 +2546,15 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     int dstLs = lstat(uDst.fileSystemRepresentation, &dstSt);
                                                     int sameIno = (canStRc == 0 && dstLs == 0 && uSt.st_ino == dstSt.st_ino) ? 1 : 0;
                                                     int addLs = (![uAddPath isEqualToString:@"nil"]) ? lstat(uAddPath.fileSystemRepresentation, &addSt) : -1;
+                                                    ssize_t canXaSz = listxattr(uCan.fileSystemRepresentation, NULL, 0, XATTR_NOFOLLOW);
                                                     NSString *uBody = [NSString stringWithContentsOfFile:uCan encoding:NSUTF8StringEncoding error:nil];
-                                                    [cfWriteHits addObject:[NSString stringWithFormat:@"%s=(a=%d,d=%d,xa=%d,cf=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,dls=%d:%d,als=%d:%lld:0x%x,add=%@,b=%@)",
+                                                    [cfWriteHits addObject:[NSString stringWithFormat:@"%s=(a=%d,d=%d,xa=%d,cf=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,m=0%o,cxa=%zd,dls=%d:%d,als=%d:%lld:0x%x,add=%@,b=%@)",
                                                                             n2uCases[ci].tag, aliRc, dstRc, xaRc, chfRc, uOk, uErr,
-                                                                            (int)uSt.st_uid, (long long)uSt.st_size, (unsigned)uSt.st_nlink, dstLs, sameIno,
+                                                                            (int)uSt.st_uid, (long long)uSt.st_size, (unsigned)uSt.st_nlink, (unsigned)(uSt.st_mode & 0777), canXaSz, dstLs, sameIno,
                                                                             addLs, (long long)addSt.st_size, (unsigned)addSt.st_flags, uAddPath, uBody ?: @"nil"]];
+                                                    if (n2uCases[ci].roCan) {
+                                                        chmod(uCan.fileSystemRepresentation, 0644);
+                                                    }
                                                     chflags(uSrc.fileSystemRepresentation, 0);
                                                     unlink(uSrc.fileSystemRepresentation);
                                                     unlink(uAli.fileSystemRepresentation);

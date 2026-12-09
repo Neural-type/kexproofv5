@@ -5437,6 +5437,98 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         }
                         if (lrgSurf) CFRelease(lrgSurf);
                     }
+                    // Also check 'x420' with allocSize=65536 + CompressedTileDataOffset=32768 and auto-computed compressed formats ('&420','&422','a420','&w10','x420')
+                    kern_return_t x420LrgKr = (kern_return_t)0xe00002c7;
+                    uint8_t x420LrgB0 = 0, x420LrgB4k = 0, x420LrgB32k = 0;
+                    {
+                        NSDictionary *x420LrgProps = @{
+                            (__bridge NSString *)kIOSurfaceWidth: @64,
+                            (__bridge NSString *)kIOSurfaceHeight: @64,
+                            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'x420'),
+                            (__bridge NSString *)kIOSurfaceAllocSize: @65536,
+                            @"IOSurfacePlaneInfo": @[
+                                @{
+                                    @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64,
+                                    @"IOSurfacePlaneBytesPerRow": @128, @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @8192,
+                                    @"IOSurfacePlaneBytesPerCompressedTileHeader": @4,
+                                    @"IOSurfacePlaneCompressedTileDataOffset": @32768,
+                                    @"IOSurfacePlaneCompressedTileDataSize": @8192,
+                                    @"IOSurfacePlaneCompressedTileHeaderSize": @512,
+                                    @"IOSurfacePlaneWidthInCompressedTiles": @4,
+                                    @"IOSurfacePlaneHeightInCompressedTiles": @4
+                                },
+                                @{
+                                    @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32,
+                                    @"IOSurfacePlaneBytesPerRow": @128, @"IOSurfacePlaneOffset": @8192, @"IOSurfacePlaneSize": @4096
+                                }
+                            ]
+                        };
+                        IOSurfaceRef xLrg = IOSurfaceCreate((__bridge CFDictionaryRef)x420LrgProps);
+                        if (xLrg && liveSurf && fTransfer) {
+                            if (IOSurfaceLock(xLrg, 0, NULL) == KERN_SUCCESS) {
+                                void *xb = IOSurfaceGetBaseAddress(xLrg);
+                                if (xb) memset(xb, 0x11, 65536);
+                                IOSurfaceUnlock(xLrg, 0, NULL);
+                            }
+                            @try { x420LrgKr = fTransfer(accel, liveSurf, xLrg, NULL, NULL, NULL, NULL); }
+                            @catch (NSException *ex) { (void)ex; x420LrgKr = (kern_return_t)0xe00002bc; }
+                            if (IOSurfaceLock(xLrg, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                                const uint8_t *xb = (const uint8_t *)IOSurfaceGetBaseAddress(xLrg);
+                                if (xb) { x420LrgB0 = xb[0]; x420LrgB4k = xb[8192]; x420LrgB32k = xb[32768]; }
+                                IOSurfaceUnlock(xLrg, kIOSurfaceLockReadOnly, NULL);
+                            }
+                        } else if (!xLrg) {
+                            x420LrgKr = (kern_return_t)0xe00002bd;
+                        }
+                        if (xLrg) CFRelease(xLrg);
+                    }
+                    NSMutableArray<NSString *> *autoTileHits = [NSMutableArray array];
+                    const uint32_t autoFmts[5] = { '&420', '&422', 'a420', '&w10', 'x420' };
+                    for (size_t afi = 0; afi < 5; afi++) {
+                        uint32_t af = autoFmts[afi];
+                        IOSurfaceRef afSurf = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                            (__bridge NSString *)kIOSurfaceWidth: @128,
+                            (__bridge NSString *)kIOSurfaceHeight: @128,
+                            (__bridge NSString *)kIOSurfacePixelFormat: @(af)
+                        });
+                        if (afSurf) {
+                            size_t afSz = IOSurfaceGetAllocSize(afSurf);
+                            size_t afPl = IOSurfaceGetPlaneCount(afSurf);
+                            CFTypeRef pInfo = IOSurfaceCopyValue(afSurf, CFSTR("IOSurfacePlaneInfo"));
+                            long long tdOff = -1, thSz = -1;
+                            if (pInfo && CFGetTypeID(pInfo) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)pInfo) > 0) {
+                                NSDictionary *p0 = (__bridge NSDictionary *)CFArrayGetValueAtIndex((CFArrayRef)pInfo, 0);
+                                if ([p0 isKindOfClass:[NSDictionary class]]) {
+                                    if (p0[@"IOSurfacePlaneCompressedTileDataOffset"]) tdOff = [p0[@"IOSurfacePlaneCompressedTileDataOffset"] longLongValue];
+                                    if (p0[@"IOSurfacePlaneCompressedTileHeaderSize"]) thSz = [p0[@"IOSurfacePlaneCompressedTileHeaderSize"] longLongValue];
+                                }
+                            }
+                            if (pInfo) CFRelease(pInfo);
+                            if (IOSurfaceLock(afSurf, 0, NULL) == KERN_SUCCESS) {
+                                void *ab = IOSurfaceGetBaseAddress(afSurf);
+                                if (ab && afSz > 0) memset(ab, 0x11, afSz);
+                                IOSurfaceUnlock(afSurf, 0, NULL);
+                            }
+                            kern_return_t afKr = (kern_return_t)0xe00002c7;
+                            if (liveSurf && fTransfer) {
+                                @try { afKr = fTransfer(accel, liveSurf, afSurf, NULL, NULL, NULL, NULL); }
+                                @catch (NSException *ex) { (void)ex; afKr = (kern_return_t)0xe00002bc; }
+                            }
+                            uint8_t afB0 = 0;
+                            if (IOSurfaceLock(afSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                                const uint8_t *ab = (const uint8_t *)IOSurfaceGetBaseAddress(afSurf);
+                                if (ab && afSz > 0) afB0 = ab[0];
+                                IOSurfaceUnlock(afSurf, kIOSurfaceLockReadOnly, NULL);
+                            }
+                            [autoTileHits addObject:[NSString stringWithFormat:@"%c%c%c%c(sz=%zu,pl=%zu,td=%lld,th=%lld,xf=0x%x,b0=0x%02x)",
+                                                     (char)(af >> 24), (char)(af >> 16), (char)(af >> 8), (char)af,
+                                                     afSz, afPl, tdOff, thSz, (unsigned)afKr, afB0]];
+                            CFRelease(afSurf);
+                        } else {
+                            [autoTileHits addObject:[NSString stringWithFormat:@"%c%c%c%c(nil)",
+                                                     (char)(af >> 24), (char)(af >> 16), (char)(af >> 8), (char)af]];
+                        }
+                    }
                     // Sweep tiled/compressed pixel formats ('&420','&422','a420','x420') as destination with OOB tile metadata
                     NSMutableArray<NSString *> *tileFmtHits = [NSMutableArray array];
                     const uint32_t tileFmts[4] = { '&420', '&422', 'a420', 'x420' };
@@ -5558,7 +5650,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
 
                     // Negative/OOB yOffset + Transform + Filter/CustomFilter + SourceRect/DestRect + zero/16B TransformSurfaceData
                     kern_return_t yNegKr = (kern_return_t)0xe00002c7, yBigKr = (kern_return_t)0xe00002c7, fltScaleKr = (kern_return_t)0xe00002c7;
-                    kern_return_t rectNegKr = (kern_return_t)0xe00002c7, rectTrKr = (kern_return_t)0xe00002c7, trZeroKr = (kern_return_t)0xe00002c7, trCommKr = (kern_return_t)0xe00002c7;
+                    kern_return_t rectNegKr = (kern_return_t)0xe00002c7, rectTrKr = (kern_return_t)0xe00002c7, rectPosYKr = (kern_return_t)0xe00002c7, trZeroKr = (kern_return_t)0xe00002c7, trCommKr = (kern_return_t)0xe00002c7;
                     kern_return_t s1Sz0Kr = (kern_return_t)0xe00002c7, s1Sz16Kr = (kern_return_t)0xe00002c7, s1Sz512Kr = (kern_return_t)0xe00002c7;
                     uint8_t rectDstB0 = 0;
                     {
@@ -5596,6 +5688,11 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             if (fTransform) {
                                 rectTrKr = fTransform(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)rectOpts, NULL, NULL, NULL, NULL);
                             }
+                            NSDictionary *posYOpts = @{
+                                srK: @{ @"X": @0, @"Y": @16, @"Width": @64, @"Height": @64 },
+                                drK: @{ @"X": @0, @"Y": @16, @"Width": @64, @"Height": @64 }
+                            };
+                            rectPosYKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)posYOpts, NULL, NULL, NULL);
                         } @catch (NSException *ex) { (void)ex; rectNegKr = (kern_return_t)0xe00002bc; }
                         if (fTransform) {
                             @try {
@@ -5663,13 +5760,15 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         } @catch (NSException *ex) { (void)ex; asyncFlushKr = (kern_return_t)0xe00002bc; }
                     }
                     if (tileDst) CFRelease(tileDst);
-                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x w10Oob=(sz=%zu,pl=%zu,xf=0x%x,tr=0x%x) htpcOob=(sz=%zu,pl=%zu,kr=0x%x,dst=0x%x[b0=0x%02x,b4k=0x%02x],tr=0x%x) htpcLrg=(kr=0x%x,b0=0x%02x,b4k=0x%02x,b32k=0x%02x,b40k=0x%02x) tileFmts=[%@] htpcMeta=0x%x yNeg=0x%x yBig=0x%x rectNeg=(0x%x,b0=0x%02x,tr=0x%x) s1Sz=(0:0x%x,16:0x%x,512:0x%x) trZero=0x%x trComm=0x%x fltScale=0x%x h64=(hi=0x%x,neg=0x%x,afl=0x%x) moreKeys=[%@] allCstrs=[%@]\n",
+                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x w10Oob=(sz=%zu,pl=%zu,xf=0x%x,tr=0x%x) htpcOob=(sz=%zu,pl=%zu,kr=0x%x,dst=0x%x[b0=0x%02x,b4k=0x%02x],tr=0x%x) htpcLrg=(kr=0x%x,b0=0x%02x,b4k=0x%02x,b32k=0x%02x,b40k=0x%02x) x420Lrg=(kr=0x%x,b0=0x%02x,b8k=0x%02x,b32k=0x%02x) autoTile=[%@] tileFmts=[%@] htpcMeta=0x%x yNeg=0x%x yBig=0x%x rectNeg=(0x%x,b0=0x%02x,tr=0x%x,posY=0x%x) s1Sz=(0:0x%x,16:0x%x,512:0x%x) trZero=0x%x trComm=0x%x fltScale=0x%x h64=(hi=0x%x,neg=0x%x,afl=0x%x) moreKeys=[%@] allCstrs=[%@]\n",
                      (unsigned)w10Kr, w10TileSz, w10TilePl, (unsigned)w10TileOobKr, (unsigned)w10TrKr,
                      htpcOobAllocSz, htpcOobPlanes, (unsigned)htpcOobKr, (unsigned)htpcDstKr, htpcDstB0, htpcDstB4096, (unsigned)htpcTrDstKr,
                      (unsigned)htpcLrgKr, htpcLrgB0, htpcLrgB4k, htpcLrgB32k, htpcLrgB40k,
+                     (unsigned)x420LrgKr, x420LrgB0, x420LrgB4k, x420LrgB32k,
+                     [autoTileHits componentsJoinedByString:@","],
                      [tileFmtHits componentsJoinedByString:@","],
                      (unsigned)htpcMetaKr,
-                     (unsigned)yNegKr, (unsigned)yBigKr, (unsigned)rectNegKr, rectDstB0, (unsigned)rectTrKr,
+                     (unsigned)yNegKr, (unsigned)yBigKr, (unsigned)rectNegKr, rectDstB0, (unsigned)rectTrKr, (unsigned)rectPosYKr,
                      (unsigned)s1Sz0Kr, (unsigned)s1Sz16Kr, (unsigned)s1Sz512Kr,
                      (unsigned)trZeroKr, (unsigned)trCommKr, (unsigned)fltScaleKr,
                      (unsigned)h64HiKr, (unsigned)h64NegKr, (unsigned)asyncFlushKr,
