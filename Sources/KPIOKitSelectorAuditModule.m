@@ -5043,8 +5043,67 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     }
                     if (oddSrc) CFRelease(oddSrc);
                     if (oddDst) CFRelease(oddDst);
-                    [report appendFormat:@"  IOSA regionBounds(27.3b1): odd420=0x%x hdr=0x%x trRect=0x%x\n",
-                     (unsigned)oddXferKr, (unsigned)hdrKr, (unsigned)trRectKr];
+
+                    // 27.3b1 AppleM2ScalerCSCDriver: sel[8] tail bytes [39680..39712], sel[7]/sel[9] struct sweeps, tiled/offset IOSurface bounds
+                    uint32_t diagTail[8] = {0};
+                    memset(iosaDiagBuf, 0xAA, sizeof(iosaDiagBuf));
+                    if (io->callMethod(m2C5, 8, NULL, 0, &iosaDiagPtr, sizeof(iosaDiagPtr), NULL, NULL, NULL, NULL) == KERN_SUCCESS) {
+                        memcpy(diagTail, iosaDiagBuf + 39680, sizeof(diagTail));
+                    }
+                    NSMutableArray<NSString *> *s79Sweep = [NSMutableArray array];
+                    const size_t s79Szs[] = { 4, 8, 12, 16, 20, 24, 32, 48, 64, 128, 256, 664 };
+                    for (uint32_t mSel = 7; mSel <= 9; mSel += 2) {
+                        for (size_t si = 0; si < sizeof(s79Szs) / sizeof(s79Szs[0]) && s79Sweep.count < 24; si++) {
+                            uint8_t inB[664] = {0};
+                            uint8_t outB[664] = {0}; size_t outSz = 664;
+                            kern_return_t mr = io->callMethod(m2C5, mSel, NULL, 0, inB, s79Szs[si], NULL, NULL, outB, &outSz);
+                            if (mr != (kern_return_t)0xe00002c2 && mr != (kern_return_t)0xe00002c7) {
+                                [s79Sweep addObject:[NSString stringWithFormat:@"s%u(%zu)=0x%x(o=%zu)", mSel, s79Szs[si], (unsigned)mr, outSz]];
+                            }
+                        }
+                    }
+                    // Out-of-bounds PlaneOffset & oversized PlaneBytesPerRow + BlitSurface / TransferSurfaceWithSwap
+                    NSDictionary *oobPlaneProps = @{
+                        (__bridge NSString *)kIOSurfaceWidth: @64,
+                        (__bridge NSString *)kIOSurfaceHeight: @64,
+                        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                        (__bridge NSString *)kIOSurfaceAllocSize: @4096,
+                        @"IOSurfacePlaneInfo": @[
+                            @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @4096 },
+                            @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @2048 }
+                        ]
+                    };
+                    NSDictionary *wideStrideProps = @{
+                        (__bridge NSString *)kIOSurfaceWidth: @64,
+                        (__bridge NSString *)kIOSurfaceHeight: @64,
+                        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                        @"IOSurfacePlaneInfo": @[
+                            @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @16384, @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @4096 },
+                            @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @2048 }
+                        ]
+                    };
+                    IOSurfaceRef oobPlaneSurf = IOSurfaceCreate((__bridge CFDictionaryRef)oobPlaneProps);
+                    IOSurfaceRef wideStrideSurf = IOSurfaceCreate((__bridge CFDictionaryRef)wideStrideProps);
+                    IOSurfaceRef blitDst = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+                    kern_return_t oobPlKr = (oobPlaneSurf && blitDst && fTransfer) ? fTransfer(accel, oobPlaneSurf, blitDst, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002bd;
+                    kern_return_t wideStrKr = (wideStrideSurf && blitDst && fTransfer) ? fTransfer(accel, wideStrideSurf, blitDst, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002bd;
+                    typedef kern_return_t (*KPISABlitFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *);
+                    typedef kern_return_t (*KPISAXferSwapFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *, void *);
+                    KPISABlitFn fBlit = isaFw ? (KPISABlitFn)dlsym(isaFw, "IOSurfaceAcceleratorBlitSurface") : NULL;
+                    KPISAXferSwapFn fXferSwap = isaFw ? (KPISAXferSwapFn)dlsym(isaFw, "IOSurfaceAcceleratorTransferSurfaceWithSwap") : NULL;
+                    kern_return_t blitKr = (fBlit && blitDst) ? fBlit(accel, liveSurf, blitDst, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+                    kern_return_t swapKr = (fXferSwap && blitDst) ? fXferSwap(accel, liveSurf, blitDst, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+                    if (oobPlaneSurf) CFRelease(oobPlaneSurf);
+                    if (wideStrideSurf) CFRelease(wideStrideSurf);
+                    if (blitDst) CFRelease(blitDst);
+
+                    [report appendFormat:@"  IOSA regionBounds(27.3b1): odd420=0x%x hdr=0x%x trRect=0x%x oobPl=%d:0x%x wideStr=%d:0x%x blit=0x%x swap=0x%x s79=[%@] diagTail=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]\n",
+                     (unsigned)oddXferKr, (unsigned)hdrKr, (unsigned)trRectKr,
+                     oobPlaneSurf != NULL, (unsigned)oobPlKr,
+                     wideStrideSurf != NULL, (unsigned)wideStrKr,
+                     (unsigned)blitKr, (unsigned)swapKr,
+                     s79Sweep.count ? [s79Sweep componentsJoinedByString:@","] : @"none",
+                     diagTail[0], diagTail[1], diagTail[2], diagTail[3], diagTail[4], diagTail[5], diagTail[6], diagTail[7]];
                 }
                 io->serviceClose(m2C5);
             }

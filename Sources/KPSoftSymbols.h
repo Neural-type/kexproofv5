@@ -29,7 +29,11 @@ typedef kern_return_t (*KPIOConnectSetCFPropertiesFn)(kp_io_connect_t connect, C
 typedef kern_return_t (*KPIOConnectSetCFPropertyFn)(kp_io_connect_t connect, CFStringRef propertyName, CFTypeRef property);
 typedef kern_return_t (*KPIORegistryEntrySetCFPropertiesFn)(kp_io_object_t entry, CFTypeRef properties);
 typedef kern_return_t (*KPIORegistryEntryGetChildIteratorFn)(kp_io_object_t entry, const char *plane, kp_io_object_t *iterator);
+typedef kern_return_t (*KPIORegistryEntryGetParentIteratorFn)(kp_io_object_t entry, const char *plane, kp_io_object_t *iterator);
+typedef kern_return_t (*KPIORegistryEntryGetNameFn)(kp_io_object_t entry, char *name);
 typedef kp_io_object_t (*KPIOIteratorNextFn)(kp_io_object_t iterator);
+typedef kern_return_t (*KPIOConnectSetNotificationPortFn)(kp_io_connect_t connect, uint32_t type, mach_port_t port, uintptr_t reference);
+typedef kern_return_t (*KPIOConnectTrap0Fn)(kp_io_connect_t connect, uint32_t index);
 
 typedef struct {
     BOOL ready;
@@ -52,7 +56,11 @@ typedef struct {
     KPIOConnectSetCFPropertyFn setCFProperty;
     KPIORegistryEntrySetCFPropertiesFn regSetCFProperties;
     KPIORegistryEntryGetChildIteratorFn getChildIterator;
+    KPIORegistryEntryGetParentIteratorFn getParentIterator;
+    KPIORegistryEntryGetNameFn entryGetName;
     KPIOIteratorNextFn iteratorNext;
+    KPIOConnectSetNotificationPortFn setNotificationPort;
+    KPIOConnectTrap0Fn connectTrap0;
 } KPIOKitAPI;
 
 static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
@@ -82,7 +90,11 @@ static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
         api.setCFProperty = (KPIOConnectSetCFPropertyFn)dlsym(h, "IOConnectSetCFProperty");
         api.regSetCFProperties = (KPIORegistryEntrySetCFPropertiesFn)dlsym(h, "IORegistryEntrySetCFProperties");
         api.getChildIterator = (KPIORegistryEntryGetChildIteratorFn)dlsym(h, "IORegistryEntryGetChildIterator");
+        api.getParentIterator = (KPIORegistryEntryGetParentIteratorFn)dlsym(h, "IORegistryEntryGetParentIterator");
+        api.entryGetName = (KPIORegistryEntryGetNameFn)dlsym(h, "IORegistryEntryGetName");
         api.iteratorNext = (KPIOIteratorNextFn)dlsym(h, "IOIteratorNext");
+        api.setNotificationPort = (KPIOConnectSetNotificationPortFn)dlsym(h, "IOConnectSetNotificationPort");
+        api.connectTrap0 = (KPIOConnectTrap0Fn)dlsym(h, "IOConnectTrap0");
         api.ready = (api.matching && api.getMatchingService && api.serviceOpen && api.serviceClose && api.objectRelease);
     });
     return &api;

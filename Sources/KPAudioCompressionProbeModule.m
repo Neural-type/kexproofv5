@@ -7,6 +7,24 @@
 #import <dlfcn.h>
 #import <string.h>
 
+typedef struct {
+    CFTypeRef capturedSample;
+    CFTypeRef capturedFmt;
+    OSStatus status;
+    uint32_t infoFlags;
+} KPVTEncCapCtx;
+
+static void KPVTEncOutputCB(void *outputCallbackRefCon, void *sourceFrameRefCon, OSStatus status, uint32_t infoFlags, CFTypeRef sampleBuffer) {
+    (void)sourceFrameRefCon;
+    KPVTEncCapCtx *ctx = (KPVTEncCapCtx *)outputCallbackRefCon;
+    if (!ctx) return;
+    ctx->status = status;
+    ctx->infoFlags = infoFlags;
+    if (sampleBuffer && !ctx->capturedSample) {
+        ctx->capturedSample = CFRetain(sampleBuffer);
+    }
+}
+
 typedef size_t (*KPCompressionFn)(uint8_t *dst, size_t dstSize, const uint8_t *src, size_t srcSize, void *scratch, int algo);
 
 typedef struct {
@@ -385,8 +403,13 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         typedef OSStatus (*KPVTCompEncodeFn)(CFTypeRef, CFTypeRef, KPCMTime, KPCMTime, CFDictionaryRef, void *, uint32_t *);
         typedef OSStatus (*KPVTCompCompleteFn)(CFTypeRef, KPCMTime);
         typedef void (*KPVTCompInvFn)(CFTypeRef);
+        typedef OSStatus (*KPVTSessSetPropFn)(CFTypeRef, CFStringRef, CFTypeRef);
         typedef OSStatus (*KPCVPixelCreateFn)(CFAllocatorRef, size_t, size_t, uint32_t, CFDictionaryRef, CFTypeRef *);
         typedef OSStatus (*KPCMH264FmtCreateFn)(CFAllocatorRef, size_t, const uint8_t * const *, const size_t *, int, CFTypeRef *);
+        typedef CFTypeRef (*KPCMSampleGetFmtFn)(CFTypeRef);
+        typedef CFTypeRef (*KPCMSampleGetDataFn)(CFTypeRef);
+        typedef OSStatus (*KPCMBlockCopyBytesFn)(CFTypeRef, size_t, size_t, void *);
+        typedef size_t (*KPCMBlockGetLenFn)(CFTypeRef);
         typedef OSStatus (*KPVTDecompCreateFn)(CFAllocatorRef, CFTypeRef, CFDictionaryRef, CFDictionaryRef, const KPVTDecompCallbackRecord *, CFTypeRef *);
         typedef OSStatus (*KPVTDecompDecodeFn)(CFTypeRef, CFTypeRef, uint32_t, void *, uint32_t *);
         typedef OSStatus (*KPVTDecompWaitFn)(CFTypeRef);
@@ -398,8 +421,13 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         KPVTCompEncodeFn fnCompEncode = vtH ? (KPVTCompEncodeFn)dlsym(vtH, "VTCompressionSessionEncodeFrame") : NULL;
         KPVTCompCompleteFn fnCompComplete = vtH ? (KPVTCompCompleteFn)dlsym(vtH, "VTCompressionSessionCompleteFrames") : NULL;
         KPVTCompInvFn fnCompInv = vtH ? (KPVTCompInvFn)dlsym(vtH, "VTCompressionSessionInvalidate") : NULL;
+        KPVTSessSetPropFn fnSetProp = vtH ? (KPVTSessSetPropFn)dlsym(vtH, "VTSessionSetProperty") : NULL;
         KPCVPixelCreateFn fnPixCreate = cvH ? (KPCVPixelCreateFn)dlsym(cvH, "CVPixelBufferCreate") : NULL;
         KPCMH264FmtCreateFn fnH264Fmt = cmH ? (KPCMH264FmtCreateFn)dlsym(cmH, "CMVideoFormatDescriptionCreateFromH264ParameterSets") : NULL;
+        KPCMSampleGetFmtFn fnSmpGetFmt = cmH ? (KPCMSampleGetFmtFn)dlsym(cmH, "CMSampleBufferGetFormatDescription") : NULL;
+        KPCMSampleGetDataFn fnSmpGetData = cmH ? (KPCMSampleGetDataFn)dlsym(cmH, "CMSampleBufferGetDataBuffer") : NULL;
+        KPCMBlockCopyBytesFn fnBlkCopy = cmH ? (KPCMBlockCopyBytesFn)dlsym(cmH, "CMBlockBufferCopyDataBytes") : NULL;
+        KPCMBlockGetLenFn fnBlkLen = cmH ? (KPCMBlockGetLenFn)dlsym(cmH, "CMBlockBufferGetDataLength") : NULL;
         KPVTDecompCreateFn fnDecCreate = vtH ? (KPVTDecompCreateFn)dlsym(vtH, "VTDecompressionSessionCreate") : NULL;
         KPVTDecompDecodeFn fnDecDecode = vtH ? (KPVTDecompDecodeFn)dlsym(vtH, "VTDecompressionSessionDecodeFrame") : NULL;
         KPVTDecompWaitFn fnDecWait = vtH ? (KPVTDecompWaitFn)dlsym(vtH, "VTDecompressionSessionWaitForAsynchronousFrames") : NULL;
@@ -407,12 +435,21 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         KPCMBlockCreateFn fnBlkCreate = cmH ? (KPCMBlockCreateFn)dlsym(cmH, "CMBlockBufferCreateWithMemoryBlock") : NULL;
         KPCMSampleCreateFn fnSmpCreate = cmH ? (KPCMSampleCreateFn)dlsym(cmH, "CMSampleBufferCreateReady") : NULL;
 
-        // AppleAVE2 bounds: nominal 64x64 encode + extreme dimension DPB/MCTF overflow checks (27.3b2 diffs)
-        OSStatus c64 = -1, cHevc = -1, c16k = -1, c65k = -1, encSt = -1, compSt = -1;
+        // AppleAVE2 bounds: nominal 64x64 encode + output capture + property/geometry/10-bit/DPB checks
+        OSStatus c64 = -1, cHevc = -1, c16k = -1, c65k = -1, c16 = -1, c65 = -1, encSt = -1, compSt = -1, hevcEncSt = -1, x420St = -1;
+        OSStatus propSt = -1;
         uint32_t encFlags = 0;
+        size_t capAvcBytes = 0, capHevcBytes = 0;
+        KPVTEncCapCtx avcCap = {0}, hevcCap = {0};
         CFTypeRef cs64 = NULL;
         if (fnCompCreate) {
-            c64 = fnCompCreate(kCFAllocatorDefault, 64, 64, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &cs64);
+            c64 = fnCompCreate(kCFAllocatorDefault, 64, 64, 'avc1', NULL, NULL, kCFAllocatorDefault, (void *)KPVTEncOutputCB, &avcCap, &cs64);
+            if (cs64 && fnSetProp) {
+                OSStatus p1 = fnSetProp(cs64, CFSTR("AllowTemporalCompression"), kCFBooleanFalse);
+                OSStatus p2 = fnSetProp(cs64, CFSTR("MaxFrameDelayCount"), (__bridge CFTypeRef)@16);
+                OSStatus p3 = fnSetProp(cs64, CFSTR("RealTime"), kCFBooleanTrue);
+                propSt = (p1 == noErr && p2 == noErr && p3 == noErr) ? noErr : (p1 ?: (p2 ?: p3));
+            }
             if (cs64 && fnCompEncode && fnPixCreate) {
                 CFTypeRef pb = NULL;
                 OSStatus pbSt = fnPixCreate(kCFAllocatorDefault, 64, 64, '420v',
@@ -428,12 +465,49 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                     CFRelease(pb);
                 }
             }
+            if (avcCap.capturedSample && fnSmpGetFmt) {
+                CFTypeRef fmt = fnSmpGetFmt(avcCap.capturedSample);
+                if (fmt) avcCap.capturedFmt = CFRetain(fmt);
+                if (fnSmpGetData && fnBlkLen) {
+                    CFTypeRef db = fnSmpGetData(avcCap.capturedSample);
+                    if (db) capAvcBytes = fnBlkLen(db);
+                }
+            }
             if (cs64) {
                 if (fnCompInv) fnCompInv(cs64);
                 CFRelease(cs64);
             }
+            CFTypeRef csHevc = NULL;
+            cHevc = fnCompCreate(kCFAllocatorDefault, 64, 64, 'hvc1', NULL, NULL, kCFAllocatorDefault, (void *)KPVTEncOutputCB, &hevcCap, &csHevc);
+            if (csHevc && fnCompEncode && fnPixCreate) {
+                CFTypeRef pbH = NULL;
+                if (fnPixCreate(kCFAllocatorDefault, 64, 64, '420v', (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pbH) == noErr && pbH) {
+                    KPCMTime pts = { 0, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
+                    hevcEncSt = fnCompEncode(csHevc, pbH, pts, dur, NULL, NULL, NULL);
+                    if (fnCompComplete) fnCompComplete(csHevc, invT);
+                    CFRelease(pbH);
+                }
+                CFTypeRef pb10 = NULL;
+                if (fnPixCreate(kCFAllocatorDefault, 64, 64, 'x420', (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pb10) == noErr && pb10) {
+                    KPCMTime pts = { 1, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
+                    x420St = fnCompEncode(csHevc, pb10, pts, dur, NULL, NULL, NULL);
+                    if (fnCompComplete) fnCompComplete(csHevc, invT);
+                    CFRelease(pb10);
+                }
+            }
+            if (hevcCap.capturedSample && fnSmpGetFmt) {
+                CFTypeRef fmt = fnSmpGetFmt(hevcCap.capturedSample);
+                if (fmt) hevcCap.capturedFmt = CFRetain(fmt);
+                if (fnSmpGetData && fnBlkLen) {
+                    CFTypeRef db = fnSmpGetData(hevcCap.capturedSample);
+                    if (db) capHevcBytes = fnBlkLen(db);
+                }
+            }
+            if (csHevc) { if (fnCompInv) fnCompInv(csHevc); CFRelease(csHevc); }
             CFTypeRef csTmp = NULL;
-            cHevc = fnCompCreate(kCFAllocatorDefault, 64, 64, 'hvc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
+            c16 = fnCompCreate(kCFAllocatorDefault, 16, 16, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
+            if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
+            c65 = fnCompCreate(kCFAllocatorDefault, 65, 65, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
             c16k = fnCompCreate(kCFAllocatorDefault, 16384, 16384, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
@@ -441,33 +515,40 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
         }
 
-        // AppleAVD bounds: minimal H.264 Baseline 64x64 SPS/PPS -> VTDecompressionSessionDecodeFrame
-        OSStatus fmtSt = -1, decCreateSt = -1, decCtrlSt = -1, decShortSt = -1, waitSt = -1;
+        // AppleAVD bounds: feed real AVE2-captured CMFormatDescriptionRef + IDR, short slice, oversized AVCC NAL len (patchSliceDataSize)
+        OSStatus fmtSt = -1, decCreateSt = -1, decRealIdrSt = -1, decShortSt = -1, decOobNalSt = -1, waitSt = -1, decHevcSt = -1;
         uint32_t decInfoFlags = 0;
-        if (fnH264Fmt && fnDecCreate) {
-            static const uint8_t sps[] = { 0x67, 0x42, 0xc0, 0x0a, 0xd9, 0x11, 0x1e, 0x84 };
-            static const uint8_t pps[] = { 0x68, 0xce, 0x3c, 0x80 };
-            const uint8_t *psPtrs[2] = { sps, pps };
-            const size_t psSizes[2] = { sizeof(sps), sizeof(pps) };
-            CFTypeRef fmtDesc = NULL;
-            fmtSt = fnH264Fmt(kCFAllocatorDefault, 2, psPtrs, psSizes, 4, &fmtDesc);
+        if (fnDecCreate) {
+            CFTypeRef fmtDesc = avcCap.capturedFmt ? CFRetain(avcCap.capturedFmt) : NULL;
+            if (!fmtDesc && fnH264Fmt) {
+                static const uint8_t sps[] = { 0x67, 0x42, 0xc0, 0x0a, 0xd9, 0x11, 0x1e, 0x84 };
+                static const uint8_t pps[] = { 0x68, 0xce, 0x3c, 0x80 };
+                const uint8_t *psPtrs[2] = { sps, pps };
+                const size_t psSizes[2] = { sizeof(sps), sizeof(pps) };
+                fmtSt = fnH264Fmt(kCFAllocatorDefault, 2, psPtrs, psSizes, 4, &fmtDesc);
+            } else if (fmtDesc) {
+                fmtSt = noErr;
+            }
             if (fmtSt == noErr && fmtDesc) {
                 CFTypeRef decSess = NULL;
                 KPVTDecompCallbackRecord cb = { 1, NULL, NULL };
                 decCreateSt = fnDecCreate(kCFAllocatorDefault, fmtDesc, NULL, NULL, &cb, &decSess);
                 if (decCreateSt == noErr && decSess && fnBlkCreate && fnSmpCreate && fnDecDecode) {
-                    static uint8_t idrNal[] = { 0x00, 0x00, 0x00, 0x05, 0x65, 0x88, 0x84, 0x21, 0xa0 };
+                    if (avcCap.capturedSample) {
+                        decRealIdrSt = fnDecDecode(decSess, avcCap.capturedSample, 0, NULL, &decInfoFlags);
+                    }
                     static uint8_t shortNal[] = { 0x00, 0x00, 0x00, 0x01, 0x65 };
+                    static uint8_t oobNal[] = { 0x7f, 0xff, 0xff, 0xf0, 0x65, 0x88, 0x84, 0x21, 0xa0 };
                     struct { const uint8_t *bytes; size_t len; OSStatus *outSt; } cases[2] = {
-                        { idrNal, sizeof(idrNal), &decCtrlSt },
-                        { shortNal, sizeof(shortNal), &decShortSt }
+                        { shortNal, sizeof(shortNal), &decShortSt },
+                        { oobNal, sizeof(oobNal), &decOobNalSt }
                     };
                     for (int ci = 0; ci < 2; ci++) {
                         CFTypeRef blk = NULL;
                         OSStatus blkSt = fnBlkCreate(kCFAllocatorDefault, (void *)cases[ci].bytes, cases[ci].len, kCFAllocatorNull, NULL, 0, cases[ci].len, 0, &blk);
                         if (blkSt == noErr && blk) {
                             CFTypeRef sbuf = NULL;
-                            KPCMSampleTimingInfo timing = { { 1, 30, 1, 0 }, { ci, 30, 1, 0 }, { ci, 30, 1, 0 } };
+                            KPCMSampleTimingInfo timing = { { 1, 30, 1, 0 }, { ci + 1, 30, 1, 0 }, { ci + 1, 30, 1, 0 } };
                             OSStatus sbSt = fnSmpCreate(kCFAllocatorDefault, blk, true, NULL, NULL, fmtDesc, 1, 1, &timing, 1, &cases[ci].len, &sbuf);
                             if (sbSt == noErr && sbuf) {
                                 *cases[ci].outSt = fnDecDecode(decSess, sbuf, 0, NULL, &decInfoFlags);
@@ -484,11 +565,26 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                 }
                 CFRelease(fmtDesc);
             }
+            if (hevcCap.capturedFmt && hevcCap.capturedSample && fnDecDecode) {
+                CFTypeRef hDec = NULL;
+                KPVTDecompCallbackRecord hcb = { 1, NULL, NULL };
+                if (fnDecCreate(kCFAllocatorDefault, hevcCap.capturedFmt, NULL, NULL, &hcb, &hDec) == noErr && hDec) {
+                    decHevcSt = fnDecDecode(hDec, hevcCap.capturedSample, 0, NULL, NULL);
+                    if (fnDecWait) fnDecWait(hDec);
+                    if (fnDecInv) fnDecInv(hDec);
+                    CFRelease(hDec);
+                }
+            }
         }
-        [report appendFormat:@"  AVE2 enc: avc=%d hevc=%d 16k=%d 65k=%d encode=%d(fl=0x%x) comp=%d\n",
-         (int)c64, (int)cHevc, (int)c16k, (int)c65k, (int)encSt, encFlags, (int)compSt];
-        [report appendFormat:@"  AVD  dec: fmt=%d create=%d idr=%d short=%d wait=%d(fl=0x%x)\n",
-         (int)fmtSt, (int)decCreateSt, (int)decCtrlSt, (int)decShortSt, (int)waitSt, decInfoFlags];
+        if (avcCap.capturedSample) CFRelease(avcCap.capturedSample);
+        if (avcCap.capturedFmt) CFRelease(avcCap.capturedFmt);
+        if (hevcCap.capturedSample) CFRelease(hevcCap.capturedSample);
+        if (hevcCap.capturedFmt) CFRelease(hevcCap.capturedFmt);
+        [report appendFormat:@"  AVE2 enc: avc=%d hevc=%d 16=%d 65=%d 16k=%d 65k=%d prop=%d encode=%d(fl=0x%x,sz=%zu) comp=%d hevcEnc=(%d,sz=%zu) x420=%d\n",
+         (int)c64, (int)cHevc, (int)c16, (int)c65, (int)c16k, (int)c65k, (int)propSt,
+         (int)encSt, encFlags, capAvcBytes, (int)compSt, (int)hevcEncSt, capHevcBytes, (int)x420St];
+        [report appendFormat:@"  AVD  dec: fmt=%d create=%d idr=%d short=%d oobNal=%d hevc=%d wait=%d(fl=0x%x)\n",
+         (int)fmtSt, (int)decCreateSt, (int)decRealIdrSt, (int)decShortSt, (int)decOobNalSt, (int)decHevcSt, (int)waitSt, decInfoFlags];
     }
 
     [report appendString:@"\nVERDICT: AUDIO_COMPRESS_AUDITED\n"];

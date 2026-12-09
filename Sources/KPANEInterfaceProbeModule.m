@@ -59,8 +59,36 @@
                 if (io->createCFProperties(svc, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS && props) {
                     NSDictionary *d = CFBridgingRelease(props);
                     NSArray *keys = [d.allKeys sortedArrayUsingSelector:@selector(compare:)];
-                    [report appendFormat:@"  H1xANELoadBalancer props(%lu): [%@]\n",
-                     (unsigned long)keys.count, [keys componentsJoinedByString:@","]];
+                    [report appendFormat:@"  H1xANELoadBalancer props(%lu): [%@] IOClass=%@\n",
+                     (unsigned long)keys.count, [keys componentsJoinedByString:@","], d[@"IOClass"] ?: @"?"];
+                }
+                if (io->getParentIterator && io->iteratorNext) {
+                    kp_io_object_t pit = 0;
+                    NSMutableArray<NSString *> *parents = [NSMutableArray array];
+                    if (io->getParentIterator(svc, "IOService", &pit) == KERN_SUCCESS && pit) {
+                        kp_io_object_t pObj = 0;
+                        while ((pObj = io->iteratorNext(pit)) != 0 && parents.count < 8) {
+                            NSString *pc = KPCopyIOObjectClassName(io, pObj);
+                            if (pc) [parents addObject:pc];
+                            io->objectRelease(pObj);
+                        }
+                        io->objectRelease(pit);
+                    }
+                    [report appendFormat:@"  H1xANELoadBalancer parents=[%@]\n", parents.count ? [parents componentsJoinedByString:@","] : @"none"];
+                }
+                if (io->getChildIterator && io->iteratorNext) {
+                    kp_io_object_t cit = 0;
+                    NSMutableArray<NSString *> *children = [NSMutableArray array];
+                    if (io->getChildIterator(svc, "IOService", &cit) == KERN_SUCCESS && cit) {
+                        kp_io_object_t cObj = 0;
+                        while ((cObj = io->iteratorNext(cit)) != 0 && children.count < 16) {
+                            NSString *cc = KPCopyIOObjectClassName(io, cObj);
+                            if (cc) [children addObject:cc];
+                            io->objectRelease(cObj);
+                        }
+                        io->objectRelease(cit);
+                    }
+                    [report appendFormat:@"  H1xANELoadBalancer children=[%@]\n", children.count ? [children componentsJoinedByString:@","] : @"none"];
                 }
             }
             uint32_t maxUc = (strcmp(svcNames[i], "H1xANELoadBalancer") == 0) ? 5 : 2;
@@ -88,29 +116,69 @@
                         }
                         if (io->callMethod) {
                             NSMutableArray<NSString *> *hits = [NSMutableArray array];
-                            for (uint32_t sel = 0; sel < 64 && hits.count < 24; sel++) {
-                                uint64_t oSc[4] = {0}; uint32_t oScCnt = 4;
-                                uint8_t oSt[256] = {0}; size_t oStSz = sizeof(oSt);
-                                kern_return_t r0 = io->callMethod(conn, sel, NULL, 0, NULL, 0, oSc, &oScCnt, NULL, NULL);
-                                if (r0 != (kern_return_t)0xe00002c2 && r0 != (kern_return_t)0xe00002c7) {
-                                    [hits addObject:[NSString stringWithFormat:@"%u(0)=0x%x(oc=%u,v=0x%llx)", sel, (unsigned)r0, oScCnt, oScCnt ? oSc[0] : 0ULL]];
-                                    continue;
+                            const size_t stSizes[] = { 4, 8, 16, 32, 64, 128, 256, 512 };
+                            for (uint32_t sel = 0; sel < 128 && hits.count < 32; sel++) {
+                                BOOL hit = NO;
+                                for (uint32_t nSc = 0; nSc <= 4 && !hit; nSc++) {
+                                    uint64_t inSc[4] = {0};
+                                    uint64_t oSc[16] = {0}; uint32_t oScCnt = 16;
+                                    kern_return_t r = io->callMethod(conn, sel, nSc ? inSc : NULL, nSc, NULL, 0, oSc, &oScCnt, NULL, NULL);
+                                    if (r != (kern_return_t)0xe00002c2 && r != (kern_return_t)0xe00002c7) {
+                                        [hits addObject:[NSString stringWithFormat:@"%u(sc%u)=0x%x(oc=%u,v=0x%llx)", sel, nSc, (unsigned)r, oScCnt, oScCnt ? oSc[0] : 0ULL]];
+                                        hit = YES;
+                                    }
                                 }
-                                uint64_t in1 = 0;
-                                oScCnt = 4;
-                                kern_return_t r1 = io->callMethod(conn, sel, &in1, 1, NULL, 0, oSc, &oScCnt, NULL, NULL);
-                                if (r1 != (kern_return_t)0xe00002c2 && r1 != (kern_return_t)0xe00002c7) {
-                                    [hits addObject:[NSString stringWithFormat:@"%u(1)=0x%x(oc=%u)", sel, (unsigned)r1, oScCnt]];
-                                    continue;
+                                for (size_t si = 0; si < sizeof(stSizes) / sizeof(stSizes[0]) && !hit; si++) {
+                                    uint8_t inSt[512] = {0};
+                                    uint8_t oSt[4096] = {0}; size_t oStSz = sizeof(oSt);
+                                    kern_return_t rs = io->callMethod(conn, sel, NULL, 0, inSt, stSizes[si], NULL, NULL, oSt, &oStSz);
+                                    if (rs != (kern_return_t)0xe00002c2 && rs != (kern_return_t)0xe00002c7) {
+                                        [hits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(ost=%zu)", sel, stSizes[si], (unsigned)rs, oStSz]];
+                                        hit = YES;
+                                    }
                                 }
-                                uint8_t in64[64] = {0};
-                                oStSz = sizeof(oSt);
-                                kern_return_t rS = io->callMethod(conn, sel, NULL, 0, in64, sizeof(in64), NULL, NULL, oSt, &oStSz);
-                                if (rS != (kern_return_t)0xe00002c2 && rS != (kern_return_t)0xe00002c7) {
-                                    [hits addObject:[NSString stringWithFormat:@"%u(st64)=0x%x(ost=%zu)", sel, (unsigned)rS, oStSz]];
+                                if (!hit && sel < 32) {
+                                    const size_t mixSt[] = { 8, 16, 32, 64, 128 };
+                                    for (uint32_t msc = 1; msc <= 2 && !hit; msc++) {
+                                        uint64_t mSc[2] = {0};
+                                        for (size_t mi = 0; mi < sizeof(mixSt) / sizeof(mixSt[0]) && !hit; mi++) {
+                                            uint8_t inSt[128] = {0};
+                                            uint8_t oSt[512] = {0}; size_t oStSz = sizeof(oSt);
+                                            uint64_t oSc[8] = {0}; uint32_t oScCnt = 8;
+                                            kern_return_t rm = io->callMethod(conn, sel, mSc, msc, inSt, mixSt[mi], oSc, &oScCnt, oSt, &oStSz);
+                                            if (rm != (kern_return_t)0xe00002c2 && rm != (kern_return_t)0xe00002c7) {
+                                                [hits addObject:[NSString stringWithFormat:@"%u(%usc+st%zu)=0x%x", sel, msc, mixSt[mi], (unsigned)rm]];
+                                                hit = YES;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             [report appendFormat:@"    H1xANE t=%u sels=[%@]\n", ucType, hits.count ? [hits componentsJoinedByString:@","] : @"none"];
+                        }
+                        if (io->connectTrap0) {
+                            NSMutableArray<NSString *> *traps = [NSMutableArray array];
+                            for (uint32_t ti = 0; ti <= 6; ti++) {
+                                kern_return_t tkr = io->connectTrap0(conn, ti);
+                                if (tkr != (kern_return_t)0xe00002c7 && tkr != (kern_return_t)0xe00002c2) {
+                                    [traps addObject:[NSString stringWithFormat:@"t%u=0x%x", ti, (unsigned)tkr]];
+                                }
+                            }
+                            [report appendFormat:@"    H1xANE t=%u traps=[%@]\n", ucType, traps.count ? [traps componentsJoinedByString:@","] : @"none"];
+                        }
+                        if (io->setNotificationPort) {
+                            mach_port_t nPort = MACH_PORT_NULL;
+                            NSMutableArray<NSString *> *nHits = [NSMutableArray array];
+                            if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &nPort) == KERN_SUCCESS && nPort) {
+                                for (uint32_t nt = 0; nt <= 3; nt++) {
+                                    kern_return_t nkr = io->setNotificationPort(conn, nt, nPort, 0x1234);
+                                    if (nkr != (kern_return_t)0xe00002c7 && nkr != (kern_return_t)0xe00002c2) {
+                                        [nHits addObject:[NSString stringWithFormat:@"n%u=0x%x", nt, (unsigned)nkr]];
+                                    }
+                                }
+                                mach_port_mod_refs(mach_task_self(), nPort, MACH_PORT_RIGHT_RECEIVE, -1);
+                            }
+                            [report appendFormat:@"    H1xANE t=%u nport=[%@]\n", ucType, nHits.count ? [nHits componentsJoinedByString:@","] : @"none"];
                         }
                     }
                     io->serviceClose(conn);

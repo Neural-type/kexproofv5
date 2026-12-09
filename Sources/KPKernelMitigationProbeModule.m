@@ -2924,6 +2924,50 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
         }
         [report appendFormat:@"  uat_wimg: tex=%d rem=(cp:0x%x,sh:0x%x) prot=0x%x madv=%d(%d) msync=%d(%d) purge=(0x%x,0x%x)\n",
          uatTex != nil, uatRemCp, uatRemSh, uatProt, uatMadvFree, uatMadvErr, uatMsyncInv, uatMsyncErr, uatPurge, uatRest];
+        // MTLBuffer(BytesNoCopy) GPU-UAT active mapping + MADV_FREE_REUSABLE / vm_protect / vm_sk_deferred / shared-lock loop
+        vm_address_t gpuVa = 0;
+        if (uatDev && vm_allocate(mach_task_self(), &gpuVa, 16384, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && gpuVa) {
+            memset((void *)(uintptr_t)gpuVa, 0x5a, 16384);
+            SEL nbSel = NSSelectorFromString(@"newBufferWithBytesNoCopy:length:options:deallocator:");
+            SEL cqSel = NSSelectorFromString(@"newCommandQueue");
+            id gpuBuf = [uatDev respondsToSelector:nbSel] ?
+                ((id (*)(id, SEL, void *, NSUInteger, NSUInteger, id))[uatDev methodForSelector:nbSel])(
+                    uatDev, nbSel, (void *)(uintptr_t)gpuVa, 16384, 0, nil) : nil;
+            id gpuQ = [uatDev respondsToSelector:cqSel] ?
+                ((id (*)(id, SEL))[uatDev methodForSelector:cqSel])(uatDev, cqSel) : nil;
+            int gMadvReus = -1, gMadvReusE = 0, gMadvCan = -1, gMadvCanE = 0, gMsync = -1, gMsyncE = 0;
+            kern_return_t gProt = (kern_return_t)0xe00002bd, gRem = (kern_return_t)0xe00002bd;
+            if (gpuBuf) {
+                errno = 0; gMadvReus = madvise((void *)(uintptr_t)gpuVa, 16384, MADV_FREE_REUSABLE); gMadvReusE = gMadvReus == 0 ? 0 : errno;
+                gProt = vm_protect(mach_task_self(), gpuVa, 16384, FALSE, VM_PROT_READ);
+                vm_address_t gr = 0; vm_prot_t gcp = 0, gmp = 0;
+                gRem = vm_remap(mach_task_self(), &gr, 16384, 0, VM_FLAGS_ANYWHERE, mach_task_self(), gpuVa, FALSE, &gcp, &gmp, VM_INHERIT_NONE);
+                if (gRem == KERN_SUCCESS && gr) vm_deallocate(mach_task_self(), gr, 16384);
+                errno = 0; gMsync = msync((void *)(uintptr_t)gpuVa, 16384, MS_INVALIDATE); gMsyncE = gMsync == 0 ? 0 : errno;
+                vm_protect(mach_task_self(), gpuVa, 16384, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+                errno = 0; gMadvCan = madvise((void *)(uintptr_t)gpuVa, 16384, MADV_FREE_CAN_REUSE); gMadvCanE = gMadvCan == 0 ? 0 : errno;
+            }
+            gpuQ = nil;
+            gpuBuf = nil;
+            vm_deallocate(mach_task_self(), gpuVa, 16384);
+            [report appendFormat:@"  uat_nocopy: buf=%d reus=%d(%d) prot=0x%x rem=0x%x msync=%d(%d) canReus=%d(%d)\n",
+             gpuBuf != nil || gProt != (kern_return_t)0xe00002bd, gMadvReus, gMadvReusE, gProt, gRem, gMsync, gMsyncE, gMadvCan, gMadvCanE];
+        }
+        {
+            vm_address_t skVa = 0;
+            if (vm_allocate(mach_task_self(), &skVa, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && skVa) {
+                memset((void *)(uintptr_t)skVa, 0x33, 65536);
+                int skReus = madvise((void *)(uintptr_t)skVa, 65536, MADV_FREE_REUSABLE);
+                int skCan = madvise((void *)(uintptr_t)(skVa + 16384), 16384, MADV_FREE_CAN_REUSE);
+                kern_return_t skInh = vm_inherit(mach_task_self(), skVa, 65536, VM_INHERIT_COPY);
+                vm_address_t ra = skVa; vm_size_t rs = 0; natural_t depth = 1;
+                struct vm_region_submap_info_64 sinfo; mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+                kern_return_t skRec = vm_region_recurse_64(mach_task_self(), &ra, &rs, &depth, (vm_region_recurse_info_t)&sinfo, &cnt);
+                vm_deallocate(mach_task_self(), skVa, 65536);
+                [report appendFormat:@"  vm_sk_deferred: reus=%d can=%d inh=0x%x rec=0x%x(sz=0x%llx,sm=%u)\n",
+                 skReus, skCan, skInh, skRec, (unsigned long long)rs, (unsigned)sinfo.share_mode];
+            }
+        }
         uatTex = nil;
         if (uatSurf) CFRelease(uatSurf);
         uatDev = nil;
