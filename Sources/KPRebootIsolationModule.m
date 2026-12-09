@@ -239,8 +239,13 @@
                 break;
             case KPRebootIsolationModeAutoX420_PageEdgeAndAliasProt:
                 _identifier = @"v5.iso.autox420_pageedge";
-                _title = @"Iso 3e-32: x420 PageEdge/AliasProt";
-                _subtitle = @"Safe w=16/24 bpr-floor, page-end p1Off overrun check, and full-surface VM_PROT_NONE";
+                _title = @"Iso 3e-32: x420 AliasProt";
+                _subtitle = @"Safe w=16/24 bpr-floor and full-surface VM_PROT_NONE dst/src alias check";
+                break;
+            case KPRebootIsolationModeAutoX420_PageEndGuard:
+                _identifier = @"v5.iso.autox420_pageendguard";
+                _title = @"Iso 3e-33: x420 PageEndGuard";
+                _subtitle = @"Page-end p1Off=16128/15872 DART boundary probe (may panic scaler)";
                 break;
         }
     }
@@ -2875,8 +2880,9 @@
                 if (aliasPtr) vm_deallocate(mach_task_self(), aliasPtr, abCases[ci].allocSz);
                 if (uPtr && !uPtrUnmapped) vm_deallocate(mach_task_self(), uPtr, abCases[ci].allocSz);
             }
-        } else if (self.mode == KPRebootIsolationModeAutoX420_PageEdgeAndAliasProt) {
-            struct {
+        } else if (self.mode == KPRebootIsolationModeAutoX420_PageEdgeAndAliasProt ||
+                   self.mode == KPRebootIsolationModeAutoX420_PageEndGuard) {
+            struct KPPageEdgeCase {
                 const char *tag;
                 NSInteger width;
                 NSInteger height;
@@ -2886,15 +2892,21 @@
                 size_t p1Sz;
                 size_t allocSz;
                 int protMode; // 0=none, 1=dst VM_PROT_NONE full allocSz, 2=src VM_PROT_NONE full allocSz
-            } peCases[6] = {
+            };
+            static const struct KPPageEdgeCase peSafeCases[4] = {
                 { "w16_h16_b32",    16,  16,  32,   512, 16384,   256, 32768, 0 },
                 { "w24_h16_b48",    24,  16,  48,   768, 16384,   384, 32768, 0 },
-                { "w32_h16_p1end",  32,  16,  32,   512, 16128,   256, 16384, 0 },
-                { "w64_h16_p1end",  64,  16,  64,  1024, 15872,   512, 16384, 0 },
                 { "uptr_none_all", 128, 128, 128, 16384, 24576,  8192, 49152, 1 },
                 { "uptr_src_none", 128, 128, 128, 16384, 24576,  8192, 49152, 2 }
             };
-            for (size_t ci = 0; ci < 6; ci++) {
+            static const struct KPPageEdgeCase peGuardCases[2] = {
+                { "w32_h16_p1end",  32,  16,  32,   512, 16128,   256, 16384, 0 },
+                { "w64_h16_p1end",  64,  16,  64,  1024, 15872,   512, 16384, 0 }
+            };
+            const BOOL isGuardMode = (self.mode == KPRebootIsolationModeAutoX420_PageEndGuard);
+            const struct KPPageEdgeCase *peCases = isGuardMode ? peGuardCases : peSafeCases;
+            const size_t peCount = isGuardMode ? 2 : 4;
+            for (size_t ci = 0; ci < peCount; ci++) {
                 [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"iosa:%s", peCases[ci].tag]];
                 vm_address_t uPtr = 0;
                 vm_address_t aliasPtr = 0;

@@ -2450,9 +2450,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                 unlink(ufDst.fileSystemRepresentation);
                                                 unlink(ufCanary.fileSystemRepresentation);
                                             }
-                                            // v5.0.116-147: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs/raw/target-boundary variants
+                                            // v5.0.116-149: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs/raw/target-boundary variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; BOOL forceChf; BOOL canUf; BOOL bigRaw; BOOL mode0Can; BOOL bigCan; BOOL canXa; BOOL roDirCan; BOOL big4kCan; BOOL hl2Can; BOOL symSrc; BOOL emptyCan; BOOL nodumpCan; BOOL twoAdd; BOOL appendCan; BOOL immutCan; BOOL cachesCan; BOOL big16kCan; BOOL postChf; BOOL symRealUf; int dpClass; BOOL big64kCan; BOOL zeroClaim; BOOL keepCanFd; BOOL keepCanRwFlock; BOOL badZlib; } n2uCases[98] = {
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; BOOL forceChf; BOOL canUf; BOOL bigRaw; BOOL mode0Can; BOOL bigCan; BOOL canXa; BOOL roDirCan; BOOL big4kCan; BOOL hl2Can; BOOL symSrc; BOOL emptyCan; BOOL nodumpCan; BOOL twoAdd; BOOL appendCan; BOOL immutCan; BOOL cachesCan; BOOL big16kCan; BOOL postChf; BOOL symRealUf; int dpClass; BOOL big64kCan; BOOL zeroClaim; BOOL keepCanFd; BOOL keepCanRwFlock; BOOL badZlib; } n2uCases[102] = {
                                                     { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO },
                                                     { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO },
                                                     { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO },
@@ -2549,10 +2549,14 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     { "n2_dc_t3_ali_append", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO },
                                                     { "n2_dc_t3_ali_immut", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO },
                                                     { "n2_dc_t3_ali_symdst", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_ali_sym_rodir", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO }
+                                                    { "n2_dc_t3_ali_sym_rodir", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ali_append_post", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, YES, NO, 0, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ali_immut_post", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, YES, NO, 0, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ali_nodump", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ali_rodir_hl", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO }
                                                 };
                                                 NSString *docsDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: NSTemporaryDirectory();
-                                                for (int ci = 0; ci < 98; ci++) {
+                                                for (int ci = 0; ci < 102; ci++) {
                                                     [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"xpc:rev:%s", n2uCases[ci].tag]];
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];

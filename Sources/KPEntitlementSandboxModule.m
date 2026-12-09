@@ -181,7 +181,9 @@ static NSString *KPSBVerdict(int rc) {
                 [seenClasses addObject:clsName];
                 uniqueCls++;
                 if ([clsName containsString:@"DiskImage"] || [clsName hasPrefix:@"IOHDIX"] ||
-                    [clsName hasPrefix:@"AppleUSB"] || [clsName containsString:@"USBDeviceMux"]) {
+                    [clsName hasPrefix:@"KDI"] || [clsName hasPrefix:@"IOUser"] ||
+                    [clsName hasPrefix:@"IOUSB"] || [clsName hasPrefix:@"AppleUSB"] ||
+                    [clsName containsString:@"USBDeviceMux"]) {
                     denyOth++;
                     io->objectRelease(curSvc);
                     continue;
