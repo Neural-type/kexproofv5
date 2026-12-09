@@ -1,4 +1,5 @@
 #import "KPEntitlementSandboxModule.h"
+#import "KPLog.h"
 #import "KPSoftSymbols.h"
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
