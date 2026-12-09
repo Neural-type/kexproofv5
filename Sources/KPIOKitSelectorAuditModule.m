@@ -5309,8 +5309,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     }
                     if (htpcMetaSurf) CFRelease(htpcMetaSurf);
 
-                    // Negative/OOB yOffset + Transform + Filter/CustomFilter with 128x128->64x64 scaling after sel[4]
+                    // Negative/OOB yOffset + Transform + Filter/CustomFilter + SourceRect/DestRect + zero/16B TransformSurfaceData
                     kern_return_t yNegKr = (kern_return_t)0xe00002c7, yBigKr = (kern_return_t)0xe00002c7, fltScaleKr = (kern_return_t)0xe00002c7;
+                    kern_return_t rectNegKr = (kern_return_t)0xe00002c7, trZeroKr = (kern_return_t)0xe00002c7, trCommKr = (kern_return_t)0xe00002c7;
                     if (tileDst && fTransfer) {
                         @try {
                             yNegKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)@{
@@ -5324,6 +5325,28 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 isaKeyMap[@"BorderFillY"] ?: @"BorderFillY": @0x7fffffff
                             }, NULL, NULL, NULL);
                         } @catch (NSException *ex) { (void)ex; yBigKr = (kern_return_t)0xe00002bc; }
+                        @try {
+                            NSString *srK = moreKeyMap[@"kIOSurfaceAcceleratorSourceRect"] ?: @"SourceRect";
+                            NSString *drK = moreKeyMap[@"kIOSurfaceAcceleratorDestRect"] ?: @"DestRect";
+                            rectNegKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)@{
+                                srK: @{ @"X": @0, @"Y": @(-16), @"Width": @64, @"Height": @64 },
+                                drK: @{ @"X": @0, @"Y": @0x7fffffff, @"Width": @64, @"Height": @64 }
+                            }, NULL, NULL, NULL);
+                        } @catch (NSException *ex) { (void)ex; rectNegKr = (kern_return_t)0xe00002bc; }
+                        if (fTransform) {
+                            @try {
+                                trZeroKr = fTransform(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)@{
+                                    @"TransformSurfaceData": [NSData data]
+                                }, NULL, NULL, NULL, NULL);
+                            } @catch (NSException *ex) { (void)ex; trZeroKr = (kern_return_t)0xe00002bc; }
+                            @try {
+                                uint32_t commHdr[4] = { 1, 16, 0, 0 };
+                                trCommKr = fTransform(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)@{
+                                    moreKeyMap[@"kIOSurfaceAcceleratorCommApi"] ?: @"CommApi": [NSData dataWithBytes:commHdr length:sizeof(commHdr)],
+                                    @"TransformSurfaceData": [NSData dataWithBytes:commHdr length:sizeof(commHdr)]
+                                }, NULL, NULL, NULL, NULL);
+                            } @catch (NSException *ex) { (void)ex; trCommKr = (kern_return_t)0xe00002bc; }
+                        }
                         vm_address_t fltBuf = 0;
                         if (vm_allocate(mach_task_self(), &fltBuf, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && fltBuf) {
                             int16_t *fb = (int16_t *)(uintptr_t)fltBuf;
@@ -5342,9 +5365,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         }
                     }
                     if (tileDst) CFRelease(tileDst);
-                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x htpcOob=0x%x htpcMeta=0x%x yNeg=0x%x yBig=0x%x fltScale=0x%x moreKeys=[%@] allCstrs=[%@]\n",
+                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x htpcOob=0x%x htpcMeta=0x%x yNeg=0x%x yBig=0x%x rectNeg=0x%x trZero=0x%x trComm=0x%x fltScale=0x%x moreKeys=[%@] allCstrs=[%@]\n",
                      (unsigned)w10Kr, (unsigned)htpcOobKr, (unsigned)htpcMetaKr,
-                     (unsigned)yNegKr, (unsigned)yBigKr, (unsigned)fltScaleKr,
+                     (unsigned)yNegKr, (unsigned)yBigKr, (unsigned)rectNegKr, (unsigned)trZeroKr, (unsigned)trCommKr, (unsigned)fltScaleKr,
                      moreKeyHits.count ? [moreKeyHits componentsJoinedByString:@","] : @"none",
                      isaAllKeys.count ? [isaAllKeys componentsJoinedByString:@"|"] : @"none"];
                 }
@@ -5507,10 +5530,41 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             }
             ajSofWideOm = omRes[0]; ajSofTallOm = omRes[1]; ajSofOddOm = omRes[2];
         }
-        [report appendFormat:@"  AppleJPEG probe: uiImg=%d(%.0fx%.0f,len=%lu,cg=%d) dec=(h=%d,om=%d) sof=(w65k=%d,h65k=%d,odd=%d/%d) cstrs=[%@]\n",
+        int ajImgIoOk = 0, ajImgIoOddOk = 0;
+        void *iioFw = dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO", RTLD_LAZY);
+        if (iioFw && jpgData.length > 32) {
+            typedef const void *(*KPCGImgSrcDataFn)(CFDataRef, CFDictionaryRef);
+            typedef CGImageRef (*KPCGImgSrcAtIdxFn)(const void *, size_t, CFDictionaryRef);
+            KPCGImgSrcDataFn fnSrcData = (KPCGImgSrcDataFn)dlsym(iioFw, "CGImageSourceCreateWithData");
+            KPCGImgSrcAtIdxFn fnSrcImg = (KPCGImgSrcAtIdxFn)dlsym(iioFw, "CGImageSourceCreateImageAtIndex");
+            if (fnSrcData && fnSrcImg) {
+                NSDictionary *iioOpts = @{ @"kCGImageSourceShouldCacheImmediately": @YES };
+                const void *s0 = fnSrcData((__bridge CFDataRef)jpgData, (__bridge CFDictionaryRef)iioOpts);
+                if (s0) {
+                    CGImageRef g0 = fnSrcImg(s0, 0, (__bridge CFDictionaryRef)iioOpts);
+                    if (g0) { ajImgIoOk = 1; CGImageRelease(g0); }
+                    CFRelease(s0);
+                }
+                NSMutableData *mutOdd = [jpgData mutableCopy];
+                uint8_t *mb2 = (uint8_t *)mutOdd.mutableBytes;
+                for (size_t off = 2; off + 9 < mutOdd.length; off++) {
+                    if (mb2[off] == 0xff && (mb2[off + 1] == 0xc0 || mb2[off + 1] == 0xc2)) {
+                        mb2[off + 5] = 0; mb2[off + 6] = 17; mb2[off + 7] = 0; mb2[off + 8] = 17;
+                        break;
+                    }
+                }
+                const void *s1 = fnSrcData((__bridge CFDataRef)mutOdd, (__bridge CFDictionaryRef)iioOpts);
+                if (s1) {
+                    CGImageRef g1 = fnSrcImg(s1, 0, (__bridge CFDictionaryRef)iioOpts);
+                    if (g1) { ajImgIoOddOk = 1; CGImageRelease(g1); }
+                    CFRelease(s1);
+                }
+            }
+        }
+        [report appendFormat:@"  AppleJPEG probe: uiImg=%d(%.0fx%.0f,len=%lu,cg=%d) dec=(h=%d,om=%d) sof=(w65k=%d,h65k=%d,odd=%d/%d) imgio=(%d/%d) cstrs=[%@]\n",
          jpgImg != nil, jpgSz.width, jpgSz.height, (unsigned long)jpgData.length, ajCgDrawOk,
          ajDec != NULL, ajOm,
-         ajSofWideOm, ajSofTallOm, ajSofOddOm, ajSofOddUi,
+         ajSofWideOm, ajSofTallOm, ajSofOddOm, ajSofOddUi, ajImgIoOk, ajImgIoOddOk,
          ajCStrings.count ? [ajCStrings componentsJoinedByString:@"|"] : @"none"];
     } else {
         [report appendString:@"  AppleJPEG.framework: UNAVAILABLE\n"];

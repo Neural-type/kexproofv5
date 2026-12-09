@@ -1908,6 +1908,8 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             int dcFd = open(dcPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
                             int dcXaRc = -1, dcXaErr = 0, dcChfRc = -1, dcChfErr = 0;
                             ssize_t dcRd = -1; int dcRdErr = 0; uint8_t dcB0 = 0;
+                            ssize_t dc3zRd = -1; int dc3zErr = 0; uint8_t dc3zB0 = 0;
+                            ssize_t dc3rRd = -1; int dc3rErr = 0; uint8_t dc3rB0 = 0;
                             if (dcFd >= 0) {
                                 uint8_t decmpHdr[24] = {
                                     0x66, 0x70, 0x6d, 0x63,
@@ -1932,6 +1934,51 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                     dcRdErr = errno;
                                 }
                                 unlink(dcPath.fileSystemRepresentation);
+                            }
+                            NSString *dc3Path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_decmp3_%d.bin", getpid()]];
+                            int dc3Fd = open(dc3Path.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                            if (dc3Fd >= 0) {
+                                uint8_t decmp3Z[24] = {
+                                    0x66, 0x70, 0x6d, 0x63,
+                                    0x03, 0x00, 0x00, 0x00,
+                                    0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x78, 0x9c, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02
+                                };
+                                if (fsetxattr(dc3Fd, "com.apple.decmpfs", decmp3Z, sizeof(decmp3Z), 0, 0) == 0) {
+                                    chflags(dc3Path.fileSystemRepresentation, 0x00000020U);
+                                    int r3z = open(dc3Path.fileSystemRepresentation, O_RDONLY);
+                                    if (r3z >= 0) {
+                                        errno = 0;
+                                        dc3zRd = pread(r3z, &dc3zB0, 1, 0);
+                                        dc3zErr = (dc3zRd >= 0) ? 0 : errno;
+                                        close(r3z);
+                                    } else { dc3zErr = errno; }
+                                    chflags(dc3Path.fileSystemRepresentation, 0);
+                                }
+                                close(dc3Fd);
+                                unlink(dc3Path.fileSystemRepresentation);
+                            }
+                            int dc3rFd = open(dc3Path.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                            if (dc3rFd >= 0) {
+                                uint8_t decmp3Raw[20] = {
+                                    0x66, 0x70, 0x6d, 0x63,
+                                    0x03, 0x00, 0x00, 0x00,
+                                    0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0xff, 0x4b, 0x50, 0x35
+                                };
+                                if (fsetxattr(dc3rFd, "com.apple.decmpfs", decmp3Raw, sizeof(decmp3Raw), 0, 0) == 0) {
+                                    chflags(dc3Path.fileSystemRepresentation, 0x00000020U);
+                                    int r3r = open(dc3Path.fileSystemRepresentation, O_RDONLY);
+                                    if (r3r >= 0) {
+                                        errno = 0;
+                                        dc3rRd = pread(r3r, &dc3rB0, 1, 0);
+                                        dc3rErr = (dc3rRd >= 0) ? 0 : errno;
+                                        close(r3r);
+                                    } else { dc3rErr = errno; }
+                                    chflags(dc3Path.fileSystemRepresentation, 0);
+                                }
+                                close(dc3rFd);
+                                unlink(dc3Path.fileSystemRepresentation);
                             }
 
                             NSString *fpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_fsfp_%d.bin", getpid()]];
@@ -1991,8 +2038,9 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                 if (fpRW >= 0) close(fpRW);
                                 unlink(fpPath.fileSystemRepresentation);
                             }
-                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d) p2=(0x%x:0x%02x,s=%d)\n",
+                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) t3z=%zd(%d,0x%02x) t3r=%zd(%d,0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d) p2=(0x%x:0x%02x,s=%d)\n",
                              dcXaRc, dcXaErr, dcChfRc, dcChfErr, dcRd, dcRdErr, dcB0,
+                             dc3zRd, dc3zErr, dc3zB0, dc3rRd, dc3rErr, dc3rB0,
                              fpRemKr, fpTrRc, fpAdvRc, fpAdvErr, fpMsRc, fpMsErr,
                              fpRd1, fpB1, fpSurf1, fpRd2, fpB2, fpSurf2];
                         }

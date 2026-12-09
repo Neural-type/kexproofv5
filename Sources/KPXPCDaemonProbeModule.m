@@ -3110,6 +3110,79 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                      tmpAclRc, tmpAclErr, extDirPrepOk, extDirCrOk, extDirOpen, extDirOpenErr,
                                      extDirUrlStr.lastPathComponent ?: @"nil",
                                      symDocStore != nil, symDocErr ? symDocErr.localizedDescription : @"none"];
+
+                                    // 27.0->27.2 GenerationalStorage copy/ownership checks: byMoving=NO, non-staged FD, external FD (/etc/hosts), replaceWithItemURL
+                                    int copyMoveNoOk = 0, copyTmpSeen = 0, extFdOk = 0, nonStgFdOk = 0, repItemOk = 0;
+                                    NSString *extFdErr = @"none", *nonStgErr = @"none";
+                                    NSString *mvNoFile = [tmpAclDir stringByAppendingPathComponent:@"kp5_mvno_src.txt"];
+                                    [@"kp5_mvno_body" writeToFile:mvNoFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                    static const uint8_t dcMv[20] = { 0x66,0x70,0x6d,0x63, 0x03,0x00,0x00,0x00, 0x04,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0xff,'m','v','n' };
+                                    setxattr(mvNoFile.fileSystemRepresentation, "com.apple.decmpfs", dcMv, sizeof(dcMv), 0, 0);
+                                    if ([xpcStore respondsToSelector:prepSel2]) {
+                                        NSError *mvNoE = nil;
+                                        NSDictionary *mvInfo = @{
+                                            @"kGSAdditionName": [NSString stringWithFormat:@"kp5_mvno_%d", getpid()],
+                                            @"kGSAdditionNameSpace": @"com.apple.documentversions"
+                                        };
+                                        NSURL *mvNoStg = ((NSURL *(*)(id, SEL, NSURL *, BOOL, NSDictionary *, NSError **))objc_msgSend)(
+                                            xpcStore, prepSel2, [NSURL fileURLWithPath:mvNoFile], NO, mvInfo, &mvNoE);
+                                        if (mvNoStg) {
+                                            copyMoveNoOk = 1;
+                                            struct stat mvSt = {0};
+                                            if (lstat(mvNoStg.path.fileSystemRepresentation, &mvSt) == 0) copyTmpSeen = 1;
+                                            if ([xpcStore respondsToSelector:crStgSel2]) {
+                                                dispatch_semaphore_t mSem = dispatch_semaphore_create(0);
+                                                ((void (*)(id, SEL, NSURL *, NSDictionary *, void (^)(id, NSError *)))objc_msgSend)(
+                                                    xpcStore, crStgSel2, mvNoStg, mvInfo, ^(id a, NSError *ce) { (void)a; (void)ce; dispatch_semaphore_signal(mSem); });
+                                                dispatch_semaphore_wait(mSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                            }
+                                        }
+                                    }
+                                    int nonStgFd = open(mvNoFile.fileSystemRepresentation, O_RDONLY);
+                                    if (nonStgFd >= 0) {
+                                        NSFileHandle *nsFh = [[NSFileHandle alloc] initWithFileDescriptor:nonStgFd closeOnDealloc:YES];
+                                        dispatch_semaphore_t nSem = dispatch_semaphore_create(0);
+                                        id pNs = [nxOpen remoteObjectProxyWithErrorHandler:^(NSError *err) { nonStgErr = err.localizedDescription ?: @"xpc"; dispatch_semaphore_signal(nSem); }];
+                                        NSDictionary *nsInfo = @{ @"kGSAdditionName": [NSString stringWithFormat:@"kp5_nonstg_%d", getpid()], @"kGSAdditionNameSpace": @"com.apple.documentversions" };
+                                        ((void (*)(id, SEL, int64_t, NSFileHandle *, NSDictionary *, void (^)(NSDictionary *, NSData *, NSData *, NSError *)))objc_msgSend)(
+                                            pNs, crAddSel, (int64_t)testRemoteId, nsFh, nsInfo, ^(NSDictionary *info, NSData *cd1, NSData *cd2, NSError *e) {
+                                                (void)cd1; (void)cd2;
+                                                nonStgFdOk = (info != nil && !e) ? 1 : 0;
+                                                if (e) nonStgErr = e.localizedDescription ?: @"err";
+                                                dispatch_semaphore_signal(nSem);
+                                            });
+                                        dispatch_semaphore_wait(nSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                        [nsFh closeFile];
+                                    }
+                                    int extHostsFd = open("/etc/hosts", O_RDONLY);
+                                    if (extHostsFd >= 0) {
+                                        NSFileHandle *ehFh = [[NSFileHandle alloc] initWithFileDescriptor:extHostsFd closeOnDealloc:YES];
+                                        dispatch_semaphore_t eSem = dispatch_semaphore_create(0);
+                                        id pEh = [nxOpen remoteObjectProxyWithErrorHandler:^(NSError *err) { extFdErr = err.localizedDescription ?: @"xpc"; dispatch_semaphore_signal(eSem); }];
+                                        NSDictionary *ehInfo = @{ @"kGSAdditionName": [NSString stringWithFormat:@"kp5_hosts_%d", getpid()], @"kGSAdditionNameSpace": @"com.apple.documentversions" };
+                                        ((void (*)(id, SEL, int64_t, NSFileHandle *, NSDictionary *, void (^)(NSDictionary *, NSData *, NSData *, NSError *)))objc_msgSend)(
+                                            pEh, crAddSel, (int64_t)testRemoteId, ehFh, ehInfo, ^(NSDictionary *info, NSData *cd1, NSData *cd2, NSError *e) {
+                                                (void)cd1; (void)cd2;
+                                                extFdOk = (info != nil && !e) ? 1 : 0;
+                                                if (e) extFdErr = e.localizedDescription ?: @"err";
+                                                dispatch_semaphore_signal(eSem);
+                                            });
+                                        dispatch_semaphore_wait(eSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                        [ehFh closeFile];
+                                    }
+                                    SEL repItemSel = NSSelectorFromString(@"replaceDocumentWithContentsOfItemAtURL:preservingCurrentVersionWithCreationInfo:createdAddition:error:");
+                                    if ([xpcStore respondsToSelector:repItemSel]) {
+                                        NSString *repSrc = [tmpAclDir stringByAppendingPathComponent:@"kp5_rep_src.txt"];
+                                        [@"kp5_rep_body" writeToFile:repSrc atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                        id crRepAdd = nil; NSError *repE = nil;
+                                        BOOL rok = ((BOOL (*)(id, SEL, NSURL *, NSDictionary *, id __autoreleasing *, NSError **))objc_msgSend)(
+                                            xpcStore, repItemSel, [NSURL fileURLWithPath:repSrc],
+                                            @{ @"kGSAdditionName": [NSString stringWithFormat:@"kp5_rep_%d", getpid()], @"kGSAdditionNameSpace": @"com.apple.documentversions" },
+                                            &crRepAdd, &repE);
+                                        repItemOk = rok ? 1 : 0;
+                                    }
+                                    [report appendFormat:@"  GS tmpCopyBoundary(112487): mvNo=(%d,stg=%d) nonStgFd=(%d,%@) hostsFd=(%d,%@) repItem=%d\n",
+                                     copyMoveNoOk, copyTmpSeen, nonStgFdOk, nonStgErr, extFdOk, extFdErr, repItemOk];
                                     [[NSFileManager defaultManager] removeItemAtPath:tmpAclDir error:nil];
                                 }
                                 SEL rmNsSel2 = NSSelectorFromString(@"removeAllAdditionsForNamespaces:completionHandler:");

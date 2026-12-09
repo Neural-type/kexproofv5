@@ -171,6 +171,35 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         size_t zlibBad = dec(malOut, 17, malZlib, sizeof(malZlib), NULL, 0x505);
         [report appendFormat:@"  malformed decode bounds: lz4=%zu lz4Dist=%zu lz4_1B=%zu lzfse=%zu lzfse_7B=%zu zlib_17B=%zu\n",
          lz4Trunc, lz4Dist, lz4Tiny1, lzfseTrunc, lzfseTiny7, zlibBad];
+
+        // Phase 1C: 27.2.1 (149715) libcompression BLOCK_SWITCH & lz4raw_decode_buffer bounds
+        uint8_t blkSrc[4096];
+        for (size_t bi = 0; bi < sizeof(blkSrc); bi++) {
+            blkSrc[bi] = (uint8_t)((bi < 1536) ? (bi & 0x0f) : ((bi * 131 + 7) & 0xff));
+        }
+        uint8_t lzfseComp[8192] = {0};
+        uint8_t lz4RawComp[8192] = {0};
+        size_t lzfseCs = enc(lzfseComp, sizeof(lzfseComp), blkSrc, sizeof(blkSrc), NULL, 0x801);
+        size_t lz4RawCs = enc(lz4RawComp, sizeof(lz4RawComp), blkSrc, sizeof(blkSrc), NULL, 0x101);
+        uint8_t blkOut[4096] = {0};
+        size_t lzfseRt = lzfseCs ? dec(blkOut, sizeof(blkOut), lzfseComp, lzfseCs, NULL, 0x801) : 0;
+        size_t lzfseOut1 = lzfseCs ? dec(blkOut, 1, lzfseComp, lzfseCs, NULL, 0x801) : 0;
+        size_t lzfseOut15 = lzfseCs ? dec(blkOut, 15, lzfseComp, lzfseCs, NULL, 0x801) : 0;
+        size_t lzfseMut = 0;
+        if (lzfseCs > 32) {
+            uint8_t mutLzfse[8192];
+            memcpy(mutLzfse, lzfseComp, lzfseCs);
+            mutLzfse[12] ^= 0xff;
+            mutLzfse[24] = 0xff;
+            mutLzfse[25] = 0xff;
+            lzfseMut = dec(blkOut, sizeof(blkOut), mutLzfse, lzfseCs, NULL, 0x801);
+        }
+        size_t lz4RawRt = lz4RawCs ? dec(blkOut, sizeof(blkOut), lz4RawComp, lz4RawCs, NULL, 0x101) : 0;
+        size_t lz4RawOut1 = lz4RawCs ? dec(blkOut, 1, lz4RawComp, lz4RawCs, NULL, 0x101) : 0;
+        uint8_t badLz4Raw[8] = { 0xf0, 0xff, 0xff, 0xff, 'X', 0x01, 0x00, 0x00 };
+        size_t lz4RawBad = dec(blkOut, 16, badLz4Raw, sizeof(badLz4Raw), NULL, 0x101);
+        [report appendFormat:@"  27.2.1 bounds(BLOCK_SWITCH/lz4raw): lzfse(enc=%zu,rt=%zu,o1=%zu,o15=%zu,mut=%zu) lz4raw(enc=%zu,rt=%zu,o1=%zu,bad=%zu)\n",
+         lzfseCs, lzfseRt, lzfseOut1, lzfseOut15, lzfseMut, lz4RawCs, lz4RawRt, lz4RawOut1, lz4RawBad];
     } else {
         [report appendString:@"  libcompression symbols unavailable\n"];
     }
