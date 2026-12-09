@@ -12,6 +12,7 @@ typedef kp_io_object_t kp_io_connect_t;
 
 typedef CFMutableDictionaryRef (*KPIOServiceMatchingFn)(const char *name);
 typedef kp_io_service_t (*KPIOServiceGetMatchingServiceFn)(mach_port_t mainPort, CFDictionaryRef matching);
+typedef kern_return_t (*KPIOServiceGetMatchingServicesFn)(mach_port_t mainPort, CFDictionaryRef matching, kp_io_object_t *existing);
 typedef kern_return_t (*KPIOServiceOpenFn)(kp_io_service_t service, task_port_t owningTask, uint32_t type, kp_io_connect_t *connect);
 typedef kern_return_t (*KPIOServiceCloseFn)(kp_io_connect_t connect);
 typedef kern_return_t (*KPIOObjectReleaseFn)(kp_io_object_t object);
@@ -34,6 +35,7 @@ typedef struct {
     BOOL ready;
     KPIOServiceMatchingFn matching;
     KPIOServiceGetMatchingServiceFn getMatchingService;
+    KPIOServiceGetMatchingServicesFn getMatchingServices;
     KPIOServiceOpenFn serviceOpen;
     KPIOServiceCloseFn serviceClose;
     KPIOObjectReleaseFn objectRelease;
@@ -61,6 +63,7 @@ static inline const KPIOKitAPI *KPGetIOKitAPI(void) {
         if (!h) return;
         api.matching = (KPIOServiceMatchingFn)dlsym(h, "IOServiceMatching");
         api.getMatchingService = (KPIOServiceGetMatchingServiceFn)dlsym(h, "IOServiceGetMatchingService");
+        api.getMatchingServices = (KPIOServiceGetMatchingServicesFn)dlsym(h, "IOServiceGetMatchingServices");
         api.serviceOpen = (KPIOServiceOpenFn)dlsym(h, "IOServiceOpen");
         api.serviceClose = (KPIOServiceCloseFn)dlsym(h, "IOServiceClose");
         api.objectRelease = (KPIOObjectReleaseFn)dlsym(h, "IOObjectRelease");

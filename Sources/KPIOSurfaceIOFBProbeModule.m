@@ -792,11 +792,11 @@
                         int evLuPropOk = 0, evLuGlobOk = 0, evLuRetryOk = 0;
                         int evSlotOk[6] = {0}, evSlotInv[6] = {0}, evSlotOth[6] = {0};
                         kern_return_t evRaceOthKr = KERN_SUCCESS, evLuFirstErr = KERN_SUCCESS;
-                        uint32_t evOkSidFirst = 0, evFailSidFirst = 0;
+                        uint32_t evOkSidFirst = 0, evFailSidFirst = 0, evFbSidFirst = 0;
                         NSString *evFailDiag = @"none";
                         dispatch_queue_t evQ = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
                         dispatch_group_t evGrp = dispatch_group_create();
-                        const int evDelays[6] = { 12, 14, 16, 18, 20, 24 };
+                        const int evDelays[6] = { 16, 18, 20, 22, 24, 28 };
                         typedef kern_return_t (*kp_mpko_r35_fn)(ipc_space_t, mach_port_name_t, unsigned int *, unsigned int *);
                         kp_mpko_r35_fn mpkoR35 = (kp_mpko_r35_fn)dlsym(RTLD_DEFAULT, "mach_port_kernel_object");
                         for (int ei = 0; ei < 24; ei++) {
@@ -857,10 +857,10 @@
                                         if (c2) io->serviceClose(c2);
                                         if (lkS) CFRelease(lkS);
                                         if (b4k) free(b4k);
-                                        evFailDiag = [NSString stringWithFormat:@"ei=%d,sid=%u,4k=0x%x(sz=%zu),s6=0x%x(sz=%zu),lk=%d:0x%x,c2=0x%x,sr=0x%x,e40=0x%x(sz=%zu),mp=%u", ei, evRSid, kr4k, sz4k, krS6, szS6, lkS != NULL, krLk, krC2, krSr, krE40, szE40, fMpSid];
+                                        evFailDiag = [NSString stringWithFormat:@"ei=%d,sid=%u,asz=%zu,4k=0x%x(sz=%zu),s6=0x%x(sz=%zu),lk=%d:0x%x,c2=0x%x,sr=0x%x,e40=0x%x(sz=%zu),mp=%u", ei, evRSid, IOSurfaceGetAllocSize(evRSurf), kr4k, sz4k, krS6, szS6, lkS != NULL, krLk, krC2, krSr, krE40, szE40, fMpSid];
                                     }
                                     if (evLuFirstErr == KERN_SUCCESS) evLuFirstErr = elr;
-                                    // Retry with fresh surfaces so all 24 race slots exercise sel[35] across 12..24us
+                                    // Retry with fresh surfaces so all 24 race slots exercise sel[35] across 16..28us
                                     for (int rtry = 0; rtry < 4 && elr != KERN_SUCCESS; rtry++) {
                                         IOSurfaceRef fbSurf = IOSurfaceCreate((__bridge CFDictionaryRef)((ei & 1) ? evRProps : props));
                                         if (!fbSurf) break;
@@ -869,6 +869,7 @@
                                         size_t fbSz = 0xc68;
                                         kern_return_t fbKr = io->callMethod(evConn, 4, &fbIn, 1, NULL, 0, NULL, NULL, evLuBuf, &fbSz);
                                         if (fbKr == KERN_SUCCESS) {
+                                            if (evFbSidFirst == 0) evFbSidFirst = fbSid;
                                             CFRelease(evRSurf);
                                             evRSurf = fbSurf;
                                             evRSid = fbSid;
@@ -961,6 +962,22 @@
                                 uint64_t esIn = (uint64_t)evSyncSid;
                                 size_t esSz = 0xc68;
                                 evSyncLuKr = io->callMethod(evSyncConn, 4, &esIn, 1, NULL, 0, NULL, NULL, esBuf, &esSz);
+                                for (int sry = 0; sry < 4 && evSyncLuKr != KERN_SUCCESS; sry++) {
+                                    IOSurfaceRef esFb = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+                                    if (!esFb) break;
+                                    uint32_t esFbSid = IOSurfaceGetID(esFb);
+                                    uint64_t esFbIn = (uint64_t)esFbSid;
+                                    size_t esFbSz = 0xc68;
+                                    kern_return_t esFbKr = io->callMethod(evSyncConn, 4, &esFbIn, 1, NULL, 0, NULL, NULL, esBuf, &esFbSz);
+                                    if (esFbKr == KERN_SUCCESS) {
+                                        if (evSyncSurf) CFRelease(evSyncSurf);
+                                        evSyncSurf = esFb;
+                                        evSyncSid = esFbSid;
+                                        evSyncLuKr = esFbKr;
+                                    } else {
+                                        CFRelease(esFb);
+                                    }
+                                }
                                 free(esBuf);
                             }
                             if (evSyncSurf) {
@@ -1003,7 +1020,7 @@
                             if (evSyncCallKr == KERN_SUCCESS && es35Out0) {
                                 mach_port_deallocate(mach_task_self(), (mach_port_name_t)es35Out0);
                             }
-                            evFailDiag = [evFailDiag stringByAppendingFormat:@"|sp=(pt=0x%x,at=0x%x:q=%u,eq=%d)", (unsigned)esPt0, (unsigned)esAttrKr, (unsigned)esQLim, esEq];
+                            evFailDiag = [evFailDiag stringByAppendingFormat:@"|fb=%u|sp=(pt=0x%x,at=0x%x:q=%u,eq=%d)", evFbSidFirst, (unsigned)esPt0, (unsigned)esAttrKr, (unsigned)esQLim, esEq];
                             io->serviceClose(evSyncConn);
                         }
                         if (evSyncSurf) CFRelease(evSyncSurf);

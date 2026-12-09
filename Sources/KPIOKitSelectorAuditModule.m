@@ -4328,15 +4328,19 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 kern_return_t s8PgFaultKr = (kern_return_t)0xe00002bd;
                 kern_return_t s8Pg64kKr = (kern_return_t)0xe00002bd;
                 kern_return_t s8Tail64Kr = (kern_return_t)0xe00002bd;
-                NSUInteger diagNz = 0, diagSmallNz = 0, diagTailNz = 0;
+                NSUInteger diagNz = 0, diagSmallNz = 0, diagTailNz = 0, diagFirstNz = 0, diagLastNz = 0;
+                size_t s8ExactSz = 0;
                 uint32_t diagW[8] = {0};
                 if (diagBuf) {
                     uint64_t diagNull = 0;
                     s8NullKr = io->callMethod(m2C5, 8, NULL, 0, &diagNull, sizeof(diagNull), NULL, NULL, NULL, NULL);
-                    uint8_t smallDiag[64] = {0};
-                    uint64_t smallPtr = (uint64_t)(uintptr_t)smallDiag;
-                    s8SmallKr = io->callMethod(m2C5, 8, NULL, 0, &smallPtr, sizeof(smallPtr), NULL, NULL, NULL, NULL);
-                    for (size_t di = 0; di < sizeof(smallDiag); di++) if (smallDiag[di]) diagSmallNz++;
+                    uint8_t *smallWrap = (uint8_t *)calloc(1, 65536);
+                    if (smallWrap) {
+                        uint64_t smallPtr = (uint64_t)(uintptr_t)smallWrap;
+                        s8SmallKr = io->callMethod(m2C5, 8, NULL, 0, &smallPtr, sizeof(smallPtr), NULL, NULL, NULL, NULL);
+                        for (size_t di = 0; di < 64; di++) if (smallWrap[di]) diagSmallNz++;
+                        free(smallWrap);
+                    }
                     vm_address_t pageDiag = 0;
                     if (vm_allocate(mach_task_self(), &pageDiag, 16384, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && pageDiag) {
                         uint64_t pgPtr = (uint64_t)pageDiag;
@@ -4363,10 +4367,33 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         for (size_t di = 0; di < 64; di++) if (tp[di]) diagTailNz++;
                         vm_deallocate(mach_task_self(), gDiag, gPgSz);
                     }
+                    // Binary search exact IOMemoryDescriptor size required by sel[8] before guard page
+                    vm_address_t gExact = 0;
+                    if (vm_allocate(mach_task_self(), &gExact, 65536 + gPgSz, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && gExact) {
+                        vm_deallocate(mach_task_self(), gExact + 65536, gPgSz);
+                        memset((void *)(uintptr_t)gExact, 0, 65536);
+                        size_t lo = 16384, hi = 65536;
+                        while (lo < hi) {
+                            size_t mid = lo + ((hi - lo) / 2);
+                            uint64_t mPtr = (uint64_t)(gExact + 65536 - mid);
+                            kern_return_t mKr = io->callMethod(m2C5, 8, NULL, 0, &mPtr, sizeof(mPtr), NULL, NULL, NULL, NULL);
+                            if (mKr == KERN_SUCCESS) {
+                                hi = mid;
+                            } else {
+                                lo = mid + 1;
+                            }
+                        }
+                        s8ExactSz = lo;
+                        vm_deallocate(mach_task_self(), gExact, 65536);
+                    }
                     uint64_t diagPtr = (uint64_t)(uintptr_t)diagBuf;
                     s8Kr = io->callMethod(m2C5, 8, NULL, 0, &diagPtr, sizeof(diagPtr), NULL, NULL, NULL, NULL);
                     for (size_t di = 0; di < 65536; di++) {
-                        if (diagBuf[di] != 0) diagNz++;
+                        if (diagBuf[di] != 0) {
+                            if (diagNz == 0) diagFirstNz = di;
+                            diagLastNz = di;
+                            diagNz++;
+                        }
                     }
                     memcpy(diagW, diagBuf, sizeof(diagW));
                     free(diagBuf);
@@ -4879,14 +4906,14 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
                 if (dstComm) CFRelease(dstComm);
 
-                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,null=0x%x,unm=0x%x,nz=%lu,offs=[%@]) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,null=0x%x,sm=0x%x:%lu,pg=0x%x,pgF=0x%x,pg64=0x%x,t64=0x%x:%lu,nz=%lu,w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard=[1k=0x%x,512=0x%x,128=0x%x,16=0x%x,8=0x%x,4=0x%x,0=0x%x,null=0x%x,unm=0x%x],max16x64=0x%x,xfer=(def=0x%x,null=0x%x,unm=0x%x,t0=0x%x)) commEx=[%@]\n",
+                [report appendFormat:@"  M2Scaler ptrTraps: caps32=[%@] s1(432=0x%x,fresh=0x%x,post=0x%x,null=0x%x,unm=0x%x,nz=%lu,offs=[%@]) s6(4008)=0x%x s10=(0x%x,oob=0x%x) s9=(z=0x%x,g=0x%x,f=%.2f,q=[0x%llx,0x%llx]) s8=(0x%x,null=0x%x,sm=0x%x:%lu,pg=0x%x,pgF=0x%x,pg64=0x%x,t64=0x%x:%lu,exSz=%zu,nz=%lu[%lu..%lu],w=[0x%x,0x%x,0x%x,0x%x,0x%x,0x%x]) s7=(xf=0x%x,kr=0x%x,nz=%lu,w=[0x%x,0x%x]) s4=(def=0x%x,hits=[%@],guard=[1k=0x%x,512=0x%x,128=0x%x,16=0x%x,8=0x%x,4=0x%x,0=0x%x,null=0x%x,unm=0x%x],max16x64=0x%x,xfer=(def=0x%x,null=0x%x,unm=0x%x,t0=0x%x)) commEx=[%@]\n",
                  [capsNz componentsJoinedByString:@","],
                  (unsigned)s1Kr, (unsigned)s1FreshKr, (unsigned)s1PostKr, (unsigned)s1NullKr, (unsigned)s1UnmKr, (unsigned long)s1Nz,
                  s1OffHits.count ? [s1OffHits componentsJoinedByString:@","] : @"none",
                  (unsigned)s6Kr,
                  (unsigned)s10Kr, (unsigned)s10OobKr,
                  (unsigned)s9ZeroKr, (unsigned)s9GeomKr, s9F0, s9Q1, s9Q2,
-                 (unsigned)s8Kr, (unsigned)s8NullKr, (unsigned)s8SmallKr, (unsigned long)diagSmallNz, (unsigned)s8PageKr, (unsigned)s8PgFaultKr, (unsigned)s8Pg64kKr, (unsigned)s8Tail64Kr, (unsigned long)diagTailNz, (unsigned long)diagNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],
+                 (unsigned)s8Kr, (unsigned)s8NullKr, (unsigned)s8SmallKr, (unsigned long)diagSmallNz, (unsigned)s8PageKr, (unsigned)s8PgFaultKr, (unsigned)s8Pg64kKr, (unsigned)s8Tail64Kr, (unsigned long)diagTailNz, s8ExactSz, (unsigned long)diagNz, (unsigned long)diagFirstNz, (unsigned long)diagLastNz, diagW[0], diagW[1], diagW[2], diagW[3], diagW[4], diagW[5],
                  (unsigned)hXfer, (unsigned)s7Kr, (unsigned long)histNz, histW0, histW1,
                  (unsigned)s4Kr, s4Res.count ? [s4Res componentsJoinedByString:@","] : @"none",
                  (unsigned)s4Guard4kKr, (unsigned)s4Guard512Kr, (unsigned)s4Guard128Kr, (unsigned)s4Guard16Kr,
