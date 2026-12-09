@@ -2201,6 +2201,125 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             unlink(plDst.fileSystemRepresentation);
                                             unlink(plCanary.fileSystemRepresentation);
 
+                                            // 27.0.1 copyfile("%s_XXXXXX") write-through checks: nlink=2, valid inline decmpfs, and directory archive
+                                            [KPLog.shared append:@"[xpc.daemons] GS copyfileWrite start"];
+                                            NSMutableArray<NSString *> *cfWriteHits = [NSMutableArray array];
+                                            {
+                                                NSString *n2Src = [liveStgPfx stringByAppendingPathComponent:@"kp5_n2_src.txt"];
+                                                NSString *n2Alias = [liveStgPfx stringByAppendingPathComponent:@"kp5_n2_alias.txt"];
+                                                NSString *n2Dst = [n2Src stringByAppendingString:@"_XXXXXX"];
+                                                NSString *n2Canary = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_n2_canary_%d.txt", getpid()]];
+                                                [@"N2_PAYLOAD_V113" writeToFile:n2Src atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                [@"CANARY_N2_ORIG" writeToFile:n2Canary atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                unlink(n2Alias.fileSystemRepresentation);
+                                                unlink(n2Dst.fileSystemRepresentation);
+                                                int n2AliRc = link(n2Src.fileSystemRepresentation, n2Alias.fileSystemRepresentation);
+                                                int n2LnkRc = link(n2Canary.fileSystemRepresentation, n2Dst.fileSystemRepresentation);
+                                                __block int n2Ok = 0; __block NSString *n2Err = @"none";
+                                                int n2Fd = open(n2Src.fileSystemRepresentation, O_RDONLY);
+                                                if (n2Fd >= 0) {
+                                                    NSFileHandle *n2Fh = [[NSFileHandle alloc] initWithFileDescriptor:n2Fd closeOnDealloc:YES];
+                                                    dispatch_semaphore_t n2Sem = dispatch_semaphore_create(0);
+                                                    id pN2 = [nxOpen remoteObjectProxyWithErrorHandler:^(NSError *err) { n2Err = err.localizedDescription ?: @"xpc"; dispatch_semaphore_signal(n2Sem); }];
+                                                    NSDictionary *n2Info = @{ @"kGSAdditionName": [NSString stringWithFormat:@"kp5_n2_%d", getpid()], @"kGSAdditionNameSpace": @"com.apple.documentversions" };
+                                                    ((void (*)(id, SEL, int64_t, NSFileHandle *, NSDictionary *, void (^)(NSDictionary *, NSData *, NSData *, NSError *)))objc_msgSend)(
+                                                        pN2, crAddSel, (int64_t)testRemoteId, n2Fh, n2Info, ^(NSDictionary *info, NSData *cd1, NSData *cd2, NSError *e) {
+                                                            (void)cd1; (void)cd2;
+                                                            n2Ok = (info != nil && !e) ? 1 : 0;
+                                                            if (e) n2Err = e.localizedDescription ?: @"err";
+                                                            dispatch_semaphore_signal(n2Sem);
+                                                        });
+                                                    dispatch_semaphore_wait(n2Sem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                                    [n2Fh closeFile];
+                                                }
+                                                struct stat n2St = {0};
+                                                stat(n2Canary.fileSystemRepresentation, &n2St);
+                                                NSString *n2Body = [NSString stringWithContentsOfFile:n2Canary encoding:NSUTF8StringEncoding error:nil];
+                                                [cfWriteHits addObject:[NSString stringWithFormat:@"n2=(a=%d,l=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,b=%@)",
+                                                                        n2AliRc, n2LnkRc, n2Ok, n2Err, (int)n2St.st_uid, (long long)n2St.st_size, (unsigned)n2St.st_nlink, n2Body ?: @"nil"]];
+                                                unlink(n2Src.fileSystemRepresentation);
+                                                unlink(n2Alias.fileSystemRepresentation);
+                                                unlink(n2Dst.fileSystemRepresentation);
+                                                unlink(n2Canary.fileSystemRepresentation);
+                                            }
+                                            {
+                                                NSString *dcSrc = [liveStgPfx stringByAppendingPathComponent:@"kp5_dc_src.txt"];
+                                                NSString *dcDst = [dcSrc stringByAppendingString:@"_XXXXXX"];
+                                                NSString *dcCanary = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_dc_canary_%d.txt", getpid()]];
+                                                [@"DC_DISK_SRC" writeToFile:dcSrc atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                [@"CANARY_DC_ORIG" writeToFile:dcCanary atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                unlink(dcDst.fileSystemRepresentation);
+                                                int dcLnkRc = link(dcCanary.fileSystemRepresentation, dcDst.fileSystemRepresentation);
+                                                static const uint8_t validDecmp[36] = {
+                                                    'f','p','m','c', 0x03,0x00,0x00,0x00, 0x13,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+                                                    0xff,'D','E','C','M','P','F','S','_','C','A','N','A','R','Y','_','D','A','T','A'
+                                                };
+                                                int dcXaRc = setxattr(dcSrc.fileSystemRepresentation, "com.apple.decmpfs", validDecmp, sizeof(validDecmp), 0, 0);
+                                                __block int dcOk = 0; __block NSString *dcErr = @"none";
+                                                int dcFd = open(dcSrc.fileSystemRepresentation, O_RDONLY);
+                                                if (dcFd >= 0) {
+                                                    NSFileHandle *dcFh = [[NSFileHandle alloc] initWithFileDescriptor:dcFd closeOnDealloc:YES];
+                                                    dispatch_semaphore_t dcSem = dispatch_semaphore_create(0);
+                                                    id pDc = [nxOpen remoteObjectProxyWithErrorHandler:^(NSError *err) { dcErr = err.localizedDescription ?: @"xpc"; dispatch_semaphore_signal(dcSem); }];
+                                                    NSDictionary *dcInfo = @{ @"kGSAdditionName": [NSString stringWithFormat:@"kp5_dc_%d", getpid()], @"kGSAdditionNameSpace": @"com.apple.documentversions" };
+                                                    ((void (*)(id, SEL, int64_t, NSFileHandle *, NSDictionary *, void (^)(NSDictionary *, NSData *, NSData *, NSError *)))objc_msgSend)(
+                                                        pDc, crAddSel, (int64_t)testRemoteId, dcFh, dcInfo, ^(NSDictionary *info, NSData *cd1, NSData *cd2, NSError *e) {
+                                                            (void)cd1; (void)cd2;
+                                                            dcOk = (info != nil && !e) ? 1 : 0;
+                                                            if (e) dcErr = e.localizedDescription ?: @"err";
+                                                            dispatch_semaphore_signal(dcSem);
+                                                        });
+                                                    dispatch_semaphore_wait(dcSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                                    [dcFh closeFile];
+                                                }
+                                                struct stat dcSt = {0};
+                                                stat(dcCanary.fileSystemRepresentation, &dcSt);
+                                                NSString *dcBody = [NSString stringWithContentsOfFile:dcCanary encoding:NSUTF8StringEncoding error:nil];
+                                                [cfWriteHits addObject:[NSString stringWithFormat:@"dc=(l=%d,xa=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,b=%@)",
+                                                                        dcLnkRc, dcXaRc, dcOk, dcErr, (int)dcSt.st_uid, (long long)dcSt.st_size, (unsigned)dcSt.st_nlink, dcBody ?: @"nil"]];
+                                                unlink(dcSrc.fileSystemRepresentation);
+                                                unlink(dcDst.fileSystemRepresentation);
+                                                unlink(dcCanary.fileSystemRepresentation);
+                                            }
+                                            {
+                                                NSString *arcDir = [liveStgPfx stringByAppendingPathComponent:@"kp5_arc_dir"];
+                                                NSString *arcInner = [arcDir stringByAppendingPathComponent:@"inner.txt"];
+                                                NSString *arcDst = [arcDir stringByAppendingString:@"_XXXXXX"];
+                                                NSString *arcCanary = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_arc_canary_%d.txt", getpid()]];
+                                                [[NSFileManager defaultManager] removeItemAtPath:arcDir error:nil];
+                                                [[NSFileManager defaultManager] createDirectoryAtPath:arcDir withIntermediateDirectories:YES attributes:nil error:nil];
+                                                [@"ARC_INNER_DATA" writeToFile:arcInner atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                [@"CANARY_ARC_ORIG" writeToFile:arcCanary atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                unlink(arcDst.fileSystemRepresentation);
+                                                int arcLnkRc = link(arcCanary.fileSystemRepresentation, arcDst.fileSystemRepresentation);
+                                                __block int arcOk = 0; __block NSString *arcErr = @"none";
+                                                int arcFd = open(arcDir.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+                                                if (arcFd >= 0) {
+                                                    NSFileHandle *arcFh = [[NSFileHandle alloc] initWithFileDescriptor:arcFd closeOnDealloc:YES];
+                                                    dispatch_semaphore_t arcSem = dispatch_semaphore_create(0);
+                                                    id pArc = [nxOpen remoteObjectProxyWithErrorHandler:^(NSError *err) { arcErr = err.localizedDescription ?: @"xpc"; dispatch_semaphore_signal(arcSem); }];
+                                                    NSDictionary *arcInfo = @{ @"kGSAdditionName": [NSString stringWithFormat:@"kp5_arc_%d", getpid()], @"kGSAdditionNameSpace": @"com.apple.documentversions" };
+                                                    ((void (*)(id, SEL, int64_t, NSFileHandle *, NSDictionary *, void (^)(NSDictionary *, NSData *, NSData *, NSError *)))objc_msgSend)(
+                                                        pArc, crAddSel, (int64_t)testRemoteId, arcFh, arcInfo, ^(NSDictionary *info, NSData *cd1, NSData *cd2, NSError *e) {
+                                                            (void)cd1; (void)cd2;
+                                                            arcOk = (info != nil && !e) ? 1 : 0;
+                                                            if (e) arcErr = e.localizedDescription ?: @"err";
+                                                            dispatch_semaphore_signal(arcSem);
+                                                        });
+                                                    dispatch_semaphore_wait(arcSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
+                                                    [arcFh closeFile];
+                                                }
+                                                struct stat arcSt = {0};
+                                                stat(arcCanary.fileSystemRepresentation, &arcSt);
+                                                NSString *arcBody = [NSString stringWithContentsOfFile:arcCanary encoding:NSUTF8StringEncoding error:nil];
+                                                [cfWriteHits addObject:[NSString stringWithFormat:@"arc=(l=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,b=%@)",
+                                                                        arcLnkRc, arcOk, arcErr, (int)arcSt.st_uid, (long long)arcSt.st_size, (unsigned)arcSt.st_nlink, arcBody ?: @"nil"]];
+                                                [[NSFileManager defaultManager] removeItemAtPath:arcDir error:nil];
+                                                unlink(arcDst.fileSystemRepresentation);
+                                                unlink(arcCanary.fileSystemRepresentation);
+                                            }
+                                            [report appendFormat:@"  GS copyfileWrite(112487): [%@]\n", [cfWriteHits componentsJoinedByString:@" | "]];
+
                                             unlink(aclSrc.fileSystemRepresentation);
                                             unlink(aclStolen.fileSystemRepresentation);
                                             unlink(aclTmp.fileSystemRepresentation);
@@ -3171,7 +3290,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                      extDirUrlStr.lastPathComponent ?: @"nil",
                                      symDocStore != nil, symDocErr ? symDocErr.localizedDescription : @"none"];
 
-                                    // 27.0->27.2 GenerationalStorage copy/ownership checks on a live nx remoteID=77 session
+                                    // 27.0->27.2 GenerationalStorage copy/ownership checks on a live nx remoteID=77 session (fresh document handle)
                                     int copyMoveNoOk = 0, copyTmpSeen = 0, repItemOk = 0;
                                     __block int extFdOk = 0, nonStgFdOk = 0, nxOpen77Ok = 0;
                                     __block NSString *extFdErr = @"none", *nonStgErr = @"none";
@@ -3179,10 +3298,17 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     SEL openStorSel2 = NSSelectorFromString(@"permanentStorageOpenForHandle:withRemoteID:andDocumentID:reply:");
                                     SEL closeStSel2 = NSSelectorFromString(@"permanentStorageClose:");
                                     uint64_t nxCopyRemoteId = 77ULL;
-                                    id docIdObj2 = nil;
-                                    @try { docIdObj2 = [xpcStore valueForKey:@"documentID"]; } @catch (NSException *ex) { (void)ex; }
+                                    NSString *rem77DocPath = [tmpAclDir stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_rem77_%d.txt", getpid()]];
+                                    [@"kp5_rem77_doc" writeToFile:rem77DocPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                    id rem77Store = (symMgr && [symMgr respondsToSelector:permMgrSel]) ?
+                                        ((id (*)(id, SEL, NSURL *, BOOL, NSError **))objc_msgSend)(symMgr, permMgrSel, [NSURL fileURLWithPath:rem77DocPath], YES, NULL) : nil;
+                                    id rem77DocIdObj = nil;
+                                    if (rem77Store) {
+                                        @try { rem77DocIdObj = [rem77Store valueForKey:@"documentID"]; } @catch (NSException *ex) { (void)ex; }
+                                    }
+                                    NSFileHandle *rem77Fh = [NSFileHandle fileHandleForReadingAtPath:rem77DocPath];
                                     id nxCopy = nil;
-                                    if (gsProto && protocol_getMethodDescription(gsProto, openStorSel2, YES, YES).name != NULL) {
+                                    if (gsProto && rem77Fh && rem77DocIdObj && protocol_getMethodDescription(gsProto, openStorSel2, YES, YES).name != NULL) {
                                         typedef id (*KPGSIfaceFn3)(void);
                                         KPGSIfaceFn3 gsIfaceFn3 = (KPGSIfaceFn3)dlsym(RTLD_DEFAULT, "GSDaemonInterface");
                                         id copyIface = gsIfaceFn3 ? gsIfaceFn3() : [ifaceCls interfaceWithProtocol:gsProto];
@@ -3199,7 +3325,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             dispatch_semaphore_signal(o77Sem);
                                         };
                                         ((void (*)(id, SEL, NSFileHandle *, uint64_t, id, void (^)(NSNumber *, NSData *, NSData *, NSError *)))objc_msgSend)(
-                                            pO77, openStorSel2, fh, nxCopyRemoteId, docIdObj2 ?: @(xpcDocId), o77Blk);
+                                            pO77, openStorSel2, rem77Fh, nxCopyRemoteId, rem77DocIdObj, o77Blk);
                                         dispatch_semaphore_wait(o77Sem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
                                     }
                                     NSString *mvNoFile = [tmpAclDir stringByAppendingPathComponent:@"kp5_mvno_src.txt"];
@@ -3269,6 +3395,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                         ((void (*)(id, SEL, int64_t))objc_msgSend)(pC77, closeStSel2, (int64_t)nxCopyRemoteId);
                                     }
                                     if (nxCopy) [nxCopy invalidate];
+                                    if (rem77Fh) [rem77Fh closeFile];
+                                    rem77Store = nil;
+                                    unlink(rem77DocPath.fileSystemRepresentation);
                                     SEL repItemSel = NSSelectorFromString(@"replaceDocumentWithContentsOfItemAtURL:preservingCurrentVersionWithCreationInfo:createdAddition:error:");
                                     if ([xpcStore respondsToSelector:repItemSel]) {
                                         NSString *repSrc = [tmpAclDir stringByAppendingPathComponent:@"kp5_rep_src.txt"];

@@ -3244,6 +3244,59 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                      srClsOk, srClsInv, srClsErr, srFirstClsErr, srDelOk, srDelBurstOk, srDelBurstMax, srDelBurstInv, srDelBurstErr, srDelBurstFirstErr, srDelInv, srDelErr, srFirstDelErr, srDel7ErrCnt, srDel7FirstErr, srPostDelKr,
                      cqOnlyOk, cqOnlyBurst, cqOnlyErr, cqOnlyFirstErr,
                      mapOk, mapErr, mapFirstErr, mapS9Err, mapS9FirstErr, mapNzSt, mapFirstNzSt];
+
+                    // 27.0->27.2 IOGPUFamily (162.11->162.13) workQueue NoResources->NoMemory burst boundary
+                    if (gpuSvc && cqHitSz >= 64 && subHitSz >= 32) {
+                        kp_io_connect_t wqConn = 0;
+                        int wqSubOk = 0, wqNoMem = 0, wqNoRes = 0, wqOthErr = 0;
+                        kern_return_t wqFirstErr = KERN_SUCCESS;
+                        if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &wqConn) == KERN_SUCCESS && wqConn) {
+                            uint8_t *wqCqIn = (uint8_t *)calloc(1, cqHitSz);
+                            uint8_t wqCqOut[16] = {0}; size_t wqCqOutSz = sizeof(wqCqOut); uint32_t wqCqId = 0;
+                            if (wqCqIn && io->callMethod(wqConn, 6, NULL, 0, wqCqIn, cqHitSz, NULL, NULL, wqCqOut, &wqCqOutSz) == KERN_SUCCESS) {
+                                memcpy(&wqCqId, wqCqOut, 4);
+                            }
+                            if (wqCqIn) free(wqCqIn);
+                            uint64_t wqSArgs[2] = { 0x4000, 0 }; uint64_t wqCmd[2] = {0}, wqSeg[2] = {0}; size_t wqCmdSz = sizeof(wqCmd), wqSegSz = sizeof(wqSeg);
+                            kern_return_t wC1 = io->callMethod(wqConn, 12, wqSArgs, 2, NULL, 0, NULL, NULL, wqCmd, &wqCmdSz);
+                            kern_return_t wC2 = io->callMethod(wqConn, 12, wqSArgs, 2, NULL, 0, NULL, NULL, wqSeg, &wqSegSz);
+                            uint8_t *wqCbIn = (uint8_t *)calloc(1, subHitSz);
+                            if (wqCqId && wC1 == KERN_SUCCESS && wC2 == KERN_SUCCESS && wqCmd[0] && wqSeg[0] && wqCbIn) {
+                                uint32_t *wSegP = (uint32_t *)(uintptr_t)wqSeg[0];
+                                memset(wSegP, 0, 0x200);
+                                wSegP[0] = 1; wSegP[2] = 1U; wSegP[3] = 0xC0000001U; wSegP[4] = 0U; wSegP[5] = 0x28U;
+                                uint8_t *wBase = (uint8_t *)(uintptr_t)wqCmd[0];
+                                memset(wBase, 0, 0x100);
+                                uint32_t wCid = 2U, wCs = 0x28U;
+                                memcpy(wBase + 0, &wCid, 4); memcpy(wBase + 4, &wCs, 4);
+                                uint32_t wCmdId = (uint32_t)(wqCmd[1] >> 32), wSegId = (uint32_t)(wqSeg[1] >> 32);
+                                memset(wqCbIn, 0, subHitSz);
+                                memcpy(wqCbIn + 0, &wCmdId, 4); memcpy(wqCbIn + 4, &wSegId, 4); memcpy(wqCbIn + 16, &wCs, 4);
+                                for (int bi = 0; bi < 64; bi++) {
+                                    uint64_t sc25w[4] = { (uint64_t)wqCqId, 0, 1, (uint64_t)subHitSz };
+                                    uint32_t oc25w = 1; uint64_t out25w = 0;
+                                    kern_return_t br = io->callMethod(wqConn, 25, sc25w, 4, wqCbIn, subHitSz, &out25w, &oc25w, NULL, NULL);
+                                    if (br == KERN_SUCCESS) wqSubOk++;
+                                    else if (br == (kern_return_t)0xe00002bd) wqNoMem++;
+                                    else if (br == (kern_return_t)0xe00002be) wqNoRes++;
+                                    else { if (wqOthErr == 0) wqFirstErr = br; wqOthErr++; }
+                                }
+                            }
+                            if (wqCbIn) free(wqCbIn);
+                            if (wqCqId) {
+                                uint64_t dwCq = (uint64_t)wqCqId;
+                                io->callMethod(wqConn, 7, &dwCq, 1, NULL, 0, NULL, NULL, NULL, NULL);
+                            }
+                            io->serviceClose(wqConn);
+                            uint32_t wo1 = 0, wo2 = 0;
+                            KPQueryRegionTopObjID((vm_address_t)wqCmd[0], &wo1, NULL);
+                            KPQueryRegionTopObjID((vm_address_t)wqSeg[0], &wo2, NULL);
+                            KPDeallocateIfSameObj((vm_address_t)wqCmd[0], 0x4000, wo1);
+                            KPDeallocateIfSameObj((vm_address_t)wqSeg[0], 0x4000, wo2);
+                        }
+                        [report appendFormat:@"  IOGPU wq_burst(162.13): ok=%d nomem=%d nores=%d oth=%d(0x%x)\n",
+                         wqSubOk, wqNoMem, wqNoRes, wqOthErr, wqFirstErr];
+                    }
                 }
             }
         }
@@ -5364,10 +5417,45 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             vm_deallocate(mach_task_self(), fltBuf, 65536);
                         }
                     }
+                    // 27.0->27.2 AppleM2ScalerCSCDriver 64-bit HistogramPixelBins (%d vs %ld) + async flush arena check
+                    kern_return_t h64HiKr = (kern_return_t)0xe00002c7, h64NegKr = (kern_return_t)0xe00002c7, asyncFlushKr = (kern_return_t)0xe00002c7;
+                    if (tileDst && fTransfer) {
+                        @try {
+                            uint64_t binsHi = 0x100000100ULL;
+                            CFNumberRef hiNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &binsHi);
+                            NSDictionary *h64Opts = @{
+                                isaKeyMap[@"HistogramBinMode"] ?: @"HistogramBinMode": @1,
+                                @"HistogramPixelBins": (__bridge id)hiNum ?: @(0x100000100ULL),
+                                isaKeyMap[@"HistogramOffsetX"] ?: @"HistogramOffsetX": @0,
+                                isaKeyMap[@"HistogramOffsetY"] ?: @"HistogramOffsetY": @0,
+                                isaKeyMap[@"HistogramWidth"] ?: @"HistogramWidth": @32,
+                                isaKeyMap[@"HistogramHeight"] ?: @"HistogramHeight": @32
+                            };
+                            h64HiKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)h64Opts, NULL, NULL, NULL);
+                            if (hiNum) CFRelease(hiNum);
+                        } @catch (NSException *ex) { (void)ex; h64HiKr = (kern_return_t)0xe00002bc; }
+                        @try {
+                            NSDictionary *hNegOpts = @{
+                                isaKeyMap[@"HistogramBinMode"] ?: @"HistogramBinMode": @(-1),
+                                @"HistogramPixelBins": @(-1),
+                                isaKeyMap[@"HistogramOffsetX"] ?: @"HistogramOffsetX": @0,
+                                isaKeyMap[@"HistogramOffsetY"] ?: @"HistogramOffsetY": @0,
+                                isaKeyMap[@"HistogramWidth"] ?: @"HistogramWidth": @32,
+                                isaKeyMap[@"HistogramHeight"] ?: @"HistogramHeight": @32
+                            };
+                            h64NegKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)hNegOpts, NULL, NULL, NULL);
+                        } @catch (NSException *ex) { (void)ex; h64NegKr = (kern_return_t)0xe00002bc; }
+                        @try {
+                            asyncFlushKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)@{
+                                isaKeyMap[@"SkipAsyncCallback"] ?: @"SkipAsyncCallback": @NO
+                            }, NULL, NULL, NULL);
+                        } @catch (NSException *ex) { (void)ex; asyncFlushKr = (kern_return_t)0xe00002bc; }
+                    }
                     if (tileDst) CFRelease(tileDst);
-                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x htpcOob=0x%x htpcMeta=0x%x yNeg=0x%x yBig=0x%x rectNeg=0x%x trZero=0x%x trComm=0x%x fltScale=0x%x moreKeys=[%@] allCstrs=[%@]\n",
+                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x htpcOob=0x%x htpcMeta=0x%x yNeg=0x%x yBig=0x%x rectNeg=0x%x trZero=0x%x trComm=0x%x fltScale=0x%x h64=(hi=0x%x,neg=0x%x,afl=0x%x) moreKeys=[%@] allCstrs=[%@]\n",
                      (unsigned)w10Kr, (unsigned)htpcOobKr, (unsigned)htpcMetaKr,
                      (unsigned)yNegKr, (unsigned)yBigKr, (unsigned)rectNegKr, (unsigned)trZeroKr, (unsigned)trCommKr, (unsigned)fltScaleKr,
+                     (unsigned)h64HiKr, (unsigned)h64NegKr, (unsigned)asyncFlushKr,
                      moreKeyHits.count ? [moreKeyHits componentsJoinedByString:@","] : @"none",
                      isaAllKeys.count ? [isaAllKeys componentsJoinedByString:@"|"] : @"none"];
                 }
@@ -5692,6 +5780,35 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 }
                             }
                         }
+                        if (ut == 1) {
+                            const size_t t1DerSzs[] = { 4096, 16384, 65536 };
+                            for (size_t tdi = 0; tdi < sizeof(t1DerSzs) / sizeof(t1DerSzs[0]); tdi++) {
+                                size_t tdSz = t1DerSzs[tdi];
+                                uint8_t *tDer = (uint8_t *)calloc(1, tdSz);
+                                if (tDer) {
+                                    tDer[0] = 0x30;
+                                    if (tdSz <= 128) {
+                                        tDer[1] = (uint8_t)(tdSz - 2);
+                                    } else if (tdSz <= 65535 + 4) {
+                                        size_t inner = tdSz - 4;
+                                        tDer[1] = 0x82;
+                                        tDer[2] = (uint8_t)((inner >> 8) & 0xff);
+                                        tDer[3] = (uint8_t)(inner & 0xff);
+                                    } else {
+                                        size_t inner = tdSz - 5;
+                                        tDer[1] = 0x83;
+                                        tDer[2] = (uint8_t)((inner >> 16) & 0xff);
+                                        tDer[3] = (uint8_t)((inner >> 8) & 0xff);
+                                        tDer[4] = (uint8_t)(inner & 0xff);
+                                    }
+                                    uint64_t tSc = 0; uint8_t tOut[256] = {0}; size_t tOut17 = sizeof(tOut), tOut35 = sizeof(tOut);
+                                    kern_return_t tk17 = io->callMethod(uC, 17, &tSc, 1, tDer, tdSz, NULL, NULL, tOut, &tOut17);
+                                    kern_return_t tk35 = io->callMethod(uC, 35, &tSc, 1, tDer, tdSz, NULL, NULL, tOut, &tOut35);
+                                    [aksT1Out addObject:[NSString stringWithFormat:@"t1der%zu(17=0x%x/o%zu,35=0x%x/o%zu)", tdSz, tk17, tOut17, tk35, tOut35]];
+                                    free(tDer);
+                                }
+                            }
+                        }
                         if (ut == 1 && io->mapMemory) {
                             for (uint32_t umt = 0; umt <= 4; umt++) {
                                 mach_vm_address_t uma = 0; mach_vm_size_t ums = 0;
@@ -5751,24 +5868,34 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     [s31Swp addObject:[NSString stringWithFormat:@"%llu=0x%x(o%zu)", scv, skr2, so2Sz]];
                 }
             }
-            // 27.0->27.2 AppleSEPKeyStore DER cache size sweep (sels 17, 31, 35)
-            const size_t derSzs[] = { 4, 256, 1024, 4096 };
+            // 27.0->27.2 AppleSEPKeyStore DER cache size sweep (sels 17, 35: 4B .. 64KiB)
+            const size_t derSzs[] = { 4, 256, 1024, 4096, 8192, 16384, 32768, 65536 };
             for (size_t di = 0; di < sizeof(derSzs) / sizeof(derSzs[0]); di++) {
                 size_t dSz = derSzs[di];
                 uint8_t *derBuf = (uint8_t *)calloc(1, dSz);
                 if (derBuf) {
                     derBuf[0] = 0x30;
-                    derBuf[1] = (dSz <= 128) ? (uint8_t)(dSz - 2) : 0x82;
-                    if (dSz > 128) {
+                    if (dSz <= 128) {
+                        derBuf[1] = (uint8_t)(dSz - 2);
+                    } else if (dSz <= 65535 + 4) {
                         size_t inner = dSz - 4;
+                        derBuf[1] = 0x82;
                         derBuf[2] = (uint8_t)((inner >> 8) & 0xff);
                         derBuf[3] = (uint8_t)(inner & 0xff);
+                    } else {
+                        size_t inner = dSz - 5;
+                        derBuf[1] = 0x83;
+                        derBuf[2] = (uint8_t)((inner >> 16) & 0xff);
+                        derBuf[3] = (uint8_t)((inner >> 8) & 0xff);
+                        derBuf[4] = (uint8_t)(inner & 0xff);
                     }
                     uint64_t dSc = 0; uint8_t dOut[256] = {0}; size_t dOutSz = sizeof(dOut);
                     kern_return_t dk17 = io->callMethod(aksConn, 17, &dSc, 1, derBuf, dSz, NULL, NULL, dOut, &dOutSz);
+                    uint64_t dq0 = 0;
+                    if (dk17 == KERN_SUCCESS && dOutSz >= 8) memcpy(&dq0, dOut, 8);
                     size_t dOut35Sz = sizeof(dOut);
                     kern_return_t dk35 = io->callMethod(aksConn, 35, &dSc, 1, derBuf, dSz, NULL, NULL, dOut, &dOut35Sz);
-                    [aksT1Out addObject:[NSString stringWithFormat:@"der%zu(17=0x%x/o%zu,35=0x%x/o%zu)", dSz, dk17, dOutSz, dk35, dOut35Sz]];
+                    [aksT1Out addObject:[NSString stringWithFormat:@"der%zu(17=0x%x/o%zu/q=0x%llx,35=0x%x/o%zu)", dSz, dk17, dOutSz, dq0, dk35, dOut35Sz]];
                     free(derBuf);
                 }
             }
