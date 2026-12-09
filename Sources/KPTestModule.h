@@ -15,6 +15,8 @@ typedef NS_ENUM(NSInteger, KPTestSection) {
 @property (nonatomic, copy, readonly) NSString *icon;
 @property (nonatomic, assign, readonly) KPTestSection section;
 - (NSString *)runReport;
+@optional
+@property (nonatomic, assign, readonly) BOOL excludedFromRunAll;
 @end
 
 NS_ASSUME_NONNULL_END

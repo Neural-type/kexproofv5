@@ -8,6 +8,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)append:(NSString *)text;
 - (void)appendFormat:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
 - (NSString *)transcript;
+- (void)setBreadcrumb:(NSString *)step;
+- (void)clearBreadcrumb;
+- (nullable NSString *)recoverPreviousSessionSummaryWithUnfinishedOut:(BOOL * _Nullable)unfinishedOut;
 @end
 
 NS_ASSUME_NONNULL_END

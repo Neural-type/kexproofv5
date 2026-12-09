@@ -2205,6 +2205,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             unlink(plCanary.fileSystemRepresentation);
 
                                             // 27.0.1 copyfile("%s_XXXXXX") write-through checks: nlink=2, valid inline decmpfs, and directory archive
+                                            [KPLog.shared setBreadcrumb:@"xpc:rev:copyfileWrite"];
                                             [KPLog.shared append:@"[xpc.daemons] GS copyfileWrite start"];
                                             NSMutableArray<NSString *> *cfWriteHits = [NSMutableArray array];
                                             {
@@ -2466,6 +2467,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     { "n2_xa_stg", NO, NO, NO, YES, YES, YES, NO, YES, NO, YES, NO }
                                                 };
                                                 for (int ci = 0; ci < 15; ci++) {
+                                                    [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"xpc:rev:%s", n2uCases[ci].tag]];
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
                                                     NSString *uDst = [uSrc stringByAppendingString:@"_XXXXXX"];
@@ -2864,6 +2866,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                              testRemoteId, docIdObj ?: @(xpcDocId), openRes, openNxSt];
 
                             // Isolated sessions with exact GSProtocol reply block signatures (list=5 args, get=4 args)
+                            [KPLog.shared setBreadcrumb:@"xpc:rev:iso_list_get"];
                             [KPLog.shared append:@"[xpc.daemons] revisiond iso list/get start"];
                             for (NSString *subOp in @[@"list", @"get"]) {
                                 id nxSub = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
@@ -2924,6 +2927,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                             (void)hintSel;
 
                             // Boundary probes for permStorageOpen: mismatched docID with own fh + baseline readable handle
+                            [KPLog.shared setBreadcrumb:@"xpc:rev:openCases"];
                             [KPLog.shared append:@"[xpc.daemons] revisiond openCases start"];
                             if (docIdClsDbg && docIdObj) {
                                 struct { const char *label; uint64_t altDoc; const char *path; } openCases[] = {
@@ -3260,6 +3264,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 }
 
                                 // CVE-2026-112487 path-handling audit on isolated GSProtocol sessions: namespace traversal, O_SYMLINK fd, stagingPrefix dev/UUID bounds
+                                [KPLog.shared setBreadcrumb:@"xpc:rev:path_handling"];
                                 [KPLog.shared append:@"[xpc.daemons] GS path-handling boundary start"];
                                 {
                                     SEL stgPfxSel2 = NSSelectorFromString(@"stagingPrefixForDevice:volumeUUID:reply:");
@@ -3402,6 +3407,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                 }
                             }
                             // Test replaceDocumentWithContentsOfAddition on staged dir containing symlink, then clean up all additions
+                            [KPLog.shared setBreadcrumb:@"xpc:rev:replace_dir_sym"];
                             [KPLog.shared append:@"[xpc.daemons] GS replaceWithStgDirSym start"];
                             if (opt.unsignedIntegerValue == 0 && xpcStore) {
                                 NSString *repDirName = [NSString stringWithFormat:@"kp5_stg_dir_%d", getpid()];
@@ -3442,6 +3448,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     }
                                 }
                                 // CVE-2026-112487 container-owned ACL + symlinked-document + external-dir-symlink staging check
+                                [KPLog.shared setBreadcrumb:@"xpc:rev:tmp_acl_sym"];
                                 [KPLog.shared append:@"[xpc.daemons] GS tmpAclSymCheck start"];
                                 {
                                     NSString *tmpAclDir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_acl_dir_%d", getpid()]];

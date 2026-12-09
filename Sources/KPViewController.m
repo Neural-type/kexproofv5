@@ -10,6 +10,7 @@
 #import "KPAudioCompressionProbeModule.h"
 #import "KPANEInterfaceProbeModule.h"
 #import "KPKernelMitigationProbeModule.h"
+#import "KPRebootIsolationModule.h"
 #import "KPLog.h"
 #import "KPLogTerminalView.h"
 #import "KPLogViewController.h"
@@ -52,11 +53,33 @@
     [self configureTable];
     [self updateRunButton];
 
+    BOOL hadUnfinished = NO;
+    NSString *prevSummary = [KPLog.shared recoverPreviousSessionSummaryWithUnfinishedOut:&hadUnfinished];
     NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"5.0.0";
     [KPLog.shared appendFormat:@"=== KexProofV5 %@ @ %@ ===", version, [NSDate date]];
     [KPLog.shared append:@"Clean surface audit rig. Sources: blacktop/ipsw-diffs (27.0 vs 27.0.1 / 27.2),"];
     [KPLog.shared append:@"Apple advisories 149230 / 149715. Target: iPhone 15 Pro / iOS 27.0.1."];
+    if (prevSummary.length) {
+        [KPLog.shared append:prevSummary];
+        if (hadUnfinished) {
+            [self.statusView updateWithState:KPStatusStateError
+                                       title:@"Prev Run Interrupted"
+                                      detail:@"Recovered pre-reboot breadcrumb/tail into log. Share to inspect."];
+        }
+    }
     [self scheduleAutoRunFromArguments];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (!KPLog.shared.onAppend && self.terminal) {
+        self.terminal.text = KPLog.shared.transcript;
+        __weak typeof(self) weakSelf = self;
+        KPLog.shared.onAppend = ^(NSString *text) {
+            [weakSelf.terminal appendRaw:text];
+        };
+        [self.terminal scrollToBottom];
+    }
 }
 
 - (void)scheduleAutoRunFromArguments {
@@ -78,7 +101,10 @@
         if (!self) return;
         NSMutableArray<id<KPTestModule>> *queue = [NSMutableArray array];
         if (runAll) {
-            [queue addObjectsFromArray:self.modules];
+            for (id<KPTestModule> module in self.modules) {
+                BOOL excl = [module respondsToSelector:@selector(excludedFromRunAll)] && module.excludedFromRunAll;
+                if (!excl) [queue addObject:module];
+            }
         } else {
             for (NSString *identifier in wanted) {
                 for (id<KPTestModule> module in self.modules) {
@@ -107,6 +133,7 @@
         [[KPAudioCompressionProbeModule alloc] init],
         [[KPANEInterfaceProbeModule alloc] init],
         [[KPKernelMitigationProbeModule alloc] init],
+        [[KPRebootIsolationModule alloc] init],
     ];
     NSMutableArray<NSMutableArray<id<KPTestModule>> *> *groups = [NSMutableArray array];
     for (NSUInteger index = 0; index < self.sectionTitles.count; index++) {
@@ -218,7 +245,12 @@
 
 - (void)runAllTapped {
     if (self.jobRunning) return;
-    [self startModules:self.modules];
+    NSMutableArray<id<KPTestModule>> *safeModules = [NSMutableArray array];
+    for (id<KPTestModule> module in self.modules) {
+        BOOL excl = [module respondsToSelector:@selector(excludedFromRunAll)] && module.excludedFromRunAll;
+        if (!excl) [safeModules addObject:module];
+    }
+    [self startModules:safeModules];
 }
 
 - (void)startModules:(NSArray<id<KPTestModule>> *)modules {
@@ -235,7 +267,8 @@
     NSMutableArray<NSString *> *failures = [NSMutableArray array];
     dispatch_async(self.workQueue, ^{
         for (id<KPTestModule> module in queue) {
-            dispatch_async(dispatch_get_main_queue(), ^{
+            [KPLog.shared clearBreadcrumb];
+        dispatch_async(dispatch_get_main_queue(), ^{
                 self.runningModuleID = module.identifier;
                 [self.statusView updateWithState:KPStatusStateRunning
                                            title:@"Running"
@@ -243,6 +276,7 @@
                 [self.tableView reloadData];
             });
             @try {
+                [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"module:%@:start", module.identifier]];
                 NSString *report = nil;
                 @try {
                     report = [module runReport];
@@ -267,6 +301,7 @@
                 [KPLog.shared appendFormat:@"Module %@ failed: %@", module.identifier, reason];
             }
         }
+        [KPLog.shared clearBreadcrumb];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.jobRunning = NO;
             self.runningModuleID = nil;
