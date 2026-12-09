@@ -4366,6 +4366,63 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
          (unsigned)recKr, recInfo.object_id, (unsigned)recDepth];
     }
 
+    [report appendString:@"\n--- Phase 3F: IOSurface x420 Geometry & User-Address Audit ---\n"];
+    {
+        [KPLog.shared setBreadcrumb:@"kernel:x420_geom_matrix"];
+        const int dims[] = { 32, 64, 96, 128, 192, 256 };
+        NSMutableArray<NSString *> *gHits = [NSMutableArray array];
+        for (size_t di = 0; di < sizeof(dims) / sizeof(dims[0]); di++) {
+            int d = dims[di];
+            IOSurfaceRef gs = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                (__bridge NSString *)kIOSurfaceWidth: @(d),
+                (__bridge NSString *)kIOSurfaceHeight: @(d),
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'x420')
+            });
+            if (gs) {
+                size_t gsz = IOSurfaceGetAllocSize(gs);
+                size_t gpl = IOSurfaceGetPlaneCount(gs);
+                size_t gbpr = IOSurfaceGetBytesPerRow(gs);
+                [gHits addObject:[NSString stringWithFormat:@"%d=(sz=%zu,pl=%zu,bpr=%zu)", d, gsz, gpl, gbpr]];
+                CFRelease(gs);
+            } else {
+                [gHits addObject:[NSString stringWithFormat:@"%d=nil", d]];
+            }
+        }
+        vm_address_t uAddr = 0;
+        size_t uSz = 131072;
+        kern_return_t uAlloc = vm_allocate(mach_task_self(), &uAddr, uSz, VM_FLAGS_ANYWHERE);
+        int uSurfOk = 0;
+        uint32_t uSurfId = 0;
+        size_t uSurfSz = 0, uSurfPl = 0;
+        kern_return_t uLk = KERN_INVALID_ARGUMENT;
+        mach_port_t uPort = MACH_PORT_NULL;
+        if (uAlloc == KERN_SUCCESS && uAddr) {
+            memset((void *)uAddr, 0x3a, uSz);
+            IOSurfaceRef us = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                (__bridge NSString *)kIOSurfaceWidth: @128,
+                (__bridge NSString *)kIOSurfaceHeight: @128,
+                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'x420'),
+                @"IOSurfaceAddress": @((uint64_t)uAddr),
+                (__bridge NSString *)kIOSurfaceAllocSize: @(uSz)
+            });
+            if (us) {
+                uSurfOk = 1;
+                uSurfId = IOSurfaceGetID(us);
+                uSurfSz = IOSurfaceGetAllocSize(us);
+                uSurfPl = IOSurfaceGetPlaneCount(us);
+                uLk = IOSurfaceLock(us, kIOSurfaceLockReadOnly, NULL);
+                if (uLk == KERN_SUCCESS) IOSurfaceUnlock(us, kIOSurfaceLockReadOnly, NULL);
+                uPort = IOSurfaceCreateMachPort(us);
+                if (uPort != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), uPort);
+                CFRelease(us);
+            }
+            vm_deallocate(mach_task_self(), uAddr, uSz);
+        }
+        [report appendFormat:@"  x420_geom: [%@] | uPtr128=(alloc=0x%x,ok=%d,id=%u,sz=%zu,pl=%zu,lk=0x%x,port=%d)\n",
+         [gHits componentsJoinedByString:@", "], (unsigned)uAlloc, uSurfOk, uSurfId, uSurfSz, uSurfPl,
+         (unsigned)uLk, uPort != MACH_PORT_NULL];
+    }
+
     [report appendString:@"\n--- Phase 4: Architecture Note (A17 Pro / T8130) ---\n"];
     [report appendString:@"  SPTM/TXM + PAC + kalloc_type isolate pipebuf/IOSurface from ZONE_HEAP objects.\n"];
     [report appendString:@"  Single-app uid=501 path requires valid container/XPC surface + typed object alignment.\n"];
