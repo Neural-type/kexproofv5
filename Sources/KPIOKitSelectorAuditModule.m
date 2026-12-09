@@ -5182,6 +5182,171 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     }
                     [report appendFormat:@"  IOSA piodma_flush(27.2): ok=%d err=%d histOob=0x%x\n",
                      piodmaOk, piodmaErr, (unsigned)piodmaHistKr];
+
+                    // 27.3 AppleM2ScalerCSCDriver validateBufferRegions: tiled/HTPC metadata & offset bounds, yOffset, CustomFilter, key cstrings
+                    [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 tile/yOffset/Filter start"];
+                    NSMutableArray<NSString *> *isaAllKeys = [NSMutableArray array];
+                    if (isaDl.dli_fbase) {
+                        unsigned long kSecSz = 0;
+                        const uint8_t *kSecPtr = getsectiondata((const struct mach_header_64 *)isaDl.dli_fbase, "__TEXT", "__cstring", &kSecSz);
+                        uint8_t kChk0 = 0;
+                        if (kSecPtr && kSecSz > 0 && kSecSz < (1024 * 1024) && KPSafeReadU8((vm_address_t)kSecPtr, 0, &kChk0)) {
+                            size_t kPos = 0;
+                            vm_size_t kLastPg = (vm_size_t)-1;
+                            while (kPos < kSecSz && isaAllKeys.count < 72) {
+                                vm_size_t kCurPg = ((vm_address_t)kSecPtr + kPos) >> 14;
+                                if (kCurPg != kLastPg) {
+                                    uint8_t pk = 0;
+                                    if (!KPSafeReadU8((vm_address_t)kSecPtr, kPos, &pk)) break;
+                                    kLastPg = kCurPg;
+                                }
+                                const char *ks = (const char *)(kSecPtr + kPos);
+                                size_t klen = strnlen(ks, kSecSz - kPos);
+                                if (klen > 3 && klen < 72 &&
+                                    (strstr(ks, "IOSurfaceAccelerator") != NULL || strstr(ks, "Comm") != NULL ||
+                                     strstr(ks, "Rect") != NULL || strstr(ks, "Offset") != NULL ||
+                                     strstr(ks, "Filter") != NULL || strstr(ks, "Tile") != NULL ||
+                                     strstr(ks, "HCU") != NULL || strstr(ks, "Region") != NULL)) {
+                                    NSString *kns = [NSString stringWithUTF8String:ks];
+                                    if (kns && ![isaAllKeys containsObject:kns]) [isaAllKeys addObject:kns];
+                                }
+                                kPos += klen + 1;
+                            }
+                        }
+                    }
+                    // Probe dlsym for additional Rect/Filter/Comm option keys
+                    const char *moreIsaKeys[] = {
+                        "kIOSurfaceAcceleratorSourceRect", "kIOSurfaceAcceleratorDestRect",
+                        "kIOSurfaceAcceleratorFilter", "kIOSurfaceAcceleratorCustomFilter",
+                        "kIOSurfaceAcceleratorCommApi", "kIOSurfaceAcceleratorSharpenerMode",
+                        "kIOSurfaceAcceleratorDitherMode", "kIOSurfaceAcceleratorHistogramBinCount"
+                    };
+                    NSMutableArray<NSString *> *moreKeyHits = [NSMutableArray array];
+                    NSMutableDictionary *moreKeyMap = [NSMutableDictionary dictionary];
+                    for (size_t mi = 0; mi < sizeof(moreIsaKeys) / sizeof(moreIsaKeys[0]); mi++) {
+                        CFStringRef *mp = (CFStringRef *)dlsym(isaFw, moreIsaKeys[mi]);
+                        if (mp && *mp) {
+                            NSString *sn = [NSString stringWithUTF8String:moreIsaKeys[mi]];
+                            moreKeyMap[sn] = (__bridge NSString *)(*mp);
+                            [moreKeyHits addObject:[NSString stringWithFormat:@"%@=%@", sn, (__bridge NSString *)(*mp)]];
+                        }
+                    }
+                    // Compressed/tiled IOSurface (&w10, 420v+tile keys) -> fTransfer / fTransform bounds
+                    IOSurfaceRef tileDst = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+                    kern_return_t w10Kr = (kern_return_t)0xe00002c7, htpcOobKr = (kern_return_t)0xe00002c7, htpcMetaKr = (kern_return_t)0xe00002c7;
+                    NSDictionary *w10Props = @{
+                        (__bridge NSString *)kIOSurfaceWidth: @64,
+                        (__bridge NSString *)kIOSurfaceHeight: @64,
+                        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'&w10'),
+                        (__bridge NSString *)kIOSurfaceAllocSize: @65536
+                    };
+                    IOSurfaceRef w10Surf = IOSurfaceCreate((__bridge CFDictionaryRef)w10Props);
+                    if (w10Surf && tileDst && fTransfer) {
+                        @try {
+                            w10Kr = fTransfer(accel, w10Surf, tileDst, (__bridge CFDictionaryRef)@{
+                                extraKeyMap[@"HtpcLargeHeaders"] ?: @"HtpcLargeHeaders": @1
+                            }, NULL, NULL, NULL);
+                        } @catch (NSException *ex) { (void)ex; w10Kr = (kern_return_t)0xe00002bc; }
+                    }
+                    if (w10Surf) CFRelease(w10Surf);
+
+                    NSDictionary *htpcOobProps = @{
+                        (__bridge NSString *)kIOSurfaceWidth: @64,
+                        (__bridge NSString *)kIOSurfaceHeight: @64,
+                        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                        (__bridge NSString *)kIOSurfaceAllocSize: @16384,
+                        @"IOSurfacePlaneInfo": @[
+                            @{
+                                @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64,
+                                @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @4096,
+                                @"IOSurfacePlaneBytesPerCompressedTileHeader": @4,
+                                @"IOSurfacePlaneCompressedTileDataOffset": @32768,
+                                @"IOSurfacePlaneCompressedTileDataSize": @8192,
+                                @"IOSurfacePlaneCompressedTileHeaderSize": @512,
+                                @"IOSurfacePlaneWidthInCompressedTiles": @4,
+                                @"IOSurfacePlaneHeightInCompressedTiles": @4
+                            },
+                            @{
+                                @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32,
+                                @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @2048
+                            }
+                        ]
+                    };
+                    IOSurfaceRef htpcOobSurf = IOSurfaceCreate((__bridge CFDictionaryRef)htpcOobProps);
+                    if (htpcOobSurf && tileDst && fTransfer) {
+                        @try { htpcOobKr = fTransfer(accel, htpcOobSurf, tileDst, NULL, NULL, NULL, NULL); }
+                        @catch (NSException *ex) { (void)ex; htpcOobKr = (kern_return_t)0xe00002bc; }
+                    } else if (!htpcOobSurf) {
+                        htpcOobKr = (kern_return_t)0xe00002bd;
+                    }
+                    if (htpcOobSurf) CFRelease(htpcOobSurf);
+
+                    NSDictionary *htpcMetaProps = @{
+                        (__bridge NSString *)kIOSurfaceWidth: @64,
+                        (__bridge NSString *)kIOSurfaceHeight: @64,
+                        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                        (__bridge NSString *)kIOSurfaceAllocSize: @16384,
+                        @"IOSurfacePlaneInfo": @[
+                            @{
+                                @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64,
+                                @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @4096,
+                                @"IOSurfacePlaneCompressedTileDataOffset": @4096,
+                                @"IOSurfacePlaneCompressedTileDataSize": @4096,
+                                @"IOSurfacePlaneCompressedTileHeaderSize": @16384
+                            },
+                            @{
+                                @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32,
+                                @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @8192, @"IOSurfacePlaneSize": @2048
+                            }
+                        ]
+                    };
+                    IOSurfaceRef htpcMetaSurf = IOSurfaceCreate((__bridge CFDictionaryRef)htpcMetaProps);
+                    if (htpcMetaSurf && tileDst && fTransfer) {
+                        @try { htpcMetaKr = fTransfer(accel, htpcMetaSurf, tileDst, NULL, NULL, NULL, NULL); }
+                        @catch (NSException *ex) { (void)ex; htpcMetaKr = (kern_return_t)0xe00002bc; }
+                    } else if (!htpcMetaSurf) {
+                        htpcMetaKr = (kern_return_t)0xe00002bd;
+                    }
+                    if (htpcMetaSurf) CFRelease(htpcMetaSurf);
+
+                    // Negative/OOB yOffset + Transform + Filter/CustomFilter with 128x128->64x64 scaling after sel[4]
+                    kern_return_t yNegKr = (kern_return_t)0xe00002c7, yBigKr = (kern_return_t)0xe00002c7, fltScaleKr = (kern_return_t)0xe00002c7;
+                    if (tileDst && fTransfer) {
+                        @try {
+                            yNegKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)@{
+                                isaKeyMap[@"BorderFillX"] ?: @"BorderFillX": @(-16),
+                                isaKeyMap[@"BorderFillY"] ?: @"BorderFillY": @(-64)
+                            }, NULL, NULL, NULL);
+                        } @catch (NSException *ex) { (void)ex; yNegKr = (kern_return_t)0xe00002bc; }
+                        @try {
+                            yBigKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)@{
+                                isaKeyMap[@"BorderFillX"] ?: @"BorderFillX": @0x7fffffff,
+                                isaKeyMap[@"BorderFillY"] ?: @"BorderFillY": @0x7fffffff
+                            }, NULL, NULL, NULL);
+                        } @catch (NSException *ex) { (void)ex; yBigKr = (kern_return_t)0xe00002bc; }
+                        vm_address_t fltBuf = 0;
+                        if (vm_allocate(mach_task_self(), &fltBuf, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && fltBuf) {
+                            int16_t *fb = (int16_t *)(uintptr_t)fltBuf;
+                            for (size_t fi = 0; fi < 32768; fi++) fb[fi] = 0x100;
+                            KPM2Filter32 fValid = { 0x8000U, 9U, 32U, 0x8000U, 15U, 32U, (uint64_t)fltBuf };
+                            io->callMethod(m2C5, 4, NULL, 0, &fValid, sizeof(fValid), NULL, NULL, NULL, NULL);
+                            @try {
+                                NSMutableDictionary *fOpts = [NSMutableDictionary dictionary];
+                                fOpts[@"Filter"] = @YES;
+                                fOpts[@"CustomFilter"] = @YES;
+                                if (isaKeyMap[@"Transform"]) fOpts[isaKeyMap[@"Transform"]] = @1;
+                                fltScaleKr = fTransform ? fTransform(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)fOpts, NULL, NULL, NULL, NULL)
+                                                        : fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)fOpts, NULL, NULL, NULL);
+                            } @catch (NSException *ex) { (void)ex; fltScaleKr = (kern_return_t)0xe00002bc; }
+                            vm_deallocate(mach_task_self(), fltBuf, 65536);
+                        }
+                    }
+                    if (tileDst) CFRelease(tileDst);
+                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x htpcOob=0x%x htpcMeta=0x%x yNeg=0x%x yBig=0x%x fltScale=0x%x moreKeys=[%@] allCstrs=[%@]\n",
+                     (unsigned)w10Kr, (unsigned)htpcOobKr, (unsigned)htpcMetaKr,
+                     (unsigned)yNegKr, (unsigned)yBigKr, (unsigned)fltScaleKr,
+                     moreKeyHits.count ? [moreKeyHits componentsJoinedByString:@","] : @"none",
+                     isaAllKeys.count ? [isaAllKeys componentsJoinedByString:@"|"] : @"none"];
                 }
                 io->serviceClose(m2C5);
             }
@@ -5241,32 +5406,112 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
             }
         }
-        static const uint8_t minJpg[] = {
-            0xff,0xd8,0xff,0xe0,0x00,0x10,0x4a,0x46,0x49,0x46,0x00,0x01,0x01,0x00,0x00,0x01,0x00,0x01,0x00,0x00,
-            0xff,0xdb,0x00,0x43,0x00,
-            0x03,0x02,0x02,0x03,0x02,0x02,0x03,0x03,0x03,0x03,0x04,0x03,0x03,0x04,0x05,0x08,
-            0x05,0x05,0x04,0x04,0x05,0x0a,0x07,0x07,0x06,0x08,0x0c,0x0a,0x0c,0x0c,0x0b,0x0a,
-            0x0b,0x0b,0x0d,0x0e,0x12,0x10,0x0d,0x0e,0x11,0x0e,0x0b,0x0b,0x10,0x16,0x10,0x11,
-            0x13,0x14,0x15,0x15,0x15,0x0c,0x0f,0x17,0x18,0x16,0x14,0x18,0x12,0x14,0x15,0x14,
-            0xff,0xc0,0x00,0x0b,0x08,0x00,0x01,0x00,0x01,0x01,0x01,0x11,0x00,
-            0xff,0xc4,0x00,0x14,0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-            0xff,0xda,0x00,0x08,0x01,0x01,0x00,0x00,0x3f,0x00,0x7f,0x00,0xff,0xd9
-        };
-        NSData *jpgData = [NSData dataWithBytes:minJpg length:sizeof(minJpg)];
-        UIImage *jpgImg = [UIImage imageWithData:jpgData];
+        // Generate real valid baseline 64x64 JPEG via CoreGraphics + UIImageJPEGRepresentation (thread-safe)
+        NSData *jpgData = nil;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        if (cs) {
+            uint8_t *px = (uint8_t *)calloc(1, 64 * 64 * 4);
+            if (px) {
+                for (size_t i = 0; i < 64 * 64; i++) {
+                    px[i * 4 + 0] = (uint8_t)(i & 0xff);
+                    px[i * 4 + 1] = 0x80;
+                    px[i * 4 + 2] = 0x40;
+                    px[i * 4 + 3] = 0xff;
+                }
+                CGContextRef ctx = CGBitmapContextCreate(px, 64, 64, 8, 64 * 4, cs, kCGImageAlphaPremultipliedLast);
+                if (ctx) {
+                    CGImageRef imgRef = CGBitmapContextCreateImage(ctx);
+                    if (imgRef) {
+                        UIImage *srcUi = [UIImage imageWithCGImage:imgRef];
+                        jpgData = UIImageJPEGRepresentation(srcUi, 0.85);
+                        CGImageRelease(imgRef);
+                    }
+                    CGContextRelease(ctx);
+                }
+                free(px);
+            }
+            CGColorSpaceRelease(cs);
+        }
+        UIImage *jpgImg = jpgData ? [UIImage imageWithData:jpgData] : nil;
         CGSize jpgSz = jpgImg ? jpgImg.size : CGSizeZero;
-        typedef int (*KPAJDecCreateFn)(void **outDec);
+        typedef void *(*KPAJDecCreateFn)(const void *opts);
         typedef int (*KPAJDecOpenMemFn)(void *dec, const uint8_t *buf, size_t len);
         typedef int (*KPAJDecDestroyFn)(void *dec);
         KPAJDecCreateFn fnAjCreate = (KPAJDecCreateFn)dlsym(ajFw, "applejpeg_decode_create");
         KPAJDecOpenMemFn fnAjOpenMem = (KPAJDecOpenMemFn)dlsym(ajFw, "applejpeg_decode_open_mem");
         KPAJDecDestroyFn fnAjDestroy = (KPAJDecDestroyFn)dlsym(ajFw, "applejpeg_decode_destroy");
-        void *ajDec = NULL;
-        int ajCr = fnAjCreate ? fnAjCreate(&ajDec) : -1;
-        int ajOm = (ajCr == 0 && ajDec && fnAjOpenMem) ? fnAjOpenMem(ajDec, minJpg, sizeof(minJpg)) : -1;
+        void *ajDec = fnAjCreate ? fnAjCreate(NULL) : NULL;
+        int ajOm = (ajDec && fnAjOpenMem && jpgData.length > 0) ? fnAjOpenMem(ajDec, (const uint8_t *)jpgData.bytes, jpgData.length) : -1;
         if (ajDec && fnAjDestroy) fnAjDestroy(ajDec);
-        [report appendFormat:@"  AppleJPEG probe: uiImg=%d(%.0fx%.0f) dec=(cr=%d,om=%d) cstrs=[%@]\n",
-         jpgImg != nil, jpgSz.width, jpgSz.height, ajCr, ajOm, ajCStrings.count ? [ajCStrings componentsJoinedByString:@"|"] : @"none"];
+
+        // Force full AppleJPEG decode via CGImage bitmap render (triggers AppleJPEGDriver hardware decode path safely)
+        int ajCgDrawOk = 0;
+        if (jpgImg && jpgImg.CGImage) {
+            CGColorSpaceRef dcs = CGColorSpaceCreateDeviceRGB();
+            if (dcs) {
+                uint8_t *dpx = (uint8_t *)calloc(1, 64 * 64 * 4);
+                if (dpx) {
+                    CGContextRef dctx = CGBitmapContextCreate(dpx, 64, 64, 8, 64 * 4, dcs, kCGImageAlphaPremultipliedLast);
+                    if (dctx) {
+                        CGContextDrawImage(dctx, CGRectMake(0, 0, 64, 64), jpgImg.CGImage);
+                        ajCgDrawOk = (dpx[3] == 0xff) ? 1 : 2;
+                        CGContextRelease(dctx);
+                    }
+                    free(dpx);
+                }
+                CGColorSpaceRelease(dcs);
+            }
+        }
+
+        // Mutate SOF0 dimensions (65535x1, 1x65535, 17x17) -> applejpeg_decode_open_mem + UIImage/CGContextDrawImage boundary (27.3 ajpeg_drv_set_image_boundary)
+        int ajSofWideOm = -1, ajSofTallOm = -1, ajSofOddOm = -1, ajSofOddUi = 0;
+        if (jpgData.length > 32 && fnAjCreate && fnAjOpenMem && fnAjDestroy) {
+            const uint16_t dims[3][2] = { { 65535, 1 }, { 1, 65535 }, { 17, 17 } };
+            int omRes[3] = { -1, -1, -1 };
+            for (int di = 0; di < 3; di++) {
+                NSMutableData *mut = [jpgData mutableCopy];
+                uint8_t *mb = (uint8_t *)mut.mutableBytes;
+                size_t mlen = mut.length;
+                for (size_t off = 2; off + 9 < mlen; off++) {
+                    if (mb[off] == 0xff && (mb[off + 1] == 0xc0 || mb[off + 1] == 0xc2)) {
+                        uint16_t h = dims[di][1], w = dims[di][0];
+                        mb[off + 5] = (uint8_t)(h >> 8);
+                        mb[off + 6] = (uint8_t)(h & 0xff);
+                        mb[off + 7] = (uint8_t)(w >> 8);
+                        mb[off + 8] = (uint8_t)(w & 0xff);
+                        break;
+                    }
+                }
+                void *d2 = fnAjCreate(NULL);
+                if (d2) {
+                    omRes[di] = fnAjOpenMem(d2, (const uint8_t *)mut.bytes, mut.length);
+                    fnAjDestroy(d2);
+                }
+                UIImage *mutUi = [UIImage imageWithData:mut];
+                if (di == 2 && mutUi && mutUi.CGImage) {
+                    CGColorSpaceRef ocs = CGColorSpaceCreateDeviceRGB();
+                    if (ocs) {
+                        uint8_t *opx = (uint8_t *)calloc(1, 32 * 32 * 4);
+                        if (opx) {
+                            CGContextRef octx = CGBitmapContextCreate(opx, 17, 17, 8, 17 * 4, ocs, kCGImageAlphaPremultipliedLast);
+                            if (octx) {
+                                CGContextDrawImage(octx, CGRectMake(0, 0, 17, 17), mutUi.CGImage);
+                                ajSofOddUi = 1;
+                                CGContextRelease(octx);
+                            }
+                            free(opx);
+                        }
+                        CGColorSpaceRelease(ocs);
+                    }
+                }
+            }
+            ajSofWideOm = omRes[0]; ajSofTallOm = omRes[1]; ajSofOddOm = omRes[2];
+        }
+        [report appendFormat:@"  AppleJPEG probe: uiImg=%d(%.0fx%.0f,len=%lu,cg=%d) dec=(h=%d,om=%d) sof=(w65k=%d,h65k=%d,odd=%d/%d) cstrs=[%@]\n",
+         jpgImg != nil, jpgSz.width, jpgSz.height, (unsigned long)jpgData.length, ajCgDrawOk,
+         ajDec != NULL, ajOm,
+         ajSofWideOm, ajSofTallOm, ajSofOddOm, ajSofOddUi,
+         ajCStrings.count ? [ajCStrings componentsJoinedByString:@"|"] : @"none"];
     } else {
         [report appendString:@"  AppleJPEG.framework: UNAVAILABLE\n"];
     }

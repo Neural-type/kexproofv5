@@ -14,6 +14,7 @@
 #import <sys/socket.h>
 #import <sys/stat.h>
 #import <sys/sysctl.h>
+#import <sys/xattr.h>
 #import <fcntl.h>
 #import <stdatomic.h>
 #import <unistd.h>
@@ -1899,6 +1900,102 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                          phEofRc, phEofErr, (long long)phStatSz, phEofB1,
                          phRaceOk, phRaceEinval, phRaceOther, phVmBad,
                          pfPhRc, pfPhErr, pfPhRemKr, pfPhRd0, pfPhB0, pfPhRd1, pfPhB1, pfPhPipe, pfPhPipeErr];
+
+                        // 27.0->27.2 AppleFSCompressionTypeZlib (decmpfs inline zlib mismatch) + 27.3 fileSnap vm_fault_page boundary
+                        [KPLog.shared append:@"[kernel.mitigations] decmpfsZlib + fileSnapFaultPage start"];
+                        {
+                            NSString *dcPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_decmp_%d.bin", getpid()]];
+                            int dcFd = open(dcPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                            int dcXaRc = -1, dcXaErr = 0, dcChfRc = -1, dcChfErr = 0;
+                            ssize_t dcRd = -1; int dcRdErr = 0; uint8_t dcB0 = 0;
+                            if (dcFd >= 0) {
+                                uint8_t decmpHdr[24] = {
+                                    0x66, 0x70, 0x6d, 0x63,
+                                    0x04, 0x00, 0x00, 0x00,
+                                    0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x78, 0x9c, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02
+                                };
+                                errno = 0;
+                                dcXaRc = fsetxattr(dcFd, "com.apple.decmpfs", decmpHdr, sizeof(decmpHdr), 0, 0);
+                                dcXaErr = (dcXaRc == 0) ? 0 : errno;
+                                close(dcFd);
+                                errno = 0;
+                                dcChfRc = chflags(dcPath.fileSystemRepresentation, 0x00000020U);
+                                dcChfErr = (dcChfRc == 0) ? 0 : errno;
+                                int dcR = open(dcPath.fileSystemRepresentation, O_RDONLY);
+                                if (dcR >= 0) {
+                                    errno = 0;
+                                    dcRd = pread(dcR, &dcB0, 1, 0);
+                                    dcRdErr = (dcRd >= 0) ? 0 : errno;
+                                    close(dcR);
+                                } else {
+                                    dcRdErr = errno;
+                                }
+                                unlink(dcPath.fileSystemRepresentation);
+                            }
+
+                            NSString *fpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_fsfp_%d.bin", getpid()]];
+                            int fpW = open(fpPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                            int fpTrRc = -1, fpAdvRc = -1, fpAdvErr = 0, fpMsRc = -1, fpMsErr = 0;
+                            kern_return_t fpRemKr = KERN_INVALID_ARGUMENT, fpRd1 = KERN_INVALID_ARGUMENT, fpRd2 = KERN_INVALID_ARGUMENT;
+                            uint8_t fpB1 = 0, fpB2 = 0;
+                            int fpSurf1 = 0, fpSurf2 = 0;
+                            if (fpW >= 0) {
+                                fcntl(fpW, F_NOCACHE, 1);
+                                uint8_t *fpBuf = (uint8_t *)malloc(ps * 2);
+                                if (fpBuf) {
+                                    memset(fpBuf, 0x51, ps);
+                                    memset(fpBuf + ps, 0x52, ps);
+                                    write(fpW, fpBuf, ps * 2);
+                                    fsync(fpW);
+                                    free(fpBuf);
+                                }
+                                close(fpW);
+                                int fpR = open(fpPath.fileSystemRepresentation, O_RDONLY);
+                                int fpRW = open(fpPath.fileSystemRepresentation, O_RDWR);
+                                if (fpR >= 0 && fpRW >= 0) {
+                                    fcntl(fpR, F_NOCACHE, 1);
+                                    void *fpMap = mmap(NULL, ps * 4, PROT_READ, MAP_PRIVATE, fpR, 0);
+                                    if (fpMap != MAP_FAILED) {
+                                        vm_address_t fpRem = 0; vm_prot_t fpC = 0, fpM = 0;
+                                        fpRemKr = vm_remap(mach_task_self(), &fpRem, ps * 4, 0, VM_FLAGS_ANYWHERE,
+                                                           mach_task_self(), (vm_address_t)fpMap, TRUE, &fpC, &fpM, VM_INHERIT_COPY);
+                                        fpTrRc = ftruncate(fpRW, (off_t)ps);
+                                        struct radvisory rad = { (off_t)ps, (int)(ps * 2) };
+                                        errno = 0;
+                                        fpAdvRc = fcntl(fpR, F_RDADVISE, &rad);
+                                        fpAdvErr = (fpAdvRc == 0) ? 0 : errno;
+                                        if (fpRemKr == KERN_SUCCESS && fpRem) {
+                                            errno = 0;
+                                            fpMsRc = msync((void *)(fpRem + ps), ps * 2, MS_SYNC);
+                                            fpMsErr = (fpMsRc == 0) ? 0 : errno;
+                                            vm_size_t gfp = 0;
+                                            fpRd1 = vm_read_overwrite(mach_task_self(), fpRem + ps, 1, (vm_address_t)&fpB1, &gfp);
+                                            fpRd2 = vm_read_overwrite(mach_task_self(), fpRem + ps * 2, 1, (vm_address_t)&fpB2, &gfp);
+                                            IOSurfaceRef s1 = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                                                (__bridge NSString *)kIOSurfaceAddress: @((uint64_t)(fpRem + ps)),
+                                                (__bridge NSString *)kIOSurfaceAllocSize: @(ps)
+                                            });
+                                            if (s1) { fpSurf1 = 1; CFRelease(s1); }
+                                            IOSurfaceRef s2 = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                                                (__bridge NSString *)kIOSurfaceAddress: @((uint64_t)(fpRem + ps * 2)),
+                                                (__bridge NSString *)kIOSurfaceAllocSize: @(ps)
+                                            });
+                                            if (s2) { fpSurf2 = 1; CFRelease(s2); }
+                                            vm_deallocate(mach_task_self(), fpRem, ps * 4);
+                                        }
+                                        munmap(fpMap, ps * 4);
+                                    }
+                                }
+                                if (fpR >= 0) close(fpR);
+                                if (fpRW >= 0) close(fpRW);
+                                unlink(fpPath.fileSystemRepresentation);
+                            }
+                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d) p2=(0x%x:0x%02x,s=%d)\n",
+                             dcXaRc, dcXaErr, dcChfRc, dcChfErr, dcRd, dcRdErr, dcB0,
+                             fpRemKr, fpTrRc, fpAdvRc, fpAdvErr, fpMsRc, fpMsErr,
+                             fpRd1, fpB1, fpSurf1, fpRd2, fpB2, fpSurf2];
+                        }
                     }
                 }
 
