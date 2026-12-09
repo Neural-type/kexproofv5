@@ -2451,7 +2451,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             }
                                             // v5.0.116-141: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs/raw/target-boundary variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; BOOL forceChf; BOOL canUf; BOOL bigRaw; BOOL mode0Can; BOOL bigCan; BOOL canXa; BOOL roDirCan; BOOL big4kCan; BOOL hl2Can; BOOL symSrc; BOOL emptyCan; BOOL nodumpCan; BOOL twoAdd; BOOL appendCan; BOOL immutCan; BOOL cachesCan; BOOL big16kCan; BOOL postChf; BOOL symRealUf; BOOL dpClassA; } n2uCases[70] = {
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; BOOL forceChf; BOOL canUf; BOOL bigRaw; BOOL mode0Can; BOOL bigCan; BOOL canXa; BOOL roDirCan; BOOL big4kCan; BOOL hl2Can; BOOL symSrc; BOOL emptyCan; BOOL nodumpCan; BOOL twoAdd; BOOL appendCan; BOOL immutCan; BOOL cachesCan; BOOL big16kCan; BOOL postChf; BOOL symRealUf; int dpClass; } n2uCases[74] = {
                                                     { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
                                                     { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
                                                     { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
@@ -2520,11 +2520,15 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     { "n2_dc_t3_chgd_post", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, YES, NO, NO },
                                                     { "n2_dc_t3_hl2_rw", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
                                                     { "n2_dc_t3_sym_real_uf", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO },
-                                                    { "n2_dc_t4_valid_rw", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_dp_a", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES }
+                                                    { "n2_dc_t4_valid_rw", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0 },
+                                                    { "n2_dc_t3_dp_a", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 1 },
+                                                    { "n2_dc_t3_dp_b", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 2 },
+                                                    { "n2_dc_t3_dp_c", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 3 },
+                                                    { "n2_dc_t3_untrunc_ro", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0 },
+                                                    { "n2_dc_t3_same_ro", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0 }
                                                 };
                                                 NSString *docsDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: NSTemporaryDirectory();
-                                                for (int ci = 0; ci < 70; ci++) {
+                                                for (int ci = 0; ci < 74; ci++) {
                                                     [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"xpc:rev:%s", n2uCases[ci].tag]];
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
@@ -2583,10 +2587,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     if (!n2uCases[ci].postChf && n2uCases[ci].immutCan) {
                                                         chflags(uCan.fileSystemRepresentation, UF_IMMUTABLE);
                                                     }
-                                                    if (n2uCases[ci].dpClassA) {
+                                                    if (n2uCases[ci].dpClass > 0) {
                                                         int dpFd = open(uCan.fileSystemRepresentation, O_RDONLY);
                                                         if (dpFd >= 0) {
-                                                            fcntl(dpFd, F_SETPROTECTIONCLASS, 1);
+                                                            fcntl(dpFd, F_SETPROTECTIONCLASS, n2uCases[ci].dpClass);
                                                             close(dpFd);
                                                         }
                                                     }
