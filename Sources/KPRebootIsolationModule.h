@@ -39,7 +39,8 @@ typedef NS_ENUM(NSInteger, KPRebootIsolationMode) {
     KPRebootIsolationModeAutoX420_StrideAndAlias = 35,
     KPRebootIsolationModeAutoX420_WidthMinAndAliasLifecycle = 36,
     KPRebootIsolationModeAutoX420_WidthEdgeAndAliasRelease = 37,
-    KPRebootIsolationModeAutoX420_WidthFloorAndAliasSource = 38
+    KPRebootIsolationModeAutoX420_WidthFloorAndAliasSource = 38,
+    KPRebootIsolationModeAutoX420_AliasBoundary = 39
 };
 
 @interface KPRebootIsolationModule : NSObject <KPTestModule>
