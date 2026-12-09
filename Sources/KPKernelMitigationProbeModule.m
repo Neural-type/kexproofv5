@@ -1918,6 +1918,9 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             ssize_t dc4rawRd = -1; int dc4rawErr = 0; uint8_t dc4rawB0 = 0;
                             ssize_t dc4id0Rd = -1; int dc4id0Err = 0; uint8_t dc4id0B0 = 0;
                             ssize_t dc4off0Rd = -1; int dc4off0Err = 0; uint8_t dc4off0B0 = 0;
+                            ssize_t dc4_64kRd = -1; int dc4_64kErr = 0; uint8_t dc4_64kB0 = 0;
+                            ssize_t dc4_fchRd = -1; int dc4_fchErr = 0; uint8_t dc4_fchB0 = 0;
+                            uint32_t dc4ReadMagic = 0, dc4ReadType = 0;
                             int dc4Xa = -1, dc4Rf = -1, dc4Cf = -1;
                             ssize_t dc4GetXa = -1, dc4GetRf = -1;
                             uint32_t dc4Flags = 0;
@@ -2022,9 +2025,6 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                             unlink(dc3Path.fileSystemRepresentation);
                                         }
                                         // Type 4: 16B decmpfs header + valid ResourceFork ('cmpf' id=1/0) zlib chunk table + raw 0xff + off0 + 64k + fchflags + mismatched/huge
-                                        ssize_t dc4_64kRd = -1; int dc4_64kErr = 0; uint8_t dc4_64kB0 = 0;
-                                        ssize_t dc4_fchRd = -1; int dc4_fchErr = 0; uint8_t dc4_fchB0 = 0;
-                                        uint32_t dc4ReadMagic = 0, dc4ReadType = 0;
                                         uint8_t *raw64k = (uint8_t *)malloc(65536);
                                         uLongf cmp64Len = compressBound(65536);
                                         uint8_t *cmp64Buf = (uint8_t *)malloc(cmp64Len);
