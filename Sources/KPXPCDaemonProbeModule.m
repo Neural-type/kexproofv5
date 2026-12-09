@@ -2448,7 +2448,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             }
                                             // v5.0.116-118: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; } n2uCases[9] = {
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; } n2uCases[10] = {
                                                     { "n2uf", NO, NO, NO, YES, NO, NO, NO },
                                                     { "n2z3", YES, NO, NO, YES, NO, NO, NO },
                                                     { "n2sym", YES, YES, NO, YES, NO, NO, NO },
@@ -2457,9 +2457,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     { "n2uf_stg", YES, NO, YES, YES, YES, NO, NO },
                                                     { "n2dc_nodst", NO, NO, NO, NO, NO, NO, NO },
                                                     { "n2_nodst", NO, NO, NO, NO, NO, YES, NO },
-                                                    { "n2t4_nodst", YES, NO, YES, NO, NO, NO, YES }
+                                                    { "n2t4_nodst", YES, NO, YES, NO, NO, NO, YES },
+                                                    { "n2_same_stg", NO, NO, NO, YES, YES, YES, NO }
                                                 };
-                                                for (int ci = 0; ci < 9; ci++) {
+                                                for (int ci = 0; ci < 10; ci++) {
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
                                                     NSString *uDst = [uSrc stringByAppendingString:@"_XXXXXX"];
@@ -2508,7 +2509,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         }
                                                     }
                                                     __block int uOk = 0; __block NSString *uErr = @"none"; __block NSString *uAddPath = @"nil";
+                                                    errno = 0;
                                                     int uFd = open(uSrc.fileSystemRepresentation, O_RDONLY);
+                                                    int uOpenErr = (uFd >= 0) ? 0 : errno;
                                                     if (uFd >= 0) {
                                                         NSFileHandle *uFh = [[NSFileHandle alloc] initWithFileDescriptor:uFd closeOnDealloc:YES];
                                                         dispatch_semaphore_t uSem = dispatch_semaphore_create(0);
@@ -2524,6 +2527,8 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                             });
                                                         dispatch_semaphore_wait(uSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
                                                         [uFh closeFile];
+                                                    } else {
+                                                        uErr = [NSString stringWithFormat:@"open_errno_%d", uOpenErr];
                                                     }
                                                     struct stat uSt = {0}, dstSt = {0}, addSt = {0};
                                                     stat(uCan.fileSystemRepresentation, &uSt);

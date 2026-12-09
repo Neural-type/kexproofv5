@@ -5423,12 +5423,25 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         };
                         IOSurfaceRef tfSurf = IOSurfaceCreate((__bridge CFDictionaryRef)tfProps);
                         kern_return_t tfKr = (kern_return_t)0xe00002bd;
+                        size_t tfAllocSz = tfSurf ? IOSurfaceGetAllocSize(tfSurf) : 0;
+                        uint8_t tfB0 = 0, tfB4k = 0;
                         if (tfSurf && fTransfer) {
+                            if (IOSurfaceLock(tfSurf, 0, NULL) == KERN_SUCCESS) {
+                                void *tb = IOSurfaceGetBaseAddress(tfSurf);
+                                if (tb && tfAllocSz > 0) memset(tb, 0x11, tfAllocSz);
+                                IOSurfaceUnlock(tfSurf, 0, NULL);
+                            }
                             @try { tfKr = fTransfer(accel, liveSurf, tfSurf, NULL, NULL, NULL, NULL); }
                             @catch (NSException *ex) { (void)ex; tfKr = (kern_return_t)0xe00002bc; }
+                            if (IOSurfaceLock(tfSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                                const uint8_t *tb = (const uint8_t *)IOSurfaceGetBaseAddress(tfSurf);
+                                if (tb && tfAllocSz > 4096) { tfB0 = tb[0]; tfB4k = tb[4096]; }
+                                IOSurfaceUnlock(tfSurf, kIOSurfaceLockReadOnly, NULL);
+                            }
                         }
-                        [tileFmtHits addObject:[NSString stringWithFormat:@"%c%c%c%c=0x%x",
-                                                (char)(tf >> 24), (char)(tf >> 16), (char)(tf >> 8), (char)tf, (unsigned)tfKr]];
+                        [tileFmtHits addObject:[NSString stringWithFormat:@"%c%c%c%c=0x%x(sz=%zu,b0=0x%02x,b4k=0x%02x)",
+                                                (char)(tf >> 24), (char)(tf >> 16), (char)(tf >> 8), (char)tf,
+                                                (unsigned)tfKr, tfAllocSz, tfB0, tfB4k]];
                         if (tfSurf) CFRelease(tfSurf);
                     }
 
