@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -27,7 +27,6 @@ jobs:
           tar -xf /tmp/sdk.tar.xz -C /Users/runner/theos/sdks
           mkdir -p /Users/runner/theos/bin && cp /Users/runner/theos/vendor/dm.pl/dm.pl /Users/runner/theos/bin/dm.pl && chmod +x /Users/runner/theos/bin/dm.pl
           touch /Users/runner/theos/vendor/include/.git /Users/runner/theos/vendor/lib/.git
-          brew install ldid
 
       - name: Objective-C syntax check
         working-directory: .
@@ -47,7 +46,7 @@ jobs:
         env:
           THEOS: /Users/runner/theos
         run: |
-          make package FINALPACKAGE=1 THEOS="$THEOS"
+          make package FINALPACKAGE=1 THEOS="$THEOS" TARGET_CODESIGN=/usr/bin/true
 
       - name: Sign + package IPA
         working-directory: .
