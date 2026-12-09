@@ -2371,7 +2371,80 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                 if (fpRW >= 0) close(fpRW);
                                 unlink(fpPath.fileSystemRepresentation);
                             }
-                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) t3z=%zd(%d,0x%02x) t3r=%zd(%d,0x%02x) t3v=%zd(%d,0x%02x) t3short=(rd=%zd,e=%d,b0=0x%02x,b16=0x%02x,nz=%d,aa=%d) t4=(%d,%d,%d,g=%zd/%zd,f=0x%x,m=0x%x/t=%u,op=%d) t4v=%zd(%d,0x%02x,m=%d:0x%02x) t4raw=%zd(%d,0x%02x) t4id0=%zd(%d,0x%02x) t4off0=%zd(%d,0x%02x) t4_64k=%zd(%d,0x%02x) t4_fch=%zd(%d,0x%02x) t4mis=%zd(%d,0x%02x) t4huge=%zd(%d,0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d,w=0x%x) p2=(0x%x:0x%02x,s=%d,mw=0x%x:0x%02x,mwReg=0x%x:0x%zx:same=%d:gap=%lld,postMw=0x%x:0x%zx:same=%d,sw=%d:id=%u,va=%d,sz=%zu,reg=0x%x:0x%zx:%x/%x:same=%d:gap=%lld:nul=%d,ma=%d/%d,lk=0x%x,rd=0x%x:0x%02x,wr=0x%x,mp=%d:rm=0x%x:rd=0x%x:0x%02x)\n",
+                            int fpPreSw = 0, fpPreTr = -1;
+                            uint32_t fpPreSwId = 0;
+                            kern_return_t fpPreLk = KERN_INVALID_ARGUMENT, fpPreRd = KERN_INVALID_ARGUMENT, fpPreMpRm = KERN_INVALID_ARGUMENT, fpPreMpRd = KERN_INVALID_ARGUMENT;
+                            uint8_t fpPreB0 = 0, fpPreMpB0 = 0;
+                            NSString *fpPath2 = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_fsfp_pre_%d.bin", getpid()]];
+                            int fpW2 = open(fpPath2.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                            if (fpW2 >= 0) {
+                                uint8_t *fpBuf2 = (uint8_t *)malloc(ps * 2);
+                                if (fpBuf2) {
+                                    memset(fpBuf2, 0x61, ps);
+                                    memset(fpBuf2 + ps, 0x62, ps);
+                                    write(fpW2, fpBuf2, ps * 2);
+                                    fsync(fpW2);
+                                    free(fpBuf2);
+                                }
+                                close(fpW2);
+                                int fpR2 = open(fpPath2.fileSystemRepresentation, O_RDONLY);
+                                int fpRW2 = open(fpPath2.fileSystemRepresentation, O_RDWR);
+                                if (fpR2 >= 0 && fpRW2 >= 0) {
+                                    void *fpMapPre = mmap(NULL, ps * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE, fpR2, 0);
+                                    if (fpMapPre != MAP_FAILED) {
+                                        vm_address_t prePage2 = (vm_address_t)((uintptr_t)fpMapPre + ps);
+                                        volatile uint8_t faultByte = *(volatile uint8_t *)prePage2;
+                                        (void)faultByte;
+                                        IOSurfaceRef preSw = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                                            @"IOSurfaceAddress": @((uint64_t)prePage2),
+                                            (__bridge NSString *)kIOSurfaceAllocSize: @(ps)
+                                        });
+                                        if (preSw) {
+                                            fpPreSw = 1;
+                                            fpPreSwId = IOSurfaceGetID(preSw);
+                                            fpPreTr = ftruncate(fpRW2, (off_t)ps);
+                                            fpPreLk = IOSurfaceLock(preSw, kIOSurfaceLockReadOnly, NULL);
+                                            if (fpPreLk == KERN_SUCCESS) {
+                                                void *preBase = IOSurfaceGetBaseAddress(preSw);
+                                                if (preBase) {
+                                                    vm_size_t gpre = 0;
+                                                    fpPreRd = vm_read_overwrite(mach_task_self(), (vm_address_t)preBase, 1, (vm_address_t)&fpPreB0, &gpre);
+                                                }
+                                                IOSurfaceUnlock(preSw, kIOSurfaceLockReadOnly, NULL);
+                                            }
+                                            mach_port_t prePort = IOSurfaceCreateMachPort(preSw);
+                                            if (prePort != MACH_PORT_NULL) {
+                                                IOSurfaceRef preFromPort = IOSurfaceLookupFromMachPort(prePort);
+                                                if (preFromPort) {
+                                                    if (IOSurfaceLock(preFromPort, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                                                        void *ppBase = IOSurfaceGetBaseAddress(preFromPort);
+                                                        if (ppBase) {
+                                                            vm_address_t pmAddr = 0; vm_prot_t pmC = 0, pmM = 0;
+                                                            fpPreMpRm = vm_remap(mach_task_self(), &pmAddr, ps, 0, VM_FLAGS_ANYWHERE,
+                                                                                 mach_task_self(), (vm_address_t)ppBase, FALSE, &pmC, &pmM, VM_INHERIT_NONE);
+                                                            if (fpPreMpRm == KERN_SUCCESS && pmAddr) {
+                                                                vm_size_t gpm = 0;
+                                                                fpPreMpRd = vm_read_overwrite(mach_task_self(), pmAddr, 1, (vm_address_t)&fpPreMpB0, &gpm);
+                                                                vm_deallocate(mach_task_self(), pmAddr, ps);
+                                                            }
+                                                        }
+                                                        IOSurfaceUnlock(preFromPort, kIOSurfaceLockReadOnly, NULL);
+                                                    }
+                                                    CFRelease(preFromPort);
+                                                }
+                                                mach_port_deallocate(mach_task_self(), prePort);
+                                            }
+                                            CFRelease(preSw);
+                                        }
+                                        munmap(fpMapPre, ps * 2);
+                                    }
+                                }
+                                if (fpR2 >= 0) close(fpR2);
+                                if (fpRW2 >= 0) close(fpRW2);
+                                unlink(fpPath2.fileSystemRepresentation);
+                            }
+
+                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) t3z=%zd(%d,0x%02x) t3r=%zd(%d,0x%02x) t3v=%zd(%d,0x%02x) t3short=(rd=%zd,e=%d,b0=0x%02x,b16=0x%02x,nz=%d,aa=%d) t4=(%d,%d,%d,g=%zd/%zd,f=0x%x,m=0x%x/t=%u,op=%d) t4v=%zd(%d,0x%02x,m=%d:0x%02x) t4raw=%zd(%d,0x%02x) t4id0=%zd(%d,0x%02x) t4off0=%zd(%d,0x%02x) t4_64k=%zd(%d,0x%02x) t4_fch=%zd(%d,0x%02x) t4mis=%zd(%d,0x%02x) t4huge=%zd(%d,0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d,w=0x%x) p2=(0x%x:0x%02x,s=%d,mw=0x%x:0x%02x,mwReg=0x%x:0x%zx:same=%d:gap=%lld,postMw=0x%x:0x%zx:same=%d,sw=%d:id=%u,va=%d,sz=%zu,reg=0x%x:0x%zx:%x/%x:same=%d:gap=%lld:nul=%d,ma=%d/%d,lk=0x%x,rd=0x%x:0x%02x,wr=0x%x,mp=%d:rm=0x%x:rd=0x%x:0x%02x) preSw=(sw=%d:id=%u,tr=%d,lk=0x%x,rd=0x%x:0x%02x,rm=0x%x:rd=0x%x:0x%02x)\n",
                              dcXaRc, dcXaErr, dcChfRc, dcChfErr, dcRd, dcRdErr, dcB0,
                              dc3zRd, dc3zErr, dc3zB0, dc3rRd, dc3rErr, dc3rB0,
                              dc3vRd, dc3vErr, dc3vB0,
@@ -2388,7 +2461,8 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                              fpSurfW, fpSwId, fpSameVa, fpSwSz,
                              fpSwRegKr, (size_t)fpSwRegSz, (unsigned)fpSwCur, (unsigned)fpSwMax, fpSwSame, fpSwGap, fpSwNull,
                              fpMadv, fpMadvErr, fpSwLk, fpSwRd, fpSwB0, fpSwWr,
-                             fpSwPort != MACH_PORT_NULL, fpSwMapKr, fpSwMapRd, fpSwMapB0];
+                             fpSwPort != MACH_PORT_NULL, fpSwMapKr, fpSwMapRd, fpSwMapB0,
+                             fpPreSw, fpPreSwId, fpPreTr, fpPreLk, fpPreRd, fpPreB0, fpPreMpRm, fpPreMpRd, fpPreMpB0];
                         }
                     }
                 }

@@ -135,7 +135,11 @@
         [[KPKernelMitigationProbeModule alloc] init],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeDecmpfs],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeX420Lrg],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoTile],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAuto420],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAuto422],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoA420],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoW10],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModePosY],
     ];
     NSMutableArray<NSMutableArray<id<KPTestModule>> *> *groups = [NSMutableArray array];
