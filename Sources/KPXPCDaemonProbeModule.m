@@ -2451,70 +2451,74 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             }
                                             // v5.0.116-138: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs/raw/target-boundary variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; BOOL forceChf; BOOL canUf; BOOL bigRaw; BOOL mode0Can; BOOL bigCan; BOOL canXa; BOOL roDirCan; BOOL big4kCan; BOOL hl2Can; BOOL symSrc; BOOL emptyCan; BOOL nodumpCan; BOOL twoAdd; } n2uCases[60] = {
-                                                    { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2uf0", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2nodst", YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2uf_stg", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2dc_nodst", NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_nodst", NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2t4_nodst", YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_same_stg", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_decmp_only", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n1_uf_dst", YES, NO, YES, YES, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_ro", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_xa_stg", NO, NO, NO, YES, YES, YES, NO, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_fresh", YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_ro_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_raw_nodst", NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_raw_ro", NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_raw_rw", NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_zlib_ro", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_z_nodst", YES, NO, YES, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_plain_ro_data", NO, NO, NO, YES, YES, YES, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_plain_rw", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n1_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_rw", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t4_ro", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_sym_ro", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_raw_nodst_ro", NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_sym_tmp_ro", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_sym_stg_rw", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_sym_uf_ro", YES, YES, NO, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t4_valid_ro", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_tmp_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_tmp_rw", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_app_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_xattr", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_sym_app_ro", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_rw_tmp", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_sym_t3_tmp", YES, YES, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_raw_full", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_no_xa_ro", YES, NO, NO, YES, NO, YES, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_rw_data", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_uf_only_ro", NO, NO, NO, YES, NO, YES, NO, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_can_uf_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_docs_rw", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_big_raw", NO, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_raw_same", NO, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_big_rw", NO, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_mode0", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_raw32_ro", NO, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_xattr_tgt", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_ro_dir", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_4k_blk", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_hl2_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_sym_src", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO },
-                                                    { "n2_dc_t3_empty_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO },
-                                                    { "n2_dc_t3_nodump_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO },
-                                                    { "n2_dc_t3_two_add", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES }
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; BOOL forceChf; BOOL canUf; BOOL bigRaw; BOOL mode0Can; BOOL bigCan; BOOL canXa; BOOL roDirCan; BOOL big4kCan; BOOL hl2Can; BOOL symSrc; BOOL emptyCan; BOOL nodumpCan; BOOL twoAdd; BOOL appendCan; BOOL immutCan; BOOL cachesCan; BOOL big16kCan; } n2uCases[64] = {
+                                                    { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2uf0", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2nodst", YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2uf_stg", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2dc_nodst", NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_nodst", NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2t4_nodst", YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_same_stg", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_decmp_only", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n1_uf_dst", YES, NO, YES, YES, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_ro", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_xa_stg", NO, NO, NO, YES, YES, YES, NO, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_fresh", YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_ro_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_raw_nodst", NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_raw_ro", NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_raw_rw", NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_zlib_ro", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_z_nodst", YES, NO, YES, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_plain_ro_data", NO, NO, NO, YES, YES, YES, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_plain_rw", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n1_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_rw", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t4_ro", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_sym_ro", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_raw_nodst_ro", NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_sym_tmp_ro", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_sym_stg_rw", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_sym_uf_ro", YES, YES, NO, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t4_valid_ro", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_tmp_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_tmp_rw", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_app_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_xattr", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_sym_app_ro", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_rw_tmp", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_sym_t3_tmp", YES, YES, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_raw_full", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_no_xa_ro", YES, NO, NO, YES, NO, YES, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_rw_data", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_uf_only_ro", NO, NO, NO, YES, NO, YES, NO, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_can_uf_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_docs_rw", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_big_raw", NO, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_raw_same", NO, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_big_rw", NO, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_mode0", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_raw32_ro", NO, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_xattr_tgt", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ro_dir", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_4k_blk", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_hl2_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_sym_src", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_empty_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_nodump_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_two_add", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_append_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO },
+                                                    { "n2_dc_t3_chgd_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_t3_caches_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO },
+                                                    { "n2_dc_t3_16k_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES }
                                                 };
                                                 NSString *docsDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: NSTemporaryDirectory();
-                                                for (int ci = 0; ci < 60; ci++) {
+                                                for (int ci = 0; ci < 64; ci++) {
                                                     [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"xpc:rev:%s", n2uCases[ci].tag]];
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
@@ -2528,7 +2532,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         ? [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_can.txt", n2uCases[ci].tag]]
                                                         : (n2uCases[ci].roDirCan
                                                             ? [roSubDir stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_can_%d.txt", n2uCases[ci].tag, getpid()]]
-                                                            : [(n2uCases[ci].docsCan ? docsDir : NSTemporaryDirectory()) stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_can_%d.txt", n2uCases[ci].tag, getpid()]]);
+                                                            : [(n2uCases[ci].cachesCan ? cacheDir : (n2uCases[ci].docsCan ? docsDir : NSTemporaryDirectory())) stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_can_%d.txt", n2uCases[ci].tag, getpid()]]);
                                                     NSString *uCan2 = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_hl2_%d.txt", n2uCases[ci].tag, getpid()]];
                                                     if (n2uCases[ci].symSrc) {
                                                         NSString *uRealSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_real_%d.txt", n2uCases[ci].tag, getpid()]];
@@ -2543,6 +2547,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     }
                                                     if (n2uCases[ci].emptyCan) {
                                                         [@"" writeToFile:uCan atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                    } else if (n2uCases[ci].big16kCan) {
+                                                        NSMutableData *d16k = [NSMutableData dataWithLength:16384];
+                                                        memset(d16k.mutableBytes, 0x42, 16384);
+                                                        [d16k writeToFile:uCan atomically:YES];
                                                     } else if (n2uCases[ci].big4kCan) {
                                                         NSMutableData *d4k = [NSMutableData dataWithLength:4096];
                                                         memset(d4k.mutableBytes, 0x41, 4096);
@@ -2552,6 +2560,12 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     }
                                                     if (n2uCases[ci].nodumpCan) {
                                                         chflags(uCan.fileSystemRepresentation, UF_NODUMP);
+                                                    }
+                                                    if (n2uCases[ci].appendCan) {
+                                                        chflags(uCan.fileSystemRepresentation, UF_APPEND);
+                                                    }
+                                                    if (n2uCases[ci].immutCan) {
+                                                        chflags(uCan.fileSystemRepresentation, UF_IMMUTABLE);
                                                     }
                                                     if (n2uCases[ci].canXa) {
                                                         const char *cv = "KP5_CAN_XA";
@@ -2765,7 +2779,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     if (n2uCases[ci].roDirCan) {
                                                         chmod(roSubDir.fileSystemRepresentation, 0755);
                                                     }
-                                                    if (n2uCases[ci].canUf || n2uCases[ci].nodumpCan) {
+                                                    if (n2uCases[ci].canUf || n2uCases[ci].nodumpCan || n2uCases[ci].appendCan || n2uCases[ci].immutCan) {
                                                         chflags(uCan.fileSystemRepresentation, 0);
                                                     }
                                                     if (n2uCases[ci].roCan || n2uCases[ci].mode0Can) {
