@@ -2546,7 +2546,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                                         memcpy(rBuf + 8, &dLenBE, 4); memcpy(rBuf + 12, &mLenBE, 4);
                                                                         uint32_t recBE = htonl(dRecLen);
                                                                         memcpy(rBuf + 256, &recBE, 4);
-                                                                        uint32_t nBlkLE = 1, oLE = 8, lLE = cLen;
+                                                                        uint32_t nBlkLE = 1, oLE = 12, lLE = cLen;
                                                                         memcpy(rBuf + 260, &nBlkLE, 4);
                                                                         memcpy(rBuf + 264, &oLE, 4);
                                                                         memcpy(rBuf + 268, &lLE, 4);
