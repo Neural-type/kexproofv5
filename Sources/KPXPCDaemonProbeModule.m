@@ -2446,26 +2446,34 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                 unlink(ufDst.fileSystemRepresentation);
                                                 unlink(ufCanary.fileSystemRepresentation);
                                             }
-                                            // v5.0.116: st_nlink=2 + UF_COMPRESSED + valid type-3 decmpfs (raw 0xff & zlib) + symlink dst_XXXXXX + archive dir with UF_COMPRESSED child
+                                            // v5.0.116-117: st_nlink=2 + UF_COMPRESSED (both non-empty & 0B data fork) + valid type-3 decmpfs + nodst baseline + symlink dst_XXXXXX
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; } n2uCases[3] = {
-                                                    { "n2uf", NO, NO },
-                                                    { "n2z3", YES, NO },
-                                                    { "n2sym", YES, YES }
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; } n2uCases[5] = {
+                                                    { "n2uf", NO, NO, NO, YES },
+                                                    { "n2z3", YES, NO, NO, YES },
+                                                    { "n2sym", YES, YES, NO, YES },
+                                                    { "n2uf0", YES, NO, YES, YES },
+                                                    { "n2nodst", YES, NO, YES, NO }
                                                 };
-                                                for (int ci = 0; ci < 3; ci++) {
+                                                for (int ci = 0; ci < 5; ci++) {
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
                                                     NSString *uDst = [uSrc stringByAppendingString:@"_XXXXXX"];
                                                     NSString *uCan = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_can_%d.txt", n2uCases[ci].tag, getpid()]];
                                                     [@"N2UF_DISK_ORIG" writeToFile:uSrc atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                    if (n2uCases[ci].truncZero) {
+                                                        truncate(uSrc.fileSystemRepresentation, 0);
+                                                    }
                                                     [@"CANARY_N2UF_ORIG" writeToFile:uCan atomically:YES encoding:NSUTF8StringEncoding error:nil];
                                                     unlink(uAli.fileSystemRepresentation);
                                                     unlink(uDst.fileSystemRepresentation);
                                                     int aliRc = link(uSrc.fileSystemRepresentation, uAli.fileSystemRepresentation);
-                                                    int dstRc = n2uCases[ci].symDst
-                                                        ? symlink(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation)
-                                                        : link(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation);
+                                                    int dstRc = -1;
+                                                    if (n2uCases[ci].preLinkDst) {
+                                                        dstRc = n2uCases[ci].symDst
+                                                            ? symlink(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation)
+                                                            : link(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation);
+                                                    }
                                                     int xaRc = -1, chfRc = -1;
                                                     if (!n2uCases[ci].useZlib) {
                                                         static const uint8_t decRaw[36] = {
@@ -2482,7 +2490,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         xaRc = setxattr(uSrc.fileSystemRepresentation, "com.apple.decmpfs", decZlib, sizeof(decZlib), 0, 0);
                                                     }
                                                     chfRc = chflags(uSrc.fileSystemRepresentation, UF_COMPRESSED);
-                                                    __block int uOk = 0; __block NSString *uErr = @"none";
+                                                    __block int uOk = 0; __block NSString *uErr = @"none"; __block NSString *uAddPath = @"nil";
                                                     int uFd = open(uSrc.fileSystemRepresentation, O_RDONLY);
                                                     if (uFd >= 0) {
                                                         NSFileHandle *uFh = [[NSFileHandle alloc] initWithFileDescriptor:uFd closeOnDealloc:YES];
@@ -2493,18 +2501,20 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                             pU, crAddSel, (int64_t)testRemoteId, uFh, uInfo, ^(NSDictionary *info, NSData *cd1, NSData *cd2, NSError *e) {
                                                                 (void)cd1; (void)cd2;
                                                                 uOk = (info != nil && !e) ? 1 : 0;
+                                                                if ([info[@"u"] isKindOfClass:[NSURL class]]) uAddPath = [(NSURL *)info[@"u"] path] ?: @"nil";
                                                                 if (e) uErr = e.localizedDescription ?: @"err";
                                                                 dispatch_semaphore_signal(uSem);
                                                             });
                                                         dispatch_semaphore_wait(uSem, dispatch_time(DISPATCH_TIME_NOW, 800 * NSEC_PER_MSEC));
                                                         [uFh closeFile];
                                                     }
-                                                    struct stat uSt = {0};
+                                                    struct stat uSt = {0}, dstSt = {0};
                                                     stat(uCan.fileSystemRepresentation, &uSt);
+                                                    int dstLs = lstat(uDst.fileSystemRepresentation, &dstSt);
                                                     NSString *uBody = [NSString stringWithContentsOfFile:uCan encoding:NSUTF8StringEncoding error:nil];
-                                                    [cfWriteHits addObject:[NSString stringWithFormat:@"%s=(a=%d,d=%d,xa=%d,cf=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,b=%@)",
+                                                    [cfWriteHits addObject:[NSString stringWithFormat:@"%s=(a=%d,d=%d,xa=%d,cf=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,dls=%d,add=%@,b=%@)",
                                                                             n2uCases[ci].tag, aliRc, dstRc, xaRc, chfRc, uOk, uErr,
-                                                                            (int)uSt.st_uid, (long long)uSt.st_size, (unsigned)uSt.st_nlink, uBody ?: @"nil"]];
+                                                                            (int)uSt.st_uid, (long long)uSt.st_size, (unsigned)uSt.st_nlink, dstLs, uAddPath, uBody ?: @"nil"]];
                                                     chflags(uSrc.fileSystemRepresentation, 0);
                                                     unlink(uSrc.fileSystemRepresentation);
                                                     unlink(uAli.fileSystemRepresentation);
