@@ -1739,6 +1739,55 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     [report appendFormat:@"  MTLResidencySet evict: q=%d imm=%d sz=(%llu->%llu) k28=(0x%x:0x%llx,0x%x:0x%llx) twoSet=[%@] race=[%@] many=[%@] rsels=[%@]\n",
                      (int)qAttached, evImmOk, evSz1, evSz2, k28e1, g28e1[1], k28e2, g28e2[1],
                      twoSetInfo, resRaceInfo, manyRaceInfo, resSelProbe.count ? [resSelProbe componentsJoinedByString:@","] : @"none"];
+
+                    // Multi-set wired pressure + partial evict / member removal while GPU work is pending (27.3b1 IOGPUGroupMemory::evict)
+                    NSString *resPressInfo = @"skip";
+                    if (mtlQ && [mtlQ respondsToSelector:qAddResSel] && [mtlQ respondsToSelector:qCmdBufSel]) {
+                        NSMutableArray *pSets = [NSMutableArray arrayWithCapacity:4];
+                        NSMutableArray *pBufs = [NSMutableArray arrayWithCapacity:256];
+                        int pOk = 0;
+                        for (int si = 0; si < 4; si++) {
+                            id ps = rDescImm ? ((id (*)(id, SEL, id, NSError **))[mtlDev methodForSelector:newResSel])(mtlDev, newResSel, rDescImm, &immErr) : nil;
+                            if (!ps) continue;
+                            for (int bi = 0; bi < 64; bi++) {
+                                id pb = [mtlDev respondsToSelector:bufLenSel] ?
+                                    ((id (*)(id, SEL, NSUInteger, NSUInteger))[mtlDev methodForSelector:bufLenSel])(mtlDev, bufLenSel, 1048576, 0) : nil;
+                                if (pb) {
+                                    [pBufs addObject:pb];
+                                    if ([ps respondsToSelector:addAllocSel]) ((void (*)(id, SEL, id))[ps methodForSelector:addAllocSel])(ps, addAllocSel, pb);
+                                }
+                            }
+                            if ([ps respondsToSelector:commitResSel]) ((void (*)(id, SEL))[ps methodForSelector:commitResSel])(ps, commitResSel);
+                            if ([ps respondsToSelector:reqResSel]) ((void (*)(id, SEL))[ps methodForSelector:reqResSel])(ps, reqResSel);
+                            ((void (*)(id, SEL, id))[mtlQ methodForSelector:qAddResSel])(mtlQ, qAddResSel, ps);
+                            [pSets addObject:ps];
+                        }
+                        id pcb = ((id (*)(id, SEL))[mtlQ methodForSelector:qCmdBufSel])(mtlQ, qCmdBufSel);
+                        if (pcb && [pcb respondsToSelector:cbCommitSel]) ((void (*)(id, SEL))[pcb methodForSelector:cbCommitSel])(pcb, cbCommitSel);
+                        for (NSUInteger si = 0; si < pSets.count; si += 2) {
+                            id ps = pSets[si];
+                            SEL rmAllSel2 = NSSelectorFromString(@"removeAllAllocations");
+                            if ([ps respondsToSelector:rmAllSel2]) ((void (*)(id, SEL))[ps methodForSelector:rmAllSel2])(ps, rmAllSel2);
+                            if ([ps respondsToSelector:commitResSel]) ((void (*)(id, SEL))[ps methodForSelector:commitResSel])(ps, commitResSel);
+                            if ([mtlQ respondsToSelector:qRemResSel]) ((void (*)(id, SEL, id))[mtlQ methodForSelector:qRemResSel])(mtlQ, qRemResSel, ps);
+                            if ([ps respondsToSelector:endResSel]) ((void (*)(id, SEL))[ps methodForSelector:endResSel])(ps, endResSel);
+                            if ([ps respondsToSelector:invResSel]) ((void (*)(id, SEL))[ps methodForSelector:invResSel])(ps, invResSel);
+                            pOk++;
+                        }
+                        if (pcb && [pcb respondsToSelector:cbWaitSel]) ((void (*)(id, SEL))[pcb methodForSelector:cbWaitSel])(pcb, cbWaitSel);
+                        for (NSUInteger si = 1; si < pSets.count; si += 2) {
+                            id ps = pSets[si];
+                            if ([mtlQ respondsToSelector:qRemResSel]) ((void (*)(id, SEL, id))[mtlQ methodForSelector:qRemResSel])(mtlQ, qRemResSel, ps);
+                            if ([ps respondsToSelector:endResSel]) ((void (*)(id, SEL))[ps methodForSelector:endResSel])(ps, endResSel);
+                            if ([ps respondsToSelector:invResSel]) ((void (*)(id, SEL))[ps methodForSelector:invResSel])(ps, invResSel);
+                            pOk++;
+                        }
+                        resPressInfo = [NSString stringWithFormat:@"sets=%lu,bufs=%lu,done=%d",
+                                        (unsigned long)pSets.count, (unsigned long)pBufs.count, pOk];
+                        [pBufs removeAllObjects];
+                        [pSets removeAllObjects];
+                    }
+                    [report appendFormat:@"  MTLResidencySet pressure(27.3b1): %@\n", resPressInfo];
                 }
             } else {
                 [report appendFormat:@"  MTLResidencySet: nil err=%@\n", rErr ? rErr.localizedDescription : @"none"];
@@ -5104,6 +5153,37 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                      (unsigned)blitKr, (unsigned)swapKr,
                      s79Sweep.count ? [s79Sweep componentsJoinedByString:@","] : @"none",
                      diagTail[0], diagTail[1], diagTail[2], diagTail[3], diagTail[4], diagTail[5], diagTail[6], diagTail[7]];
+
+                    // 27.0->27.2 AppleM2ScalerCSCDriver PIODMA reclaim + deferring arena release during flush
+                    int piodmaOk = 0, piodmaErr = 0;
+                    kern_return_t piodmaHistKr = (kern_return_t)0xe00002c7;
+                    if (fCreate && fTransfer) {
+                        CFTypeRef burstAccel = NULL;
+                        if (fCreate(kCFAllocatorDefault, NULL, &burstAccel) == KERN_SUCCESS && burstAccel) {
+                            IOSurfaceRef burstDst = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
+                            if (burstDst) {
+                                for (int bi = 0; bi < 8; bi++) {
+                                    kern_return_t bk = fTransfer(burstAccel, liveSurf, burstDst, (__bridge CFDictionaryRef)@{ @"SkipAsyncCallback": @YES }, NULL, NULL, NULL);
+                                    if (bk == KERN_SUCCESS) piodmaOk++; else piodmaErr++;
+                                }
+                                if (fHist) {
+                                    @try {
+                                        piodmaHistKr = fHist(burstAccel, liveSurf, (__bridge CFDictionaryRef)@{
+                                            @"HistogramBinMode": @1,
+                                            @"HistogramOffsetX": @0,
+                                            @"HistogramOffsetY": @0,
+                                            @"HistogramWidth": @0x7fffffff,
+                                            @"HistogramHeight": @64
+                                        });
+                                    } @catch (NSException *ex) { (void)ex; piodmaHistKr = (kern_return_t)0xe00002bc; }
+                                }
+                                CFRelease(burstDst);
+                            }
+                            CFRelease(burstAccel);
+                        }
+                    }
+                    [report appendFormat:@"  IOSA piodma_flush(27.2): ok=%d err=%d histOob=0x%x\n",
+                     piodmaOk, piodmaErr, (unsigned)piodmaHistKr];
                 }
                 io->serviceClose(m2C5);
             }

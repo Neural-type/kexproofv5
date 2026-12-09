@@ -3668,6 +3668,45 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                     necpActionFn(nfd, 2, c27Lo, sizeof(c27Lo), NULL, 0);
                 }
             }
+            // 27.3b1 NECP cross-ifindex flow add mismatch + SO_NECP_CLIENTUUID + remove/re-add flow
+            int cxRes = -1, cxMisFl = -1, cxMisErr = 0, cxSo = -1, cxSoErr = 0, cxUpd = -1, cxUpdErr = 0, cxRemFl = -1, cxRemErr = 0, cxReFl = -1, cxReErr = 0;
+            uint32_t en0If = if_nametoindex("en0");
+            uint32_t priIf = en0If ? en0If : loIf27;
+            uint32_t altIf = (en0If && loIf27) ? loIf27 : 999U;
+            if (priIf && p27 >= 4) {
+                uuid_t cCx = {0};
+                memcpy(b27 + p27 - 4, &priIf, 4);
+                if (necpActionFn(nfd, 1, cCx, sizeof(cCx), b27, p27) >= 0) {
+                    uint8_t rCx[256] = {0};
+                    cxRes = necpActionFn(nfd, 4, cCx, sizeof(cCx), rCx, sizeof(rCx));
+                    int cs = socket(AF_INET, SOCK_DGRAM, 0);
+                    if (cs >= 0) {
+                        errno = 0;
+                        cxSo = setsockopt(cs, SOL_SOCKET, 0x1111, cCx, sizeof(cCx));
+                        cxSoErr = (cxSo == 0) ? 0 : errno;
+                    }
+                    uint8_t misFl[64] = {0};
+                    uint32_t flOff = 0;
+                    uint32_t iLenM = 4;
+                    misFl[flOff++] = 4; memcpy(misFl + flOff, &iLenM, 4); flOff += 4; memcpy(misFl + flOff, &altIf, 4); flOff += 4;
+                    errno = 0;
+                    cxMisFl = necpActionFn(nfd, 17, cCx, sizeof(cCx), misFl, flOff);
+                    cxMisErr = (cxMisFl >= 0) ? 0 : errno;
+                    errno = 0;
+                    cxUpd = necpActionFn(nfd, 5, cCx, sizeof(cCx), rCx, sizeof(rCx));
+                    cxUpdErr = (cxUpd >= 0) ? 0 : errno;
+                    errno = 0;
+                    cxRemFl = necpActionFn(nfd, 18, cCx, sizeof(cCx), NULL, 0);
+                    cxRemErr = (cxRemFl >= 0) ? 0 : errno;
+                    errno = 0;
+                    cxReFl = necpActionFn(nfd, 17, cCx, sizeof(cCx), misFl, flOff);
+                    cxReErr = (cxReFl >= 0) ? 0 : errno;
+                    if (cs >= 0) close(cs);
+                    necpActionFn(nfd, 2, cCx, sizeof(cCx), NULL, 0);
+                }
+            }
+            [report appendFormat:@"  necp_cross(27.3b1): pri=%u alt=%u res=%d so=%d(%d) misFl=%d(%d) upd=%d(%d) rem=%d(%d) reFl=%d(%d)\n",
+             priIf, altIf, cxRes, cxSo, cxSoErr, cxMisFl, cxMisErr, cxUpd, cxUpdErr, cxRemFl, cxRemErr, cxReFl, cxReErr];
             // Check necp_session_open / necp_match_policy symbols & action 27..35 availability
             void *symSess = dlsym(RTLD_DEFAULT, "necp_session_open");
             void *symMatch = dlsym(RTLD_DEFAULT, "necp_match_policy");

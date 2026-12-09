@@ -513,6 +513,34 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
             c65k = fnCompCreate(kCFAllocatorDefault, 65535, 65535, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
+            // 27.3b2 AppleAVE2 DPB/MCTFOutput overflow + prior stop not drained / temporal layer bounds
+            OSStatus c4k = fnCompCreate(kCFAllocatorDefault, 4096, 4096, 'hvc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
+            if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
+            OSStatus c8kW = fnCompCreate(kCFAllocatorDefault, 8192, 16, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
+            if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
+            OSStatus c8kH = fnCompCreate(kCFAllocatorDefault, 16, 8192, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
+            if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
+            OSStatus undrainEnc = -1;
+            CFTypeRef csDrain = NULL;
+            OSStatus cDrain = fnCompCreate(kCFAllocatorDefault, 256, 256, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csDrain);
+            if (cDrain == noErr && csDrain && fnCompEncode && fnPixCreate) {
+                if (fnSetProp) {
+                    fnSetProp(csDrain, CFSTR("AllowTemporalCompression"), kCFBooleanTrue);
+                    fnSetProp(csDrain, CFSTR("BaseLayerFrameRateFraction"), (__bridge CFTypeRef)@0.5);
+                }
+                CFTypeRef pbD = NULL;
+                if (fnPixCreate(kCFAllocatorDefault, 256, 256, '420v', (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pbD) == noErr && pbD) {
+                    for (int fi = 0; fi < 3; fi++) {
+                        KPCMTime pts = { fi, 30, 1, 0 }, dur = { 1, 30, 1, 0 };
+                        undrainEnc = fnCompEncode(csDrain, pbD, pts, dur, NULL, NULL, NULL);
+                    }
+                    CFRelease(pbD);
+                }
+                if (fnCompInv) fnCompInv(csDrain);
+                CFRelease(csDrain);
+            }
+            [report appendFormat:@"  AVE2 27.3b2: 4k=%d 8kW=%d 8kH=%d undrain=(%d,enc=%d)\n",
+             (int)c4k, (int)c8kW, (int)c8kH, (int)cDrain, (int)undrainEnc];
         }
 
         // AppleAVD bounds: feed real AVE2-captured CMFormatDescriptionRef + IDR, short slice, oversized AVCC NAL len (patchSliceDataSize)
