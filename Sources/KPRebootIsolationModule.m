@@ -112,6 +112,21 @@
                 _title = @"Iso 3e-6: x420 128 TailDump";
                 _subtitle = @"Safe 128x128 x420 (128KB padded) tail-byte hex dump + reverse xfer";
                 break;
+            case KPRebootIsolationModeAutoX420Layout:
+                _identifier = @"v5.iso.autox420_layout";
+                _title = @"Iso 3e-7: x420 128 LayoutDump";
+                _subtitle = @"Safe 128x128 x420 gradient DMA interval map + PlaneInfo check";
+                break;
+            case KPRebootIsolationModeAutoX420_384Pad:
+                _identifier = @"v5.iso.autox420_384pad";
+                _title = @"Iso 3e-8: x420 384 Pad+Span";
+                _subtitle = @"Safe 384x384 x420 (512KB padded) + full per-page DMA write span scan";
+                break;
+            case KPRebootIsolationModeAutoX420_512Pad:
+                _identifier = @"v5.iso.autox420_512pad";
+                _title = @"Iso 3e-9: x420 512 Pad+Span";
+                _subtitle = @"Safe 512x512 x420 (512KB padded) + full per-page DMA write span scan";
+                break;
         }
     }
     return self;
@@ -344,7 +359,10 @@
                    self.mode == KPRebootIsolationModeAutoX420_256Pad ||
                    self.mode == KPRebootIsolationModeAutoX420UserPtr ||
                    self.mode == KPRebootIsolationModeAutoX420_96Pad ||
-                   self.mode == KPRebootIsolationModeAutoX420Tail) {
+                   self.mode == KPRebootIsolationModeAutoX420Tail ||
+                   self.mode == KPRebootIsolationModeAutoX420Layout ||
+                   self.mode == KPRebootIsolationModeAutoX420_384Pad ||
+                   self.mode == KPRebootIsolationModeAutoX420_512Pad) {
             uint32_t af = '&420';
             if (self.mode == KPRebootIsolationModeAuto422) af = '&422';
             else if (self.mode == KPRebootIsolationModeAutoA420) af = 'a420';
@@ -356,11 +374,16 @@
                      self.mode == KPRebootIsolationModeAutoX420_256Pad ||
                      self.mode == KPRebootIsolationModeAutoX420UserPtr ||
                      self.mode == KPRebootIsolationModeAutoX420_96Pad ||
-                     self.mode == KPRebootIsolationModeAutoX420Tail) af = 'x420';
+                     self.mode == KPRebootIsolationModeAutoX420Tail ||
+                     self.mode == KPRebootIsolationModeAutoX420Layout ||
+                     self.mode == KPRebootIsolationModeAutoX420_384Pad ||
+                     self.mode == KPRebootIsolationModeAutoX420_512Pad) af = 'x420';
             NSInteger dim = 128;
             if (self.mode == KPRebootIsolationModeAutoX420_64) dim = 64;
             else if (self.mode == KPRebootIsolationModeAutoX420_96Pad) dim = 96;
             else if (self.mode == KPRebootIsolationModeAutoX420_256Pad) dim = 256;
+            else if (self.mode == KPRebootIsolationModeAutoX420_384Pad) dim = 384;
+            else if (self.mode == KPRebootIsolationModeAutoX420_512Pad) dim = 512;
             BOOL skipTransfer = (self.mode == KPRebootIsolationModeAutoX420Geom);
             const char *suffix = "";
             if (self.mode == KPRebootIsolationModeAutoX420Pad) suffix = "_pad";
@@ -368,7 +391,25 @@
             else if (self.mode == KPRebootIsolationModeAutoX420UserPtr) suffix = "_uptr";
             else if (self.mode == KPRebootIsolationModeAutoX420_96Pad) suffix = "_96pad";
             else if (self.mode == KPRebootIsolationModeAutoX420Tail) suffix = "_tail";
+            else if (self.mode == KPRebootIsolationModeAutoX420Layout) suffix = "_layout";
+            else if (self.mode == KPRebootIsolationModeAutoX420_384Pad) suffix = "_384pad";
+            else if (self.mode == KPRebootIsolationModeAutoX420_512Pad) suffix = "_512pad";
             else if (skipTransfer) suffix = "_geom";
+            if (self.mode == KPRebootIsolationModeAutoX420Layout && IOSurfaceLock(liveSurf, 0, NULL) == KERN_SUCCESS) {
+                uint8_t *lb = (uint8_t *)IOSurfaceGetBaseAddress(liveSurf);
+                if (lb) {
+                    for (size_t py = 0; py < 64; py++) {
+                        for (size_t px = 0; px < 64; px++) {
+                            size_t off = (py * 64 + px) * 4;
+                            lb[off + 0] = (uint8_t)((px * 4) & 0xff);
+                            lb[off + 1] = (uint8_t)((py * 4) & 0xff);
+                            lb[off + 2] = (uint8_t)(((px + py) * 2) & 0xff);
+                            lb[off + 3] = 0xff;
+                        }
+                    }
+                }
+                IOSurfaceUnlock(liveSurf, 0, NULL);
+            }
             NSString *fmtName = [NSString stringWithFormat:@"%c%c%c%c_%ld%s",
                                  (char)(af >> 24), (char)(af >> 16), (char)(af >> 8), (char)af,
                                  (long)dim, suffix];
@@ -381,12 +422,16 @@
             vm_address_t userPtrBuf = 0;
             size_t userPtrSz = 131072;
             if (self.mode == KPRebootIsolationModeAutoX420Pad ||
-                self.mode == KPRebootIsolationModeAutoX420Tail) {
+                self.mode == KPRebootIsolationModeAutoX420Tail ||
+                self.mode == KPRebootIsolationModeAutoX420Layout) {
                 afProps[(__bridge NSString *)kIOSurfaceAllocSize] = @(131072);
             } else if (self.mode == KPRebootIsolationModeAutoX420_96Pad) {
                 afProps[(__bridge NSString *)kIOSurfaceAllocSize] = @(65536);
             } else if (self.mode == KPRebootIsolationModeAutoX420_256Pad) {
                 afProps[(__bridge NSString *)kIOSurfaceAllocSize] = @(262144);
+            } else if (self.mode == KPRebootIsolationModeAutoX420_384Pad ||
+                       self.mode == KPRebootIsolationModeAutoX420_512Pad) {
+                afProps[(__bridge NSString *)kIOSurfaceAllocSize] = @(524288);
             } else if (self.mode == KPRebootIsolationModeAutoX420UserPtr) {
                 if (vm_allocate(mach_task_self(), &userPtrBuf, userPtrSz, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && userPtrBuf) {
                     memset((void *)userPtrBuf, 0x11, userPtrSz);
@@ -449,7 +494,7 @@
                             afB0 = ab[0];
                             afBEnd = ab[afSz - 1];
                             size_t numPages = (afSz + 16383) / 16384;
-                            for (size_t pg = 0; pg < numPages && pg < 16; pg++) {
+                            for (size_t pg = 0; pg < numPages && pg < 64; pg++) {
                                 size_t pStart = pg * 16384;
                                 size_t pEnd = (pStart + 16384 <= afSz) ? (pStart + 16384) : afSz;
                                 size_t pDiff = 0;
@@ -504,6 +549,56 @@
                                            (unsigned)revKr, revB0, tailHex];
                         [KPLog.shared append:tLine];
                         [report appendFormat:@"%@\n", tLine];
+                    }
+                    if (self.mode == KPRebootIsolationModeAutoX420Layout) {
+                        NSMutableArray<NSString *> *runs = [NSMutableArray array];
+                        NSMutableString *hdrHex = [NSMutableString string];
+                        NSMutableString *midHex = [NSMutableString string];
+                        NSMutableString *edgeHex = [NSMutableString string];
+                        if (IOSurfaceLock(afSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                            const uint8_t *ab = (const uint8_t *)IOSurfaceGetBaseAddress(afSurf);
+                            if (ab && afSz >= 16512) {
+                                size_t runStart = SIZE_MAX;
+                                for (size_t idx = 0; idx < afSz; idx++) {
+                                    BOOL mod = (ab[idx] != 0x11);
+                                    if (mod && runStart == SIZE_MAX) runStart = idx;
+                                    else if (!mod && runStart != SIZE_MAX) {
+                                        if (runs.count < 16) [runs addObject:[NSString stringWithFormat:@"%zu..%zu(%zu)", runStart, idx - 1, idx - runStart]];
+                                        runStart = SIZE_MAX;
+                                    }
+                                }
+                                if (runStart != SIZE_MAX && runs.count < 16) {
+                                    [runs addObject:[NSString stringWithFormat:@"%zu..%zu(%zu)", runStart, afSz - 1, afSz - runStart]];
+                                }
+                                for (size_t i = 0; i < 32; i++) [hdrHex appendFormat:@"%02x", ab[i]];
+                                for (size_t i = 8192; i < 8224; i++) [midHex appendFormat:@"%02x", ab[i]];
+                                for (size_t i = 16352; i < 16416; i++) [edgeHex appendFormat:@"%02x", ab[i]];
+                            }
+                            IOSurfaceUnlock(afSurf, kIOSurfaceLockReadOnly, NULL);
+                        }
+                        NSDictionary *piProps = @{
+                            (__bridge NSString *)kIOSurfaceWidth: @128,
+                            (__bridge NSString *)kIOSurfaceHeight: @128,
+                            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'x420'),
+                            (__bridge NSString *)kIOSurfacePlaneInfo: @[
+                                @{ (__bridge NSString *)kIOSurfacePlaneWidth: @128, (__bridge NSString *)kIOSurfacePlaneHeight: @128, (__bridge NSString *)kIOSurfacePlaneBytesPerRow: @128, (__bridge NSString *)kIOSurfacePlaneOffset: @0, (__bridge NSString *)kIOSurfacePlaneSize: @16384 },
+                                @{ (__bridge NSString *)kIOSurfacePlaneWidth: @64, (__bridge NSString *)kIOSurfacePlaneHeight: @64, (__bridge NSString *)kIOSurfacePlaneBytesPerRow: @128, (__bridge NSString *)kIOSurfacePlaneOffset: @16384, (__bridge NSString *)kIOSurfacePlaneSize: @8192 }
+                            ]
+                        };
+                        IOSurfaceRef piSurf = IOSurfaceCreate((__bridge CFDictionaryRef)piProps);
+                        size_t piSz = piSurf ? IOSurfaceGetAllocSize(piSurf) : 0;
+                        size_t piPl = piSurf ? IOSurfaceGetPlaneCount(piSurf) : 0;
+                        kern_return_t piKr = (kern_return_t)0xe00002c7;
+                        if (piSurf) {
+                            @try { piKr = fTransfer(accel, liveSurf, piSurf, NULL, NULL, NULL, NULL); }
+                            @catch (NSException *ex) { (void)ex; piKr = (kern_return_t)0xe00002bc; }
+                            CFRelease(piSurf);
+                        }
+                        NSString *lLine = [NSString stringWithFormat:@"  iosa:layout128 runs=[%@] @0=%@ @8k=%@ @16352..16415=%@ pi=(ok=%d,sz=%zu,pl=%zu,kr=0x%x)",
+                                           [runs componentsJoinedByString:@","], hdrHex, midHex, edgeHex,
+                                           piSurf != NULL, piSz, piPl, (unsigned)piKr];
+                        [KPLog.shared append:lLine];
+                        [report appendFormat:@"%@\n", lLine];
                     }
                 }
                 CFRelease(afSurf);
