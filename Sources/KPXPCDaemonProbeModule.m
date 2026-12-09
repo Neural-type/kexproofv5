@@ -3049,14 +3049,17 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                         [nsIface setClasses:nsReplyCls forSelector:listStSel2 argumentIndex:1 ofReply:YES];
                                     } @catch (NSException *exIf) { (void)exIf; }
                                 }
-                                // Test hintDocIDCreationForFileHandle: on a fresh temp file
+                                // Test hintDocIDCreationForFileHandle: on a fresh temp file (O_RDONLY + O_RDWR) + 27.3 _pathsOfAdditionsInNamespace selector check
+                                SEL pathsAddSel = NSSelectorFromString(@"_pathsOfAdditionsInNamespace:underPath:error:");
+                                BOOL hasPathsAdd = (mgr3 && [mgr3 respondsToSelector:pathsAddSel]);
                                 NSString *hintTmpP = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_hint_%d.txt", getpid()]];
                                 [@"hint_body" writeToFile:hintTmpP atomically:YES encoding:NSUTF8StringEncoding error:nil];
                                 NSFileHandle *hintFh = [NSFileHandle fileHandleForReadingAtPath:hintTmpP];
+                                NSFileHandle *hintRwFh = [NSFileHandle fileHandleForUpdatingAtPath:hintTmpP];
                                 if (hintFh && hintMd.name != NULL) {
                                     id nxHint = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
                                     [nxHint setRemoteObjectInterface:nsIface];
-                                    __block NSString *hSt = @"LIVE";
+                                    __block NSString *hSt = @"LIVE", *hRwSt = @"SKIP";
                                     dispatch_semaphore_t hSem = dispatch_semaphore_create(0);
                                     [nxHint setInterruptionHandler:^{ hSt = @"INTERRUPTED"; dispatch_semaphore_signal(hSem); }];
                                     [nxHint setInvalidationHandler:^{ hSt = @"INVALIDATED"; dispatch_semaphore_signal(hSem); }];
@@ -3068,10 +3071,30 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     ((void (*)(id, SEL, NSFileHandle *))objc_msgSend)(pHint, hintSel2, hintFh);
                                     dispatch_semaphore_wait(hSem, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC));
                                     [nxHint invalidate];
+                                    if (hintRwFh) {
+                                        id nxHintRw = [(id)[nxCls alloc] initWithMachServiceName:@"com.apple.revisiond" options:0];
+                                        [nxHintRw setRemoteObjectInterface:nsIface];
+                                        hRwSt = @"LIVE";
+                                        dispatch_semaphore_t hRwSem = dispatch_semaphore_create(0);
+                                        [nxHintRw setInterruptionHandler:^{ hRwSt = @"INTERRUPTED"; dispatch_semaphore_signal(hRwSem); }];
+                                        [nxHintRw setInvalidationHandler:^{ hRwSt = @"INVALIDATED"; dispatch_semaphore_signal(hRwSem); }];
+                                        [nxHintRw resume];
+                                        id pHintRw = [nxHintRw remoteObjectProxyWithErrorHandler:^(NSError *err) {
+                                            hRwSt = [NSString stringWithFormat:@"XPCERR(%ld)", (long)err.code];
+                                            dispatch_semaphore_signal(hRwSem);
+                                        }];
+                                        ((void (*)(id, SEL, NSFileHandle *))objc_msgSend)(pHintRw, hintSel2, hintRwFh);
+                                        dispatch_semaphore_wait(hRwSem, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC));
+                                        [nxHintRw invalidate];
+                                        [hintRwFh closeFile];
+                                    }
                                     struct stat hSt2 = {0};
                                     stat(hintTmpP.fileSystemRepresentation, &hSt2);
-                                    [report appendFormat:@"  NSXPC hintDocIDCreation: nx=%@ gen=%u flags=0x%x\n", hSt, hSt2.st_gen, hSt2.st_flags];
+                                    [report appendFormat:@"  NSXPC hintDocIDCreation: ro=%@ rw=%@ gen=%u flags=0x%x pathsAdd=%d\n",
+                                     hSt, hRwSt, hSt2.st_gen, hSt2.st_flags, (int)hasPathsAdd];
                                     [hintFh closeFile];
+                                } else {
+                                    if (hintRwFh) [hintRwFh closeFile];
                                 }
                                 [[NSFileManager defaultManager] removeItemAtPath:hintTmpP error:nil];
 

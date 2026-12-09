@@ -555,8 +555,33 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
             // 27.3b2 AppleAVE2 DPB/MCTFOutput overflow + prior stop not drained / temporal layer bounds
             OSStatus c4k = fnCompCreate(kCFAllocatorDefault, 4096, 4096, 'hvc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
+            OSStatus c4kEnc = -1;
+            if (c4k == noErr && csTmp && fnCompEncode && fnPixCreate) {
+                if (fnSetProp) {
+                    fnSetProp(csTmp, CFSTR("AllowTemporalCompression"), kCFBooleanTrue);
+                    fnSetProp(csTmp, CFSTR("MaxFrameDelayCount"), (__bridge CFTypeRef)@16);
+                    fnSetProp(csTmp, CFSTR("MaxKeyFrameInterval"), (__bridge CFTypeRef)@8);
+                }
+                CFTypeRef pb4k = NULL;
+                if (fnPixCreate(kCFAllocatorDefault, 4096, 4096, '420v', (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pb4k) == noErr && pb4k) {
+                    KPCMTime pts = { 0, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
+                    c4kEnc = fnCompEncode(csTmp, pb4k, pts, dur, NULL, NULL, NULL);
+                    if (fnCompComplete) fnCompComplete(csTmp, invT);
+                    CFRelease(pb4k);
+                }
+            }
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
             OSStatus c8kW = fnCompCreate(kCFAllocatorDefault, 8192, 16, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
+            OSStatus c8kWEnc = -1;
+            if (c8kW == noErr && csTmp && fnCompEncode && fnPixCreate) {
+                CFTypeRef pb8w = NULL;
+                if (fnPixCreate(kCFAllocatorDefault, 8192, 16, '420v', (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pb8w) == noErr && pb8w) {
+                    KPCMTime pts = { 0, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
+                    c8kWEnc = fnCompEncode(csTmp, pb8w, pts, dur, NULL, NULL, NULL);
+                    if (fnCompComplete) fnCompComplete(csTmp, invT);
+                    CFRelease(pb8w);
+                }
+            }
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
             OSStatus c8kH = fnCompCreate(kCFAllocatorDefault, 16, 8192, 'avc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
             if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
@@ -579,12 +604,13 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                 if (fnCompInv) fnCompInv(csDrain);
                 CFRelease(csDrain);
             }
-            [report appendFormat:@"  AVE2 27.3b2: 4k=%d 8kW=%d 8kH=%d undrain=(%d,enc=%d)\n",
-             (int)c4k, (int)c8kW, (int)c8kH, (int)cDrain, (int)undrainEnc];
+            [report appendFormat:@"  AVE2 27.3b2: 4k=(%d,enc=%d) 8kW=(%d,enc=%d) 8kH=%d undrain=(%d,enc=%d)\n",
+             (int)c4k, (int)c4kEnc, (int)c8kW, (int)c8kWEnc, (int)c8kH, (int)cDrain, (int)undrainEnc];
         }
 
-        // AppleAVD bounds: feed real AVE2-captured CMFormatDescriptionRef + IDR, short slice, oversized AVCC NAL len (patchSliceDataSize)
+        // AppleAVD bounds: feed real AVE2-captured CMFormatDescriptionRef + IDR, short slice, oversized AVCC NAL len, cross-codec & multi-slice (27.3b2 validateFields)
         OSStatus fmtSt = -1, decCreateSt = -1, decRealIdrSt = -1, decShortSt = -1, decOobNalSt = -1, waitSt = -1, decHevcSt = -1;
+        OSStatus decCrossA2H = -1, decCrossH2A = -1, decMultiSliceSt = -1, decStrictPropSt = -1;
         uint32_t decInfoFlags = 0;
         if (fnDecCreate) {
             CFTypeRef fmtDesc = avcCap.capturedFmt ? CFRetain(avcCap.capturedFmt) : NULL;
@@ -602,16 +628,28 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                 KPVTDecompCallbackRecord cb = { NULL, NULL };
                 decCreateSt = fnDecCreate(kCFAllocatorDefault, fmtDesc, NULL, NULL, &cb, &decSess);
                 if (decCreateSt == noErr && decSess && fnBlkCreate && fnSmpCreate && fnDecDecode) {
+                    if (fnSetProp) {
+                        decStrictPropSt = fnSetProp(decSess, CFSTR("EnableStrictBitstreamValidation"), kCFBooleanFalse);
+                    }
                     if (avcCap.capturedSample) {
                         decRealIdrSt = fnDecDecode(decSess, avcCap.capturedSample, 0, NULL, &decInfoFlags);
                     }
+                    if (hevcCap.capturedSample) {
+                        decCrossH2A = fnDecDecode(decSess, hevcCap.capturedSample, 0, NULL, &decInfoFlags);
+                    }
                     static uint8_t shortNal[] = { 0x00, 0x00, 0x00, 0x01, 0x65 };
                     static uint8_t oobNal[] = { 0x7f, 0xff, 0xff, 0xf0, 0x65, 0x88, 0x84, 0x21, 0xa0 };
-                    struct { const uint8_t *bytes; size_t len; OSStatus *outSt; } cases[2] = {
-                        { shortNal, sizeof(shortNal), &decShortSt },
-                        { oobNal, sizeof(oobNal), &decOobNalSt }
+                    static uint8_t multiNal[] = {
+                        0x00, 0x00, 0x00, 0x05, 0x65, 0x88, 0x84, 0x21, 0xa0,
+                        0x00, 0x00, 0x00, 0x05, 0x61, 0x9a, 0x11, 0x22, 0x33,
+                        0xff, 0xff, 0xff, 0xff, 0x61, 0x9a, 0x44, 0x55, 0x66
                     };
-                    for (int ci = 0; ci < 2; ci++) {
+                    struct { const uint8_t *bytes; size_t len; OSStatus *outSt; } cases[3] = {
+                        { shortNal, sizeof(shortNal), &decShortSt },
+                        { oobNal, sizeof(oobNal), &decOobNalSt },
+                        { multiNal, sizeof(multiNal), &decMultiSliceSt }
+                    };
+                    for (int ci = 0; ci < 3; ci++) {
                         CFTypeRef blk = NULL;
                         OSStatus blkSt = fnBlkCreate(kCFAllocatorDefault, (void *)cases[ci].bytes, cases[ci].len, kCFAllocatorNull, NULL, 0, cases[ci].len, 0, &blk);
                         if (blkSt == noErr && blk) {
@@ -638,6 +676,9 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                 KPVTDecompCallbackRecord hcb = { NULL, NULL };
                 if (fnDecCreate(kCFAllocatorDefault, hevcCap.capturedFmt, NULL, NULL, &hcb, &hDec) == noErr && hDec) {
                     decHevcSt = fnDecDecode(hDec, hevcCap.capturedSample, 0, NULL, NULL);
+                    if (avcCap.capturedSample) {
+                        decCrossA2H = fnDecDecode(hDec, avcCap.capturedSample, 0, NULL, NULL);
+                    }
                     if (fnDecWait) fnDecWait(hDec);
                     if (fnDecInv) fnDecInv(hDec);
                     CFRelease(hDec);
@@ -651,8 +692,8 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         [report appendFormat:@"  AVE2 enc: avc=%d hevc=%d 16=%d 65=%d 16k=%d 65k=%d prop=%d encode=%d(fl=0x%x,sz=%zu) comp=%d hevcEnc=(%d,sz=%zu) x420=%d\n",
          (int)c64, (int)cHevc, (int)c16, (int)c65, (int)c16k, (int)c65k, (int)propSt,
          (int)encSt, encFlags, capAvcBytes, (int)compSt, (int)hevcEncSt, capHevcBytes, (int)x420St];
-        [report appendFormat:@"  AVD  dec: fmt=%d create=%d idr=%d short=%d oobNal=%d hevc=%d wait=%d(fl=0x%x)\n",
-         (int)fmtSt, (int)decCreateSt, (int)decRealIdrSt, (int)decShortSt, (int)decOobNalSt, (int)decHevcSt, (int)waitSt, decInfoFlags];
+        [report appendFormat:@"  AVD  dec: fmt=%d create=%d idr=%d short=%d oobNal=%d multi=%d hevc=%d cross=(h2a=%d,a2h=%d) strict=%d wait=%d(fl=0x%x)\n",
+         (int)fmtSt, (int)decCreateSt, (int)decRealIdrSt, (int)decShortSt, (int)decOobNalSt, (int)decMultiSliceSt, (int)decHevcSt, (int)decCrossH2A, (int)decCrossA2H, (int)decStrictPropSt, (int)waitSt, decInfoFlags];
     }
 
     [report appendString:@"\nVERDICT: AUDIO_COMPRESS_AUDITED\n"];
