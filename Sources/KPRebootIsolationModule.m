@@ -172,6 +172,11 @@
                 _title = @"Iso 3e-18: x420 BPR/Width Cross";
                 _subtitle = @"Safe 128/192/256 asymmetric BPR PlaneInfo DMA span verification";
                 break;
+            case KPRebootIsolationModeAutoX420_PageBprSweep:
+                _identifier = @"v5.iso.autox420_pagebpr";
+                _title = @"Iso 3e-19: x420 Page/Tight BPR";
+                _subtitle = @"Safe bpr=64, 16KB page-boundary overrun, and PlaneWidth mismatch";
+                break;
         }
     }
     return self;
@@ -1080,6 +1085,61 @@
                     CFRelease(spSurf);
                 }
             }
+        } else if (self.mode == KPRebootIsolationModeAutoX420_PageBprSweep) {
+            struct { const char *tag; NSInteger surfW; NSInteger p0W; NSInteger h; size_t bpr; size_t p0Sz; size_t p1Off; size_t p1Sz; size_t allocSz; } pCases[3] = {
+                { "w128_bpr64",      128, 128, 128,  64,  8192, 32768,  4096, 131072 },
+                { "p0_page_edge",    128, 128, 128, 128, 16384, 32768,  8192,  65536 },
+                { "w128_pw256_mism", 128, 256, 128, 256, 32768, 65536, 16384, 131072 }
+            };
+            for (size_t ci = 0; ci < 3; ci++) {
+                [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"iosa:%s", pCases[ci].tag]];
+                NSDictionary *spProps = @{
+                    (__bridge NSString *)kIOSurfaceWidth: @(pCases[ci].surfW),
+                    (__bridge NSString *)kIOSurfaceHeight: @(pCases[ci].h),
+                    (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'x420'),
+                    (__bridge NSString *)kIOSurfaceAllocSize: @(pCases[ci].allocSz),
+                    (__bridge NSString *)kIOSurfacePlaneInfo: @[
+                        @{ (__bridge NSString *)kIOSurfacePlaneWidth: @(pCases[ci].p0W), (__bridge NSString *)kIOSurfacePlaneHeight: @(pCases[ci].h), (__bridge NSString *)kIOSurfacePlaneBytesPerRow: @(pCases[ci].bpr), (__bridge NSString *)kIOSurfacePlaneOffset: @0, (__bridge NSString *)kIOSurfacePlaneSize: @(pCases[ci].p0Sz) },
+                        @{ (__bridge NSString *)kIOSurfacePlaneWidth: @(pCases[ci].p0W / 2), (__bridge NSString *)kIOSurfacePlaneHeight: @(pCases[ci].h / 2), (__bridge NSString *)kIOSurfacePlaneBytesPerRow: @(pCases[ci].bpr), (__bridge NSString *)kIOSurfacePlaneOffset: @(pCases[ci].p1Off), (__bridge NSString *)kIOSurfacePlaneSize: @(pCases[ci].p1Sz) }
+                    ]
+                };
+                IOSurfaceRef spSurf = IOSurfaceCreate((__bridge CFDictionaryRef)spProps);
+                if (spSurf) {
+                    size_t spSz = IOSurfaceGetAllocSize(spSurf);
+                    size_t spPl = IOSurfaceGetPlaneCount(spSurf);
+                    if (IOSurfaceLock(spSurf, 0, NULL) == KERN_SUCCESS) {
+                        void *sb = IOSurfaceGetBaseAddress(spSurf);
+                        if (sb && spSz > 0) memset(sb, 0x11, spSz);
+                        IOSurfaceUnlock(spSurf, 0, NULL);
+                    }
+                    kern_return_t spKr = (kern_return_t)0xe00002c7;
+                    @try { spKr = fTransfer(accel, liveSurf, spSurf, NULL, NULL, NULL, NULL); }
+                    @catch (NSException *ex) { (void)ex; spKr = (kern_return_t)0xe00002bc; }
+                    NSArray<NSString *> *runs = @[];
+                    NSMutableString *p0Tail = [NSMutableString string];
+                    NSMutableString *p1Tail = [NSMutableString string];
+                    if (IOSurfaceLock(spSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                        const uint8_t *sb = (const uint8_t *)IOSurfaceGetBaseAddress(spSurf);
+                        if (sb && spSz > 0) {
+                            runs = [self modifiedRunsInBuffer:sb length:spSz];
+                            for (size_t ti = pCases[ci].p0Sz; ti < pCases[ci].p0Sz + 16 && ti < spSz; ti++) {
+                                [p0Tail appendFormat:@"%02x", sb[ti]];
+                            }
+                            size_t p1End = pCases[ci].p1Off + pCases[ci].p1Sz;
+                            for (size_t ti = p1End; ti < p1End + 16 && ti < spSz; ti++) {
+                                [p1Tail appendFormat:@"%02x", sb[ti]];
+                            }
+                        }
+                        IOSurfaceUnlock(spSurf, kIOSurfaceLockReadOnly, NULL);
+                    }
+                    NSString *spLine = [NSString stringWithFormat:@"  iosa:%s sz=%zu pl=%zu kr=0x%x runs=[%@] p0Tail=%@ p1Tail=%@",
+                                        pCases[ci].tag, spSz, spPl, (unsigned)spKr,
+                                        [runs componentsJoinedByString:@","], p0Tail, p1Tail];
+                    [KPLog.shared append:spLine];
+                    [report appendFormat:@"%@\n", spLine];
+                    CFRelease(spSurf);
+                }
+            }
         } else if (self.mode == KPRebootIsolationModeAutoX420_Split192AndBpr) {
             struct { const char *tag; NSInteger dim; size_t bpr; size_t p0Sz; size_t p1Off; size_t p1Sz; size_t allocSz; } s192Cases[3] = {
                 { "split192",     192, 256, 49152, 65536, 24576, 131072 },
@@ -1185,6 +1245,61 @@
                     }
                     NSString *spLine = [NSString stringWithFormat:@"  iosa:%s sz=%zu pl=%zu kr=0x%x runs=[%@] p0Tail=%@ p1Tail=%@",
                                         xCases[ci].tag, spSz, spPl, (unsigned)spKr,
+                                        [runs componentsJoinedByString:@","], p0Tail, p1Tail];
+                    [KPLog.shared append:spLine];
+                    [report appendFormat:@"%@\n", spLine];
+                    CFRelease(spSurf);
+                }
+            }
+        } else if (self.mode == KPRebootIsolationModeAutoX420_PageBprSweep) {
+            struct { const char *tag; NSInteger surfW; NSInteger p0W; NSInteger h; size_t bpr; size_t p0Sz; size_t p1Off; size_t p1Sz; size_t allocSz; } pCases[3] = {
+                { "w128_bpr64",      128, 128, 128,  64,  8192, 32768,  4096, 131072 },
+                { "p0_page_edge",    128, 128, 128, 128, 16384, 32768,  8192,  65536 },
+                { "w128_pw256_mism", 128, 256, 128, 256, 32768, 65536, 16384, 131072 }
+            };
+            for (size_t ci = 0; ci < 3; ci++) {
+                [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"iosa:%s", pCases[ci].tag]];
+                NSDictionary *spProps = @{
+                    (__bridge NSString *)kIOSurfaceWidth: @(pCases[ci].surfW),
+                    (__bridge NSString *)kIOSurfaceHeight: @(pCases[ci].h),
+                    (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'x420'),
+                    (__bridge NSString *)kIOSurfaceAllocSize: @(pCases[ci].allocSz),
+                    (__bridge NSString *)kIOSurfacePlaneInfo: @[
+                        @{ (__bridge NSString *)kIOSurfacePlaneWidth: @(pCases[ci].p0W), (__bridge NSString *)kIOSurfacePlaneHeight: @(pCases[ci].h), (__bridge NSString *)kIOSurfacePlaneBytesPerRow: @(pCases[ci].bpr), (__bridge NSString *)kIOSurfacePlaneOffset: @0, (__bridge NSString *)kIOSurfacePlaneSize: @(pCases[ci].p0Sz) },
+                        @{ (__bridge NSString *)kIOSurfacePlaneWidth: @(pCases[ci].p0W / 2), (__bridge NSString *)kIOSurfacePlaneHeight: @(pCases[ci].h / 2), (__bridge NSString *)kIOSurfacePlaneBytesPerRow: @(pCases[ci].bpr), (__bridge NSString *)kIOSurfacePlaneOffset: @(pCases[ci].p1Off), (__bridge NSString *)kIOSurfacePlaneSize: @(pCases[ci].p1Sz) }
+                    ]
+                };
+                IOSurfaceRef spSurf = IOSurfaceCreate((__bridge CFDictionaryRef)spProps);
+                if (spSurf) {
+                    size_t spSz = IOSurfaceGetAllocSize(spSurf);
+                    size_t spPl = IOSurfaceGetPlaneCount(spSurf);
+                    if (IOSurfaceLock(spSurf, 0, NULL) == KERN_SUCCESS) {
+                        void *sb = IOSurfaceGetBaseAddress(spSurf);
+                        if (sb && spSz > 0) memset(sb, 0x11, spSz);
+                        IOSurfaceUnlock(spSurf, 0, NULL);
+                    }
+                    kern_return_t spKr = (kern_return_t)0xe00002c7;
+                    @try { spKr = fTransfer(accel, liveSurf, spSurf, NULL, NULL, NULL, NULL); }
+                    @catch (NSException *ex) { (void)ex; spKr = (kern_return_t)0xe00002bc; }
+                    NSArray<NSString *> *runs = @[];
+                    NSMutableString *p0Tail = [NSMutableString string];
+                    NSMutableString *p1Tail = [NSMutableString string];
+                    if (IOSurfaceLock(spSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                        const uint8_t *sb = (const uint8_t *)IOSurfaceGetBaseAddress(spSurf);
+                        if (sb && spSz > 0) {
+                            runs = [self modifiedRunsInBuffer:sb length:spSz];
+                            for (size_t ti = pCases[ci].p0Sz; ti < pCases[ci].p0Sz + 16 && ti < spSz; ti++) {
+                                [p0Tail appendFormat:@"%02x", sb[ti]];
+                            }
+                            size_t p1End = pCases[ci].p1Off + pCases[ci].p1Sz;
+                            for (size_t ti = p1End; ti < p1End + 16 && ti < spSz; ti++) {
+                                [p1Tail appendFormat:@"%02x", sb[ti]];
+                            }
+                        }
+                        IOSurfaceUnlock(spSurf, kIOSurfaceLockReadOnly, NULL);
+                    }
+                    NSString *spLine = [NSString stringWithFormat:@"  iosa:%s sz=%zu pl=%zu kr=0x%x runs=[%@] p0Tail=%@ p1Tail=%@",
+                                        pCases[ci].tag, spSz, spPl, (unsigned)spKr,
                                         [runs componentsJoinedByString:@","], p0Tail, p1Tail];
                     [KPLog.shared append:spLine];
                     [report appendFormat:@"%@\n", spLine];
