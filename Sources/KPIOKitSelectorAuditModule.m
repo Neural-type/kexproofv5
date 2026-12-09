@@ -5370,11 +5370,22 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     size_t htpcOobAllocSz = htpcOobSurf ? IOSurfaceGetAllocSize(htpcOobSurf) : 0;
                     size_t htpcOobPlanes = htpcOobSurf ? IOSurfaceGetPlaneCount(htpcOobSurf) : 0;
                     kern_return_t htpcDstKr = (kern_return_t)0xe00002c7, htpcTrDstKr = (kern_return_t)0xe00002c7;
+                    uint8_t htpcDstB0 = 0, htpcDstB4096 = 0;
                     if (htpcOobSurf && tileDst && fTransfer) {
                         @try { htpcOobKr = fTransfer(accel, htpcOobSurf, tileDst, NULL, NULL, NULL, NULL); }
                         @catch (NSException *ex) { (void)ex; htpcOobKr = (kern_return_t)0xe00002bc; }
+                        if (IOSurfaceLock(htpcOobSurf, 0, NULL) == KERN_SUCCESS) {
+                            void *hb = IOSurfaceGetBaseAddress(htpcOobSurf);
+                            if (hb) memset(hb, 0x11, 16384);
+                            IOSurfaceUnlock(htpcOobSurf, 0, NULL);
+                        }
                         @try { htpcDstKr = fTransfer(accel, liveSurf, htpcOobSurf, NULL, NULL, NULL, NULL); }
                         @catch (NSException *ex) { (void)ex; htpcDstKr = (kern_return_t)0xe00002bc; }
+                        if (IOSurfaceLock(htpcOobSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                            const uint8_t *hb = (const uint8_t *)IOSurfaceGetBaseAddress(htpcOobSurf);
+                            if (hb) { htpcDstB0 = hb[0]; htpcDstB4096 = hb[4096]; }
+                            IOSurfaceUnlock(htpcOobSurf, kIOSurfaceLockReadOnly, NULL);
+                        }
                     } else if (!htpcOobSurf) {
                         htpcOobKr = (kern_return_t)0xe00002bd;
                     }
@@ -5596,9 +5607,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         } @catch (NSException *ex) { (void)ex; asyncFlushKr = (kern_return_t)0xe00002bc; }
                     }
                     if (tileDst) CFRelease(tileDst);
-                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x w10Oob=(sz=%zu,pl=%zu,xf=0x%x,tr=0x%x) htpcOob=(sz=%zu,pl=%zu,kr=0x%x,dst=0x%x,tr=0x%x) tileFmts=[%@] htpcMeta=0x%x yNeg=0x%x yBig=0x%x rectNeg=(0x%x,b0=0x%02x,tr=0x%x) s1Sz=(0:0x%x,16:0x%x,512:0x%x) trZero=0x%x trComm=0x%x fltScale=0x%x h64=(hi=0x%x,neg=0x%x,afl=0x%x) moreKeys=[%@] allCstrs=[%@]\n",
+                    [report appendFormat:@"  IOSA 27.3 tile/filter: w10=0x%x w10Oob=(sz=%zu,pl=%zu,xf=0x%x,tr=0x%x) htpcOob=(sz=%zu,pl=%zu,kr=0x%x,dst=0x%x[b0=0x%02x,b4k=0x%02x],tr=0x%x) tileFmts=[%@] htpcMeta=0x%x yNeg=0x%x yBig=0x%x rectNeg=(0x%x,b0=0x%02x,tr=0x%x) s1Sz=(0:0x%x,16:0x%x,512:0x%x) trZero=0x%x trComm=0x%x fltScale=0x%x h64=(hi=0x%x,neg=0x%x,afl=0x%x) moreKeys=[%@] allCstrs=[%@]\n",
                      (unsigned)w10Kr, w10TileSz, w10TilePl, (unsigned)w10TileOobKr, (unsigned)w10TrKr,
-                     htpcOobAllocSz, htpcOobPlanes, (unsigned)htpcOobKr, (unsigned)htpcDstKr, (unsigned)htpcTrDstKr,
+                     htpcOobAllocSz, htpcOobPlanes, (unsigned)htpcOobKr, (unsigned)htpcDstKr, htpcDstB0, htpcDstB4096, (unsigned)htpcTrDstKr,
                      [tileFmtHits componentsJoinedByString:@","],
                      (unsigned)htpcMetaKr,
                      (unsigned)yNegKr, (unsigned)yBigKr, (unsigned)rectNegKr, rectDstB0, (unsigned)rectTrKr,
