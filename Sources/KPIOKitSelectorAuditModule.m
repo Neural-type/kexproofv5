@@ -5166,17 +5166,15 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                     kern_return_t bk = fTransfer(burstAccel, liveSurf, burstDst, (__bridge CFDictionaryRef)@{ @"SkipAsyncCallback": @YES }, NULL, NULL, NULL);
                                     if (bk == KERN_SUCCESS) piodmaOk++; else piodmaErr++;
                                 }
-                                if (fHist) {
-                                    @try {
-                                        piodmaHistKr = fHist(burstAccel, liveSurf, (__bridge CFDictionaryRef)@{
-                                            @"HistogramBinMode": @1,
-                                            @"HistogramOffsetX": @0,
-                                            @"HistogramOffsetY": @0,
-                                            @"HistogramWidth": @0x7fffffff,
-                                            @"HistogramHeight": @64
-                                        });
-                                    } @catch (NSException *ex) { (void)ex; piodmaHistKr = (kern_return_t)0xe00002bc; }
-                                }
+                                @try {
+                                    piodmaHistKr = fTransfer(burstAccel, liveSurf, burstDst, (__bridge CFDictionaryRef)@{
+                                        @"HistogramBinMode": @1,
+                                        @"HistogramOffsetX": @0,
+                                        @"HistogramOffsetY": @0,
+                                        @"HistogramWidth": @0x7fffffff,
+                                        @"HistogramHeight": @64
+                                    }, NULL, NULL, NULL);
+                                } @catch (NSException *ex) { (void)ex; piodmaHistKr = (kern_return_t)0xe00002bc; }
                                 CFRelease(burstDst);
                             }
                             CFRelease(burstAccel);

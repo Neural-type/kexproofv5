@@ -1986,7 +1986,8 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                         // CVE-2026-112487 staging ACL + _XXXXXX clone + decmpfs copyfile-hardlink audit (app-owned files only)
                                         [KPLog.shared append:@"[xpc.daemons] GS stagingAclCopy start"];
                                         int aclSetRc = -1, aclSetErr = 0, aclGotCnt = -1;
-                                        int stgRaceWon = 0, stgTmpUid = -1, stgOpenWrOk = 0, stgCopyMod = 0, stgCopyUid = -1;
+                                        __block int stgRaceWon = 0, stgTmpUid = -1, stgOpenWrOk = 0;
+                                        int stgCopyMod = 0, stgCopyUid = -1;
                                         NSString *stgCopyBody = @"";
                                         {
                                             typedef int (*KPMbrUidFn)(uid_t, uuid_t);
