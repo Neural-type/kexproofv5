@@ -8,7 +8,10 @@ typedef NS_ENUM(NSInteger, KPRebootIsolationMode) {
     KPRebootIsolationModeAutoA420 = 4,
     KPRebootIsolationModeAutoW10 = 5,
     KPRebootIsolationModeAutoX420 = 6,
-    KPRebootIsolationModePosY = 7
+    KPRebootIsolationModePosY = 7,
+    KPRebootIsolationModeAutoX420Geom = 8,
+    KPRebootIsolationModeAutoX420_64 = 9,
+    KPRebootIsolationModeAutoX420Pad = 10
 };
 
 @interface KPRebootIsolationModule : NSObject <KPTestModule>

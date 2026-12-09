@@ -76,6 +76,21 @@
                 _title = @"Iso 4: IOSA posY";
                 _subtitle = @"Isolated SourceRect/DestRect Y=16 H=64 check (64x64 BGRA)";
                 break;
+            case KPRebootIsolationModeAutoX420Geom:
+                _identifier = @"v5.iso.autox420geom";
+                _title = @"Iso 3e-0: x420 128 Geom";
+                _subtitle = @"Safe read-only 128x128 x420 auto-tile geometry dump (no transfer)";
+                break;
+            case KPRebootIsolationModeAutoX420_64:
+                _identifier = @"v5.iso.autox420_64";
+                _title = @"Iso 3e-1: x420 64 Auto";
+                _subtitle = @"Isolated 64x64 x420 auto-tile geometry + transfer";
+                break;
+            case KPRebootIsolationModeAutoX420Pad:
+                _identifier = @"v5.iso.autox420pad";
+                _title = @"Iso 3e-2: x420 128 Pad";
+                _subtitle = @"Isolated 128x128 x420 auto-tile with padded AllocSize (128KB)";
+                break;
         }
     }
     return self;
@@ -301,20 +316,35 @@
                    self.mode == KPRebootIsolationModeAuto422 ||
                    self.mode == KPRebootIsolationModeAutoA420 ||
                    self.mode == KPRebootIsolationModeAutoW10 ||
-                   self.mode == KPRebootIsolationModeAutoX420) {
+                   self.mode == KPRebootIsolationModeAutoX420 ||
+                   self.mode == KPRebootIsolationModeAutoX420Geom ||
+                   self.mode == KPRebootIsolationModeAutoX420_64 ||
+                   self.mode == KPRebootIsolationModeAutoX420Pad) {
             uint32_t af = '&420';
             if (self.mode == KPRebootIsolationModeAuto422) af = '&422';
             else if (self.mode == KPRebootIsolationModeAutoA420) af = 'a420';
             else if (self.mode == KPRebootIsolationModeAutoW10) af = '&w10';
-            else if (self.mode == KPRebootIsolationModeAutoX420) af = 'x420';
-            NSString *fmtName = [NSString stringWithFormat:@"%c%c%c%c",
-                                 (char)(af >> 24), (char)(af >> 16), (char)(af >> 8), (char)af];
+            else if (self.mode == KPRebootIsolationModeAutoX420 ||
+                     self.mode == KPRebootIsolationModeAutoX420Geom ||
+                     self.mode == KPRebootIsolationModeAutoX420_64 ||
+                     self.mode == KPRebootIsolationModeAutoX420Pad) af = 'x420';
+            NSInteger dim = (self.mode == KPRebootIsolationModeAutoX420_64) ? 64 : 128;
+            BOOL skipTransfer = (self.mode == KPRebootIsolationModeAutoX420Geom);
+            NSString *fmtName = [NSString stringWithFormat:@"%c%c%c%c_%ld%s",
+                                 (char)(af >> 24), (char)(af >> 16), (char)(af >> 8), (char)af,
+                                 (long)dim,
+                                 (self.mode == KPRebootIsolationModeAutoX420Pad) ? "_pad" :
+                                 (skipTransfer ? "_geom" : "")];
             [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"iosa:autoTile:%@:create", fmtName]];
-            IOSurfaceRef afSurf = IOSurfaceCreate((__bridge CFDictionaryRef)@{
-                (__bridge NSString *)kIOSurfaceWidth: @128,
-                (__bridge NSString *)kIOSurfaceHeight: @128,
+            NSMutableDictionary *afProps = [NSMutableDictionary dictionaryWithDictionary:@{
+                (__bridge NSString *)kIOSurfaceWidth: @(dim),
+                (__bridge NSString *)kIOSurfaceHeight: @(dim),
                 (__bridge NSString *)kIOSurfacePixelFormat: @(af)
-            });
+            }];
+            if (self.mode == KPRebootIsolationModeAutoX420Pad) {
+                afProps[(__bridge NSString *)kIOSurfaceAllocSize] = @(131072);
+            }
+            IOSurfaceRef afSurf = IOSurfaceCreate((__bridge CFDictionaryRef)afProps);
             NSString *aLine = nil;
             if (afSurf) {
                 size_t afSz = IOSurfaceGetAllocSize(afSurf);
@@ -339,32 +369,38 @@
                 if (allVals) CFRelease(allVals);
                 valsDesc = [[valsDesc stringByReplacingOccurrencesOfString:@"\n" withString:@" "]
                             stringByReplacingOccurrencesOfString:@"    " withString:@" "];
-                if (valsDesc.length > 360) valsDesc = [valsDesc substringToIndex:360];
+                size_t maxValsLen = skipTransfer ? 1400 : 360;
+                if (valsDesc.length > maxValsLen) valsDesc = [valsDesc substringToIndex:maxValsLen];
                 NSString *preGeom = [NSString stringWithFormat:@"  iosa:autoTile:%@ preTransfer sz=%zu pl=%zu planes=[%@] vals=%@",
                                      fmtName, afSz, afPl, [plDesc componentsJoinedByString:@","], valsDesc];
                 [KPLog.shared append:preGeom];
                 [report appendFormat:@"%@\n", preGeom];
 
-                if (IOSurfaceLock(afSurf, 0, NULL) == KERN_SUCCESS) {
-                    void *ab = IOSurfaceGetBaseAddress(afSurf);
-                    if (ab && afSz > 0) memset(ab, 0x11, afSz);
-                    IOSurfaceUnlock(afSurf, 0, NULL);
-                }
-                [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"iosa:autoTile:%@:transfer", fmtName]];
-                kern_return_t afKr = (kern_return_t)0xe00002c7;
-                @try { afKr = fTransfer(accel, liveSurf, afSurf, NULL, NULL, NULL, NULL); }
-                @catch (NSException *ex) { (void)ex; afKr = (kern_return_t)0xe00002bc; }
-                uint8_t afB0 = 0, afBEnd = 0;
-                if (IOSurfaceLock(afSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
-                    const uint8_t *ab = (const uint8_t *)IOSurfaceGetBaseAddress(afSurf);
-                    if (ab && afSz > 0) {
-                        afB0 = ab[0];
-                        afBEnd = ab[afSz - 1];
+                if (skipTransfer) {
+                    aLine = [NSString stringWithFormat:@"  iosa:autoTile:%@ -> GEOM_ONLY(sz=%zu,pl=%zu)",
+                             fmtName, afSz, afPl];
+                } else {
+                    if (IOSurfaceLock(afSurf, 0, NULL) == KERN_SUCCESS) {
+                        void *ab = IOSurfaceGetBaseAddress(afSurf);
+                        if (ab && afSz > 0) memset(ab, 0x11, afSz);
+                        IOSurfaceUnlock(afSurf, 0, NULL);
                     }
-                    IOSurfaceUnlock(afSurf, kIOSurfaceLockReadOnly, NULL);
+                    [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"iosa:autoTile:%@:transfer", fmtName]];
+                    kern_return_t afKr = (kern_return_t)0xe00002c7;
+                    @try { afKr = fTransfer(accel, liveSurf, afSurf, NULL, NULL, NULL, NULL); }
+                    @catch (NSException *ex) { (void)ex; afKr = (kern_return_t)0xe00002bc; }
+                    uint8_t afB0 = 0, afBEnd = 0;
+                    if (IOSurfaceLock(afSurf, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                        const uint8_t *ab = (const uint8_t *)IOSurfaceGetBaseAddress(afSurf);
+                        if (ab && afSz > 0) {
+                            afB0 = ab[0];
+                            afBEnd = ab[afSz - 1];
+                        }
+                        IOSurfaceUnlock(afSurf, kIOSurfaceLockReadOnly, NULL);
+                    }
+                    aLine = [NSString stringWithFormat:@"  iosa:autoTile:%@ -> sz=%zu pl=%zu kr=0x%x b0=0x%02x bEnd=0x%02x",
+                             fmtName, afSz, afPl, (unsigned)afKr, afB0, afBEnd];
                 }
-                aLine = [NSString stringWithFormat:@"  iosa:autoTile:%@ -> sz=%zu pl=%zu kr=0x%x b0=0x%02x bEnd=0x%02x",
-                         fmtName, afSz, afPl, (unsigned)afKr, afB0, afBEnd];
                 CFRelease(afSurf);
             } else {
                 aLine = [NSString stringWithFormat:@"  iosa:autoTile:%@ -> nil", fmtName];
