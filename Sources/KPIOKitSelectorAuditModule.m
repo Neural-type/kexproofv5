@@ -5078,6 +5078,17 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         uint32_t hHdr[4] = { 0, 4096, 0x10000000U, 0 };
                         memcpy(huge, hHdr, sizeof(hHdr));
                         [commArray addObject:@{ @"label": @"oobOut4k", @"val": @[ [NSData dataWithBytes:huge length:sizeof(huge)] ] }];
+                        // 27.3b1 Comm API canonical multi-slot & HCU entry bounds
+                        uint8_t slot0[256] = {0}, slot1[256] = {0};
+                        uint32_t hcu0[4] = { 0x48435500U, 16, 0, 0 };
+                        uint32_t hcu1[4] = { 1, 256, 0, 0 };
+                        memcpy(slot0, hcu0, sizeof(hcu0));
+                        memcpy(slot1, hcu1, sizeof(hcu1));
+                        [commArray addObject:@{ @"label": @"twoSlot256", @"val": @[ [NSData dataWithBytes:slot0 length:sizeof(slot0)], [NSData dataWithBytes:slot1 length:sizeof(slot1)] ] }];
+                        uint8_t hcuTail[256] = {0};
+                        uint32_t hcuBad[4] = { 2, 0x2000, 0, 0 };
+                        memcpy(hcuTail, hcuBad, sizeof(hcuBad));
+                        [commArray addObject:@{ @"label": @"hcuOobSz", @"val": @[ [NSData dataWithBytes:hcuTail length:sizeof(hcuTail)] ] }];
                     }
                     for (NSDictionary *ec in commArray) {
                         @try {

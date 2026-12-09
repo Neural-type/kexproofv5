@@ -1913,6 +1913,7 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             ssize_t dc3rRd = -1; int dc3rErr = 0; uint8_t dc3rB0 = 0;
                             ssize_t dc3vRd = -1; int dc3vErr = 0; uint8_t dc3vB0 = 0;
                             ssize_t dc4vRd = -1; int dc4vErr = 0; uint8_t dc4vB0 = 0;
+                            ssize_t dc4misRd = -1; int dc4misErr = 0; uint8_t dc4misB0 = 0;
                             uint8_t dc4MapB0 = 0; int dc4MapOk = 0;
                             if (dcFd >= 0) {
                                 uint8_t decmpHdr[24] = {
@@ -2013,54 +2014,84 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                             close(v3Fd);
                                             unlink(dc3Path.fileSystemRepresentation);
                                         }
-                                        // Type 4: 16B decmpfs header + ResourceFork zlib chunk table
-                                        int v4Fd = open(dc3Path.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
-                                        if (v4Fd >= 0) {
-                                            uint8_t hdr4[16];
-                                            memcpy(hdr4 + 0, "fpmc", 4);
-                                            uint32_t t4 = 4U;
-                                            memcpy(hdr4 + 4, &t4, 4);
-                                            memcpy(hdr4 + 8, &uncompSz, 8);
-                                            size_t rsrcSz = 256 + 4 + 8 + cmpLen + 50;
-                                            uint8_t *rsrc = (uint8_t *)calloc(1, rsrcSz);
-                                            if (rsrc) {
-                                                uint32_t dataOffBE = htonl(256);
-                                                uint32_t mapOffBE = htonl((uint32_t)(256 + 4 + 8 + cmpLen));
-                                                uint32_t dataLenBE = htonl((uint32_t)(8 + cmpLen));
-                                                uint32_t mapLenBE = htonl(50);
-                                                memcpy(rsrc + 0, &dataOffBE, 4);
-                                                memcpy(rsrc + 4, &mapOffBE, 4);
-                                                memcpy(rsrc + 8, &dataLenBE, 4);
-                                                memcpy(rsrc + 12, &mapLenBE, 4);
-                                                uint32_t recLenBE = htonl((uint32_t)(4 + 8 + cmpLen));
-                                                memcpy(rsrc + 256, &recLenBE, 4);
-                                                uint32_t nBlkLE = 1, offLE = 0x0c, lenLE = (uint32_t)cmpLen;
-                                                memcpy(rsrc + 260, &nBlkLE, 4);
-                                                memcpy(rsrc + 264, &offLE, 4);
-                                                memcpy(rsrc + 268, &lenLE, 4);
-                                                memcpy(rsrc + 272, cmpBuf + 16, cmpLen);
-                                                if (fsetxattr(v4Fd, "com.apple.decmpfs", hdr4, sizeof(hdr4), 0, 0) == 0 &&
-                                                    fsetxattr(v4Fd, "com.apple.ResourceFork", rsrc, rsrcSz, 0, 0) == 0) {
-                                                    chflags(dc3Path.fileSystemRepresentation, 0x00000020U);
-                                                    int vr4 = open(dc3Path.fileSystemRepresentation, O_RDONLY);
-                                                    if (vr4 >= 0) {
-                                                        errno = 0;
-                                                        dc4vRd = pread(vr4, &dc4vB0, 1, 0);
-                                                        dc4vErr = (dc4vRd >= 0) ? 0 : errno;
-                                                        void *v4m = mmap(NULL, sizeof(rawBlk), PROT_READ, MAP_PRIVATE, vr4, 0);
-                                                        if (v4m != MAP_FAILED) {
-                                                            dc4MapOk = 1;
-                                                            dc4MapB0 = ((const uint8_t *)v4m)[0];
-                                                            munmap(v4m, sizeof(rawBlk));
+                                        // Type 4: 16B decmpfs header + valid ResourceFork ('cmpf' id=1) zlib chunk table + mismatched uncompSz probe
+                                        for (int t4Mode = 0; t4Mode < 2; t4Mode++) {
+                                            int v4Fd = open(dc3Path.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
+                                            if (v4Fd >= 0) {
+                                                uint64_t claimSz = (t4Mode == 0) ? uncompSz : (uint64_t)(sizeof(rawBlk) * 4);
+                                                uint8_t hdr4[16];
+                                                memcpy(hdr4 + 0, "fpmc", 4);
+                                                uint32_t t4 = 4U;
+                                                memcpy(hdr4 + 4, &t4, 4);
+                                                memcpy(hdr4 + 8, &claimSz, 8);
+                                                uint32_t dataRecLen = (uint32_t)(8 + cmpLen);
+                                                uint32_t dataTotalLen = 4U + dataRecLen;
+                                                size_t mapOff = 256 + dataTotalLen;
+                                                size_t rsrcSz = mapOff + 50;
+                                                uint8_t *rsrc = (uint8_t *)calloc(1, rsrcSz);
+                                                if (rsrc) {
+                                                    uint32_t dataOffBE = htonl(256);
+                                                    uint32_t mapOffBE = htonl((uint32_t)mapOff);
+                                                    uint32_t dataLenBE = htonl(dataTotalLen);
+                                                    uint32_t mapLenBE = htonl(50);
+                                                    memcpy(rsrc + 0, &dataOffBE, 4);
+                                                    memcpy(rsrc + 4, &mapOffBE, 4);
+                                                    memcpy(rsrc + 8, &dataLenBE, 4);
+                                                    memcpy(rsrc + 12, &mapLenBE, 4);
+                                                    uint32_t recLenBE = htonl(dataRecLen);
+                                                    memcpy(rsrc + 256, &recLenBE, 4);
+                                                    uint32_t nBlkLE = 1, offLE = 0x0c, lenLE = (uint32_t)cmpLen;
+                                                    memcpy(rsrc + 260, &nBlkLE, 4);
+                                                    memcpy(rsrc + 264, &offLE, 4);
+                                                    memcpy(rsrc + 268, &lenLE, 4);
+                                                    memcpy(rsrc + 272, cmpBuf + 16, cmpLen);
+                                                    uint8_t *rmap = rsrc + mapOff;
+                                                    memcpy(rmap, rsrc, 16);
+                                                    uint16_t typeOffBE = htons(28);
+                                                    uint16_t nameOffBE = htons(50);
+                                                    uint16_t zero16 = 0;
+                                                    uint16_t refOffBE = htons(10);
+                                                    uint16_t resIdBE = htons(1);
+                                                    uint16_t noNameBE = htons(0xffff);
+                                                    memcpy(rmap + 24, &typeOffBE, 2);
+                                                    memcpy(rmap + 26, &nameOffBE, 2);
+                                                    memcpy(rmap + 28, &zero16, 2);
+                                                    memcpy(rmap + 30, "cmpf", 4);
+                                                    memcpy(rmap + 34, &zero16, 2);
+                                                    memcpy(rmap + 36, &refOffBE, 2);
+                                                    memcpy(rmap + 38, &resIdBE, 2);
+                                                    memcpy(rmap + 40, &noNameBE, 2);
+                                                    if (fsetxattr(v4Fd, "com.apple.decmpfs", hdr4, sizeof(hdr4), 0, 0) == 0 &&
+                                                        fsetxattr(v4Fd, "com.apple.ResourceFork", rsrc, rsrcSz, 0, 0) == 0) {
+                                                        chflags(dc3Path.fileSystemRepresentation, 0x00000020U);
+                                                        int vr4 = open(dc3Path.fileSystemRepresentation, O_RDONLY);
+                                                        if (vr4 >= 0) {
+                                                            errno = 0;
+                                                            if (t4Mode == 0) {
+                                                                dc4vRd = pread(vr4, &dc4vB0, 1, 0);
+                                                                dc4vErr = (dc4vRd >= 0) ? 0 : errno;
+                                                                void *v4m = mmap(NULL, sizeof(rawBlk), PROT_READ, MAP_PRIVATE, vr4, 0);
+                                                                if (v4m != MAP_FAILED) {
+                                                                    dc4MapOk = 1;
+                                                                    dc4MapB0 = ((const uint8_t *)v4m)[0];
+                                                                    munmap(v4m, sizeof(rawBlk));
+                                                                }
+                                                            } else {
+                                                                dc4misRd = pread(vr4, &dc4misB0, 1, 0);
+                                                                dc4misErr = (dc4misRd >= 0) ? 0 : errno;
+                                                            }
+                                                            close(vr4);
+                                                        } else {
+                                                            if (t4Mode == 0) dc4vErr = errno;
+                                                            else dc4misErr = errno;
                                                         }
-                                                        close(vr4);
-                                                    } else { dc4vErr = errno; }
-                                                    chflags(dc3Path.fileSystemRepresentation, 0);
+                                                        chflags(dc3Path.fileSystemRepresentation, 0);
+                                                    }
+                                                    free(rsrc);
                                                 }
-                                                free(rsrc);
+                                                close(v4Fd);
+                                                unlink(dc3Path.fileSystemRepresentation);
                                             }
-                                            close(v4Fd);
-                                            unlink(dc3Path.fileSystemRepresentation);
                                         }
                                     }
                                     free(cmpBuf);
@@ -2070,9 +2101,9 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             NSString *fpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_fsfp_%d.bin", getpid()]];
                             int fpW = open(fpPath.fileSystemRepresentation, O_RDWR | O_CREAT | O_TRUNC, 0600);
                             int fpTrRc = -1, fpAdvRc = -1, fpAdvErr = 0, fpMsRc = -1, fpMsErr = 0;
-                            kern_return_t fpRemKr = KERN_INVALID_ARGUMENT, fpRd1 = KERN_INVALID_ARGUMENT, fpRd2 = KERN_INVALID_ARGUMENT;
+                            kern_return_t fpRemKr = KERN_INVALID_ARGUMENT, fpRd1 = KERN_INVALID_ARGUMENT, fpRd2 = KERN_INVALID_ARGUMENT, fpWr1 = KERN_INVALID_ARGUMENT;
                             uint8_t fpB1 = 0, fpB2 = 0;
-                            int fpSurf1 = 0, fpSurf2 = 0;
+                            int fpSurf1 = 0, fpSurf2 = 0, fpSurfW = 0;
                             if (fpW >= 0) {
                                 fcntl(fpW, F_NOCACHE, 1);
                                 uint8_t *fpBuf = (uint8_t *)malloc(ps * 2);
@@ -2115,7 +2146,20 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                                 (__bridge NSString *)kIOSurfaceAllocSize: @(ps)
                                             });
                                             if (s2) { fpSurf2 = 1; CFRelease(s2); }
+                                            if (vm_protect(mach_task_self(), fpRem + ps, ps, FALSE, VM_PROT_READ | VM_PROT_WRITE) == KERN_SUCCESS) {
+                                                uint8_t wb = 0x7a;
+                                                fpWr1 = vm_write(mach_task_self(), fpRem + ps, (vm_offset_t)&wb, 1);
+                                            }
                                             vm_deallocate(mach_task_self(), fpRem, ps * 4);
+                                        }
+                                        void *fpMapW = mmap(NULL, ps * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE, fpR, 0);
+                                        if (fpMapW != MAP_FAILED) {
+                                            IOSurfaceRef sw = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                                                @"IOSurfaceAddress": @((uint64_t)((uintptr_t)fpMapW + ps)),
+                                                (__bridge NSString *)kIOSurfaceAllocSize: @(ps)
+                                            });
+                                            if (sw) { fpSurfW = 1; CFRelease(sw); }
+                                            munmap(fpMapW, ps * 2);
                                         }
                                         munmap(fpMap, ps * 4);
                                     }
@@ -2124,12 +2168,13 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                 if (fpRW >= 0) close(fpRW);
                                 unlink(fpPath.fileSystemRepresentation);
                             }
-                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) t3z=%zd(%d,0x%02x) t3r=%zd(%d,0x%02x) t3v=%zd(%d,0x%02x) t4v=%zd(%d,0x%02x,m=%d:0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d) p2=(0x%x:0x%02x,s=%d)\n",
+                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) t3z=%zd(%d,0x%02x) t3r=%zd(%d,0x%02x) t3v=%zd(%d,0x%02x) t4v=%zd(%d,0x%02x,m=%d:0x%02x) t4mis=%zd(%d,0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d,w=0x%x) p2=(0x%x:0x%02x,s=%d,sw=%d)\n",
                              dcXaRc, dcXaErr, dcChfRc, dcChfErr, dcRd, dcRdErr, dcB0,
                              dc3zRd, dc3zErr, dc3zB0, dc3rRd, dc3rErr, dc3rB0,
                              dc3vRd, dc3vErr, dc3vB0, dc4vRd, dc4vErr, dc4vB0, dc4MapOk, dc4MapB0,
+                             dc4misRd, dc4misErr, dc4misB0,
                              fpRemKr, fpTrRc, fpAdvRc, fpAdvErr, fpMsRc, fpMsErr,
-                             fpRd1, fpB1, fpSurf1, fpRd2, fpB2, fpSurf2];
+                             fpRd1, fpB1, fpSurf1, fpWr1, fpRd2, fpB2, fpSurf2, fpSurfW];
                         }
                     }
                 }

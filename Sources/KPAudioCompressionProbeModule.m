@@ -604,8 +604,28 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                 if (fnCompInv) fnCompInv(csDrain);
                 CFRelease(csDrain);
             }
-            [report appendFormat:@"  AVE2 27.3b2: 4k=(%d,enc=%d) 8kW=(%d,enc=%d) 8kH=%d undrain=(%d,enc=%d)\n",
-             (int)c4k, (int)c4kEnc, (int)c8kW, (int)c8kWEnc, (int)c8kH, (int)cDrain, (int)undrainEnc];
+            // 27.3b2 AppleAVE2 x420 10-bit 4096x4096 + non-contiguous PTS / frame-number bounds
+            OSStatus c4k10 = fnCompCreate(kCFAllocatorDefault, 4096, 4096, 'hvc1', NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csTmp);
+            OSStatus c4k10Enc = -1, cNonContig = -1;
+            if (c4k10 == noErr && csTmp && fnCompEncode && fnPixCreate) {
+                if (fnSetProp) {
+                    fnSetProp(csTmp, CFSTR("RealTime"), kCFBooleanFalse);
+                    fnSetProp(csTmp, CFSTR("AllowTemporalCompression"), kCFBooleanTrue);
+                    fnSetProp(csTmp, CFSTR("MaxFrameDelayCount"), (__bridge CFTypeRef)@32);
+                }
+                CFTypeRef pb10k = NULL;
+                if (fnPixCreate(kCFAllocatorDefault, 4096, 4096, 'x420', (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pb10k) == noErr && pb10k) {
+                    KPCMTime p0 = { 0, 30, 1, 0 }, pBad = { 100000, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
+                    c4k10Enc = fnCompEncode(csTmp, pb10k, p0, dur, NULL, NULL, NULL);
+                    cNonContig = fnCompEncode(csTmp, pb10k, pBad, dur, NULL, NULL, NULL);
+                    if (fnCompComplete) fnCompComplete(csTmp, invT);
+                    CFRelease(pb10k);
+                }
+            }
+            if (csTmp) { if (fnCompInv) fnCompInv(csTmp); CFRelease(csTmp); csTmp = NULL; }
+            [report appendFormat:@"  AVE2 27.3b2: 4k=(%d,enc=%d) 8kW=(%d,enc=%d) 8kH=%d undrain=(%d,enc=%d) x420_4k=(%d,%d,nc=%d)\n",
+             (int)c4k, (int)c4kEnc, (int)c8kW, (int)c8kWEnc, (int)c8kH, (int)cDrain, (int)undrainEnc,
+             (int)c4k10, (int)c4k10Enc, (int)cNonContig];
         }
 
         // AppleAVD bounds: feed real AVE2-captured CMFormatDescriptionRef + IDR, short slice, oversized AVCC NAL len, cross-codec & multi-slice (27.3b2 validateFields)
