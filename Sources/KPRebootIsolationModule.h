@@ -29,7 +29,8 @@ typedef NS_ENUM(NSInteger, KPRebootIsolationMode) {
     KPRebootIsolationModeAutoX420_Split192AndBpr = 25,
     KPRebootIsolationModeAutoX420_BprWidthCross = 26,
     KPRebootIsolationModeAutoX420_PageBprSweep = 27,
-    KPRebootIsolationModeAutoX420_SurfPlaneBounds = 28
+    KPRebootIsolationModeAutoX420_SurfPlaneBounds = 28,
+    KPRebootIsolationModeAutoX420_AllocTransform = 29
 };
 
 @interface KPRebootIsolationModule : NSObject <KPTestModule>
