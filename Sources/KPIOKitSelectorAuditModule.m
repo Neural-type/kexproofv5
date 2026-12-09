@@ -5016,8 +5016,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                      iosaOk, iosaErr, (unsigned)iosaFirstErr,
                      (unsigned)diagPreKr, diagPreW0, (unsigned)diagPostKr, diagPostW0];
                     // Probe 27.3b1 validateBufferRegions & HDREnable bounds via TransformSurface / TransferSurface
-                    typedef kern_return_t (*KPIOSATransformFn)(CFTypeRef, IOSurfaceRef, IOSurfaceRef, CFDictionaryRef, void *, void *, void *, void *);
-                    KPIOSATransformFn fTransform = (KPIOSATransformFn)dlsym(iosaFw, "IOSurfaceAcceleratorTransformSurface");
                     NSDictionary *odd420Props = @{
                         (__bridge NSString *)kIOSurfaceWidth: @63,
                         (__bridge NSString *)kIOSurfaceHeight: @63,
