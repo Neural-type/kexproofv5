@@ -870,6 +870,7 @@
                                         kern_return_t fbKr = io->callMethod(evConn, 4, &fbIn, 1, NULL, 0, NULL, NULL, evLuBuf, &fbSz);
                                         if (fbKr == KERN_SUCCESS) {
                                             if (evFbSidFirst == 0) evFbSidFirst = fbSid;
+                                            evLuRetryOk++;
                                             CFRelease(evRSurf);
                                             evRSurf = fbSurf;
                                             evRSid = fbSid;
