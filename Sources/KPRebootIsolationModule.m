@@ -1,7 +1,7 @@
 #import "KPRebootIsolationModule.h"
 #import "KPLog.h"
 #import "KPSoftSymbols.h"
-#import <IOSurface/IOSurface.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <UIKit/UIKit.h>
 #import <arpa/inet.h>
 #import <dlfcn.h>
