@@ -2449,7 +2449,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             }
                                             // v5.0.116-121: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; } n2uCases[15] = {
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; } n2uCases[16] = {
                                                     { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
                                                     { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
                                                     { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO },
@@ -2464,9 +2464,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     { "n1_uf_dst", YES, NO, YES, YES, YES, NO, NO, NO, YES, NO, NO },
                                                     { "n2_dc_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, NO },
                                                     { "n2_dc_ro", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, YES },
-                                                    { "n2_xa_stg", NO, NO, NO, YES, YES, YES, NO, YES, NO, YES, NO }
+                                                    { "n2_xa_stg", NO, NO, NO, YES, YES, YES, NO, YES, NO, YES, NO },
+                                                    { "n2_dc_fresh", YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO }
                                                 };
-                                                for (int ci = 0; ci < 15; ci++) {
+                                                for (int ci = 0; ci < 16; ci++) {
                                                     [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"xpc:rev:%s", n2uCases[ci].tag]];
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
@@ -2479,9 +2480,16 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         truncate(uSrc.fileSystemRepresentation, 0);
                                                     }
                                                     [@"CANARY_N2UF_ORIG" writeToFile:uCan atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                                                    int selfTruncErr = -1;
                                                     if (n2uCases[ci].roCan) {
                                                         chmod(uCan.fileSystemRepresentation, 0444);
+                                                        errno = 0;
+                                                        int tFd = open(uCan.fileSystemRepresentation, O_WRONLY | O_TRUNC);
+                                                        selfTruncErr = (tFd >= 0) ? 0 : errno;
+                                                        if (tFd >= 0) close(tFd);
                                                     }
+                                                    struct stat preCanSt = {0};
+                                                    stat(uCan.fileSystemRepresentation, &preCanSt);
                                                     unlink(uAli.fileSystemRepresentation);
                                                     unlink(uDst.fileSystemRepresentation);
                                                     int aliRc = n2uCases[ci].noAli ? 0 : link(uSrc.fileSystemRepresentation, uAli.fileSystemRepresentation);
@@ -2549,11 +2557,24 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     int sameIno = (canStRc == 0 && dstLs == 0 && uSt.st_ino == dstSt.st_ino) ? 1 : 0;
                                                     int addLs = (![uAddPath isEqualToString:@"nil"]) ? lstat(uAddPath.fileSystemRepresentation, &addSt) : -1;
                                                     ssize_t canXaSz = listxattr(uCan.fileSystemRepresentation, NULL, 0, XATTR_NOFOLLOW);
+                                                    NSMutableArray<NSString *> *canXaNames = [NSMutableArray array];
+                                                    if (canXaSz > 0 && canXaSz <= 1024) {
+                                                        char xaList[1024] = {0};
+                                                        ssize_t gotXa = listxattr(uCan.fileSystemRepresentation, xaList, sizeof(xaList), XATTR_NOFOLLOW);
+                                                        for (ssize_t xi = 0; xi < gotXa; ) {
+                                                            size_t nlen = strnlen(xaList + xi, (size_t)(gotXa - xi));
+                                                            if (nlen == 0) break;
+                                                            [canXaNames addObject:[NSString stringWithUTF8String:xaList + xi]];
+                                                            xi += (ssize_t)nlen + 1;
+                                                        }
+                                                    }
+                                                    int canSameIno = (canStRc == 0 && preCanSt.st_ino != 0 && uSt.st_ino == preCanSt.st_ino) ? 1 : 0;
                                                     NSString *uBody = [NSString stringWithContentsOfFile:uCan encoding:NSUTF8StringEncoding error:nil];
-                                                    [cfWriteHits addObject:[NSString stringWithFormat:@"%s=(a=%d,d=%d,xa=%d,cf=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,m=0%o,cxa=%zd,dls=%d:%d,als=%d:%lld:0x%x,add=%@,b=%@)",
+                                                    [cfWriteHits addObject:[NSString stringWithFormat:@"%s=(a=%d,d=%d,xa=%d,cf=%d,ok=%d,e=%@,uid=%d,sz=%lld,nl=%u,m=0%o,cIno=%d,se=%d,cxa=%zd:[%@],dls=%d:%d,als=%d:%lld:0x%x,add=%@,b=%@)",
                                                                             n2uCases[ci].tag, aliRc, dstRc, xaRc, chfRc, uOk, uErr,
-                                                                            (int)uSt.st_uid, (long long)uSt.st_size, (unsigned)uSt.st_nlink, (unsigned)(uSt.st_mode & 0777), canXaSz, dstLs, sameIno,
-                                                                            addLs, (long long)addSt.st_size, (unsigned)addSt.st_flags, uAddPath, uBody ?: @"nil"]];
+                                                                            (int)uSt.st_uid, (long long)uSt.st_size, (unsigned)uSt.st_nlink, (unsigned)(uSt.st_mode & 0777),
+                                                                            canSameIno, selfTruncErr, canXaSz, [canXaNames componentsJoinedByString:@","],
+                                                                            dstLs, sameIno, addLs, (long long)addSt.st_size, (unsigned)addSt.st_flags, uAddPath, uBody ?: @"nil"]];
                                                     if (n2uCases[ci].roCan) {
                                                         chmod(uCan.fileSystemRepresentation, 0644);
                                                     }

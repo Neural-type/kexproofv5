@@ -2237,7 +2237,9 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                             int fpSurf1 = 0, fpSurf2 = 0, fpSurfW = 0;
                             int fpMadv = -1, fpMadvErr = 0;
                             kern_return_t fpSwLk = KERN_INVALID_ARGUMENT, fpSwRd = KERN_INVALID_ARGUMENT, fpSwWr = KERN_INVALID_ARGUMENT;
-                            uint8_t fpSwB0 = 0;
+                            kern_return_t fpSwMapKr = KERN_INVALID_ARGUMENT, fpSwMapRd = KERN_INVALID_ARGUMENT;
+                            uint8_t fpSwB0 = 0, fpSwMapB0 = 0;
+                            mach_port_t fpSwPort = MACH_PORT_NULL;
                             size_t fpSwSz = 0;
                             kern_return_t fpSwRegKr = KERN_INVALID_ARGUMENT, fpMwRegKr = KERN_INVALID_ARGUMENT, fpPostMwRegKr = KERN_INVALID_ARGUMENT;
                             vm_size_t fpSwRegSz = 0, fpMwRegSz = 0, fpPostMwRegSz = 0; vm_prot_t fpSwCur = 0, fpSwMax = 0;
@@ -2335,6 +2337,29 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                                     } else { fpSwNull = 1; }
                                                     IOSurfaceUnlock(sw, 0, NULL);
                                                 }
+                                                fpSwPort = IOSurfaceCreateMachPort(sw);
+                                                if (fpSwPort != MACH_PORT_NULL) {
+                                                    IOSurfaceRef swFromPort = IOSurfaceLookupFromMachPort(fpSwPort);
+                                                    if (swFromPort) {
+                                                        vm_address_t mpAddr = 0;
+                                                        vm_prot_t mpCur = 0, mpMax = 0;
+                                                        if (IOSurfaceLock(swFromPort, kIOSurfaceLockReadOnly, NULL) == KERN_SUCCESS) {
+                                                            void *pBase = IOSurfaceGetBaseAddress(swFromPort);
+                                                            if (pBase) {
+                                                                fpSwMapKr = vm_remap(mach_task_self(), &mpAddr, ps, 0, VM_FLAGS_ANYWHERE,
+                                                                                     mach_task_self(), (vm_address_t)pBase, FALSE, &mpCur, &mpMax, VM_INHERIT_NONE);
+                                                                if (fpSwMapKr == KERN_SUCCESS && mpAddr) {
+                                                                    vm_size_t gmp = 0;
+                                                                    fpSwMapRd = vm_read_overwrite(mach_task_self(), mpAddr, 1, (vm_address_t)&fpSwMapB0, &gmp);
+                                                                    vm_deallocate(mach_task_self(), mpAddr, ps);
+                                                                }
+                                                            }
+                                                            IOSurfaceUnlock(swFromPort, kIOSurfaceLockReadOnly, NULL);
+                                                        }
+                                                        CFRelease(swFromPort);
+                                                    }
+                                                    mach_port_deallocate(mach_task_self(), fpSwPort);
+                                                }
                                                 CFRelease(sw);
                                             }
                                             munmap(fpMapW, ps * 2);
@@ -2346,7 +2371,7 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                                 if (fpRW >= 0) close(fpRW);
                                 unlink(fpPath.fileSystemRepresentation);
                             }
-                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) t3z=%zd(%d,0x%02x) t3r=%zd(%d,0x%02x) t3v=%zd(%d,0x%02x) t3short=(rd=%zd,e=%d,b0=0x%02x,b16=0x%02x,nz=%d,aa=%d) t4=(%d,%d,%d,g=%zd/%zd,f=0x%x,m=0x%x/t=%u,op=%d) t4v=%zd(%d,0x%02x,m=%d:0x%02x) t4raw=%zd(%d,0x%02x) t4id0=%zd(%d,0x%02x) t4off0=%zd(%d,0x%02x) t4_64k=%zd(%d,0x%02x) t4_fch=%zd(%d,0x%02x) t4mis=%zd(%d,0x%02x) t4huge=%zd(%d,0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d,w=0x%x) p2=(0x%x:0x%02x,s=%d,mw=0x%x:0x%02x,mwReg=0x%x:0x%zx:same=%d:gap=%lld,postMw=0x%x:0x%zx:same=%d,sw=%d:id=%u,va=%d,sz=%zu,reg=0x%x:0x%zx:%x/%x:same=%d:gap=%lld:nul=%d,ma=%d/%d,lk=0x%x,rd=0x%x:0x%02x,wr=0x%x)\n",
+                            [report appendFormat:@"  decmpfsZlib(27.2): xattr=%d(%d) chflags=%d(%d) rd=%zd(%d,0x%02x) t3z=%zd(%d,0x%02x) t3r=%zd(%d,0x%02x) t3v=%zd(%d,0x%02x) t3short=(rd=%zd,e=%d,b0=0x%02x,b16=0x%02x,nz=%d,aa=%d) t4=(%d,%d,%d,g=%zd/%zd,f=0x%x,m=0x%x/t=%u,op=%d) t4v=%zd(%d,0x%02x,m=%d:0x%02x) t4raw=%zd(%d,0x%02x) t4id0=%zd(%d,0x%02x) t4off0=%zd(%d,0x%02x) t4_64k=%zd(%d,0x%02x) t4_fch=%zd(%d,0x%02x) t4mis=%zd(%d,0x%02x) t4huge=%zd(%d,0x%02x) | fileSnapFaultPage(27.3): rem=0x%x tr=%d radv=%d(%d) ms=%d(%d) p1=(0x%x:0x%02x,s=%d,w=0x%x) p2=(0x%x:0x%02x,s=%d,mw=0x%x:0x%02x,mwReg=0x%x:0x%zx:same=%d:gap=%lld,postMw=0x%x:0x%zx:same=%d,sw=%d:id=%u,va=%d,sz=%zu,reg=0x%x:0x%zx:%x/%x:same=%d:gap=%lld:nul=%d,ma=%d/%d,lk=0x%x,rd=0x%x:0x%02x,wr=0x%x,mp=%d:rm=0x%x:rd=0x%x:0x%02x)\n",
                              dcXaRc, dcXaErr, dcChfRc, dcChfErr, dcRd, dcRdErr, dcB0,
                              dc3zRd, dc3zErr, dc3zB0, dc3rRd, dc3rErr, dc3rB0,
                              dc3vRd, dc3vErr, dc3vB0,
@@ -2362,7 +2387,8 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                              fpPostMwRegKr, (size_t)fpPostMwRegSz, fpPostMwSame,
                              fpSurfW, fpSwId, fpSameVa, fpSwSz,
                              fpSwRegKr, (size_t)fpSwRegSz, (unsigned)fpSwCur, (unsigned)fpSwMax, fpSwSame, fpSwGap, fpSwNull,
-                             fpMadv, fpMadvErr, fpSwLk, fpSwRd, fpSwB0, fpSwWr];
+                             fpMadv, fpMadvErr, fpSwLk, fpSwRd, fpSwB0, fpSwWr,
+                             fpSwPort != MACH_PORT_NULL, fpSwMapKr, fpSwMapRd, fpSwMapB0];
                         }
                     }
                 }

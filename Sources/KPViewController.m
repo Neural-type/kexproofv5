@@ -133,7 +133,10 @@
         [[KPAudioCompressionProbeModule alloc] init],
         [[KPANEInterfaceProbeModule alloc] init],
         [[KPKernelMitigationProbeModule alloc] init],
-        [[KPRebootIsolationModule alloc] init],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeDecmpfs],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeX420Lrg],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoTile],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModePosY],
     ];
     NSMutableArray<NSMutableArray<id<KPTestModule>> *> *groups = [NSMutableArray array];
     for (NSUInteger index = 0; index < self.sectionTitles.count; index++) {
