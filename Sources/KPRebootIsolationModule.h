@@ -35,7 +35,8 @@ typedef NS_ENUM(NSInteger, KPRebootIsolationMode) {
     KPRebootIsolationModeAutoX420_DmaWriteOrder = 31,
     KPRebootIsolationModeAutoX420_HeightSwapProt = 32,
     KPRebootIsolationModeAutoX420_PostProtBoundary = 33,
-    KPRebootIsolationModeAutoX420_MinHeightAndStride = 34
+    KPRebootIsolationModeAutoX420_MinHeightAndStride = 34,
+    KPRebootIsolationModeAutoX420_StrideAndAlias = 35
 };
 
 @interface KPRebootIsolationModule : NSObject <KPTestModule>
