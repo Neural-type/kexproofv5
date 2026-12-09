@@ -2945,7 +2945,10 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
                 if (gRem == KERN_SUCCESS && gr) vm_deallocate(mach_task_self(), gr, 16384);
                 errno = 0; gMsync = msync((void *)(uintptr_t)gpuVa, 16384, MS_INVALIDATE); gMsyncE = gMsync == 0 ? 0 : errno;
                 vm_protect(mach_task_self(), gpuVa, 16384, FALSE, VM_PROT_READ | VM_PROT_WRITE);
-                errno = 0; gMadvCan = madvise((void *)(uintptr_t)gpuVa, 16384, MADV_FREE_CAN_REUSE); gMadvCanE = gMadvCan == 0 ? 0 : errno;
+#ifndef MADV_FREE_REUSE
+#define MADV_FREE_REUSE 8
+#endif
+                errno = 0; gMadvCan = madvise((void *)(uintptr_t)gpuVa, 16384, MADV_FREE_REUSE); gMadvCanE = gMadvCan == 0 ? 0 : errno;
             }
             gpuQ = nil;
             gpuBuf = nil;
@@ -2958,7 +2961,7 @@ __attribute__((noinline)) static void KPMitigationTextAnchor(void) {}
             if (vm_allocate(mach_task_self(), &skVa, 65536, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && skVa) {
                 memset((void *)(uintptr_t)skVa, 0x33, 65536);
                 int skReus = madvise((void *)(uintptr_t)skVa, 65536, MADV_FREE_REUSABLE);
-                int skCan = madvise((void *)(uintptr_t)(skVa + 16384), 16384, MADV_FREE_CAN_REUSE);
+                int skCan = madvise((void *)(uintptr_t)(skVa + 16384), 16384, MADV_FREE_REUSE);
                 kern_return_t skInh = vm_inherit(mach_task_self(), skVa, 65536, VM_INHERIT_COPY);
                 vm_address_t ra = skVa; vm_size_t rs = 0; natural_t depth = 1;
                 struct vm_region_submap_info_64 sinfo; mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;

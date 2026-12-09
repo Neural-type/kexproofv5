@@ -2660,7 +2660,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     NSString *symDocPath = [cacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_symdoc_%d", getpid()]];
                                     [[NSFileManager defaultManager] removeItemAtPath:symDocPath error:nil];
                                     int mkSymRc = symlink("/etc/hosts", symDocPath.fileSystemRepresentation);
-                                    NSString *symOpenRes = @"SKIP";
+                                    __block NSString *symOpenRes = @"SKIP";
                                     if (mkSymRc == 0) {
                                         int symFd = open(symDocPath.fileSystemRepresentation, O_RDONLY | O_SYMLINK);
                                         if (symFd >= 0) {
