@@ -2451,52 +2451,55 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             }
                                             // v5.0.116-125: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs/raw variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; } n2uCases[36] = {
-                                                    { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2uf0", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2nodst", YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2uf_stg", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO },
-                                                    { "n2dc_nodst", NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_nodst", NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO },
-                                                    { "n2t4_nodst", YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO },
-                                                    { "n2_same_stg", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO },
-                                                    { "n2_decmp_only", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, NO },
-                                                    { "n1_uf_dst", YES, NO, YES, YES, YES, NO, NO, NO, YES, NO, NO },
-                                                    { "n2_dc_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, NO },
-                                                    { "n2_dc_ro", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, YES },
-                                                    { "n2_xa_stg", NO, NO, NO, YES, YES, YES, NO, YES, NO, YES, NO },
-                                                    { "n2_dc_fresh", YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO },
-                                                    { "n2_dc_ro_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES },
-                                                    { "n2_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES },
-                                                    { "n2_dc_raw_nodst", NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_raw_ro", NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES },
-                                                    { "n2_dc_raw_rw", NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_zlib_ro", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES },
-                                                    { "n2_dc_z_nodst", YES, NO, YES, NO, YES, NO, NO, YES, NO, NO, NO },
-                                                    { "n2_plain_ro_data", NO, NO, NO, YES, YES, YES, NO, YES, NO, NO, YES },
-                                                    { "n2_plain_rw", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO },
-                                                    { "n1_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, YES, NO, YES },
-                                                    { "n2_dc_t3_rw", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t4_ro", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, YES },
-                                                    { "n2_dc_sym_ro", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, YES },
-                                                    { "n2_dc_raw_nodst_ro", NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, YES },
-                                                    { "n2_dc_sym_tmp_ro", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES },
-                                                    { "n2_dc_sym_stg_rw", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, NO },
-                                                    { "n2_dc_sym_uf_ro", YES, YES, NO, YES, YES, NO, NO, NO, NO, NO, YES },
-                                                    { "n2_dc_t4_valid_ro", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, YES },
-                                                    { "n2_dc_t3_tmp_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES },
-                                                    { "n2_dc_tmp_rw", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO }
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; } n2uCases[38] = {
+                                                    { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2uf0", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2nodst", YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2uf_stg", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2dc_nodst", NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_nodst", NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2t4_nodst", YES, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_same_stg", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_decmp_only", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO },
+                                                    { "n1_uf_dst", YES, NO, YES, YES, YES, NO, NO, NO, YES, NO, NO, NO, NO },
+                                                    { "n2_dc_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_ro", YES, NO, YES, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO },
+                                                    { "n2_xa_stg", NO, NO, NO, YES, YES, YES, NO, YES, NO, YES, NO, NO, NO },
+                                                    { "n2_dc_fresh", YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_ro_data", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_raw_nodst", NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_raw_ro", NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_raw_rw", NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_zlib_ro", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_z_nodst", YES, NO, YES, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO },
+                                                    { "n2_plain_ro_data", NO, NO, NO, YES, YES, YES, NO, YES, NO, NO, YES, NO, NO },
+                                                    { "n2_plain_rw", NO, NO, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n1_dc_tmp_ro", YES, NO, NO, YES, NO, NO, NO, YES, YES, NO, YES, NO, NO },
+                                                    { "n2_dc_t3_rw", YES, NO, YES, YES, YES, NO, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t4_ro", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_sym_ro", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_raw_nodst_ro", NO, NO, YES, NO, YES, NO, NO, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_sym_tmp_ro", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_sym_stg_rw", YES, YES, NO, YES, YES, NO, NO, YES, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_sym_uf_ro", YES, YES, NO, YES, YES, NO, NO, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_t4_valid_ro", YES, NO, YES, YES, YES, NO, YES, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_t3_tmp_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, NO },
+                                                    { "n2_dc_tmp_rw", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_app_ro", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, YES, NO },
+                                                    { "n2_dc_t3_xattr", YES, NO, YES, YES, NO, NO, NO, NO, NO, NO, YES, NO, YES }
                                                 };
-                                                for (int ci = 0; ci < 36; ci++) {
+                                                NSString *docsDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: NSTemporaryDirectory();
+                                                for (int ci = 0; ci < 38; ci++) {
                                                     [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"xpc:rev:%s", n2uCases[ci].tag]];
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
                                                     NSString *uDst = [uSrc stringByAppendingString:@"_XXXXXX"];
                                                     NSString *uCan = n2uCases[ci].sameDirCan
                                                         ? [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_can.txt", n2uCases[ci].tag]]
-                                                        : [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_can_%d.txt", n2uCases[ci].tag, getpid()]];
+                                                        : [(n2uCases[ci].docsCan ? docsDir : NSTemporaryDirectory()) stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_can_%d.txt", n2uCases[ci].tag, getpid()]];
                                                     [@"N2UF_DISK_ORIG" writeToFile:uSrc atomically:YES encoding:NSUTF8StringEncoding error:nil];
                                                     if (n2uCases[ci].truncZero) {
                                                         truncate(uSrc.fileSystemRepresentation, 0);
@@ -2587,6 +2590,10 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                                 0x34,0x34,0x03,0x00,0x26,0x82,0x04,0x67
                                                             };
                                                             xaRc = setxattr(uSrc.fileSystemRepresentation, "com.apple.decmpfs", decZlib, sizeof(decZlib), 0, 0);
+                                                            if (n2uCases[ci].extraXa) {
+                                                                const char *exVal = "KP5_XATTR_VAL";
+                                                                setxattr(uSrc.fileSystemRepresentation, "user.kp5_test", exVal, strlen(exVal), 0, 0);
+                                                            }
                                                             if (!n2uCases[ci].skipChf) chfRc = chflags(uSrc.fileSystemRepresentation, UF_COMPRESSED);
                                                         }
                                                     }

@@ -25,7 +25,8 @@ typedef NS_ENUM(NSInteger, KPRebootIsolationMode) {
     KPRebootIsolationModeAutoX420_192Tail = 21,
     KPRebootIsolationModeAutoX420_256PlaneInfo = 22,
     KPRebootIsolationModeAutoX420_192_320PlaneInfo = 23,
-    KPRebootIsolationModeAutoX420_SplitPlaneInfo = 24
+    KPRebootIsolationModeAutoX420_SplitPlaneInfo = 24,
+    KPRebootIsolationModeAutoX420_Split192AndBpr = 25
 };
 
 @interface KPRebootIsolationModule : NSObject <KPTestModule>
