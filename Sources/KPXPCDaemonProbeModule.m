@@ -3100,8 +3100,12 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                     symlink(symDocReal.fileSystemRepresentation, symDocLink.fileSystemRepresentation);
                                     SEL permMgrSel = NSSelectorFromString(@"permanentStorageForItemAtURL:allocateIfNone:error:");
                                     NSError *symDocErr = nil;
-                                    id symDocStore = (mgr2 && [mgr2 respondsToSelector:permMgrSel]) ?
-                                        ((id (*)(id, SEL, NSURL *, BOOL, NSError **))objc_msgSend)(mgr2, permMgrSel, [NSURL fileURLWithPath:symDocLink], YES, &symDocErr) : nil;
+                                    Class symMgrCls = NSClassFromString(@"GSStorageManager");
+                                    SEL symMgrSel = NSSelectorFromString(@"manager");
+                                    id symMgr = (symMgrCls && [symMgrCls respondsToSelector:symMgrSel]) ?
+                                        ((id (*)(id, SEL))objc_msgSend)(symMgrCls, symMgrSel) : nil;
+                                    id symDocStore = (symMgr && [symMgr respondsToSelector:permMgrSel]) ?
+                                        ((id (*)(id, SEL, NSURL *, BOOL, NSError **))objc_msgSend)(symMgr, permMgrSel, [NSURL fileURLWithPath:symDocLink], YES, &symDocErr) : nil;
                                     [report appendFormat:@"  GS tmpAclSym(112487): tmpAcl=%d(%d) extDir=(prep=%d,cr=%d,open=%d/%d,url=%@) symDoc=(store=%d,err=%@)\n",
                                      tmpAclRc, tmpAclErr, extDirPrepOk, extDirCrOk, extDirOpen, extDirOpenErr,
                                      extDirUrlStr.lastPathComponent ?: @"nil",
