@@ -188,7 +188,7 @@ static NSString *KPSBVerdict(int rc) {
                     io->objectRelease(curSvc);
                     continue;
                 }
-                [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"sb:p4:%@", clsName]];
+
                 NSMutableArray<NSString *> *okTypes = [NSMutableArray array];
                 kern_return_t firstKr = KERN_FAILURE;
                 for (uint32_t t = 0; t <= 4; t++) {
@@ -222,7 +222,7 @@ static NSString *KPSBVerdict(int rc) {
                 io->objectRelease(curSvc);
             }
             io->objectRelease(iter);
-            [KPLog.shared setBreadcrumb:@"module:v5.sandbox.surface:phase5"];
+
             [report appendFormat:@"  scanned=%lu unique=%lu open_classes=%lu deny(2c7=%lu,2e2=%lu,oth=%lu)\n",
              (unsigned long)totalObjs, (unsigned long)uniqueCls, (unsigned long)openClasses.count,
              (unsigned long)deny2c7, (unsigned long)deny2e2, (unsigned long)denyOth];

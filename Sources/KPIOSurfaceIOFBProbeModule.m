@@ -689,7 +689,6 @@
                             }
                         }
                         // Check port limits attribute & kernel object metadata on evOut0 (avoid raw mach_msg send which raises EXC_GUARD)
-                        [KPLog.shared append:@"[iosurface.iofb] sel35 metadata/lifecycle start"];
                         kern_return_t evAttrKr = KERN_FAILURE, evKoKr = KERN_NOT_SUPPORTED;
                         mach_port_msgcount_t evQLim = 0;
                         unsigned int evKoType = 0, evKoAddr = 0;
@@ -834,7 +833,6 @@
                         if (pcSurf) CFRelease(pcSurf);
                         // Race sel=35 (create/copy surface event Mach port) vs IOServiceClose across 0..10us
                         // Diagnostic: track sid values and test props vs global + lock on sel=4 failure
-                        [KPLog.shared append:@"[iosurface.iofb] sel35 race start"];
                         NSMutableDictionary *evRProps = [props mutableCopy];
                         evRProps[@"IOSurfaceIsGlobal"] = @YES;
                         int evRaceOk = 0, evRaceInv = 0, evRaceOth = 0, evLuOk = 0, evRaceKo = 0, evCreateNull = 0;
@@ -1182,29 +1180,22 @@
             if (p2 && CFGetTypeID(p2) == CFStringGetTypeID()) bundleId = [(__bridge NSString *)p2 copy];
             if (p2) CFRelease(p2);
         }
-        [report appendFormat:@"  %-24s svcClass=%@ bundle=%@\n",
-         targets[i].svc, svcClass ?: @"<none>", bundleId ?: @"<none>"];
+        NSMutableArray<NSString *> *openTypes = [NSMutableArray array];
+        kern_return_t firstDeny = KERN_SUCCESS;
         for (uint32_t t = 0; t <= targets[i].maxType; t++) {
             kp_io_connect_t conn = 0;
             kern_return_t kr = io->serviceOpen(svc, mach_task_self(), t, &conn);
             if (kr == KERN_SUCCESS && conn != 0) {
-                NSString *ucClass = KPCopyIOObjectClassName(io, conn);
-                kern_return_t mkr = 0;
-                uint32_t outCnt = 4;
-                if (t == 0 && io->callMethod) {
-                    uint64_t outVals[4] = {0};
-                    mkr = io->callMethod(conn, 0, NULL, 0, NULL, 0, outVals, &outCnt, NULL, NULL);
-                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x uc=%@ sel[0]=0x%x(out=%u)\n",
-                     t, conn, ucClass ?: @"<none>", mkr, outCnt];
-                } else {
-                    [report appendFormat:@"    type=%u OPEN_OK conn=0x%x uc=%@\n",
-                     t, conn, ucClass ?: @"<none>"];
-                }
+                [openTypes addObject:[NSString stringWithFormat:@"%u", t]];
                 io->serviceClose(conn);
-            } else if (t == 0 || kr != (kern_return_t)0xe00002c7) {
-                [report appendFormat:@"    type=%u kr=0x%x\n", t, kr];
+            } else if (t == 0) {
+                firstDeny = kr;
             }
         }
+        [report appendFormat:@"  %-24s svcClass=%@ open=[%@] deny0=0x%x\n",
+         targets[i].svc, svcClass ?: @"<none>",
+         openTypes.count ? [openTypes componentsJoinedByString:@","] : @"none",
+         (unsigned)firstDeny];
         io->objectRelease(svc);
     }
 
@@ -1456,48 +1447,95 @@
                             [foundSwapSyms addObject:[NSString stringWithUTF8String:extraSwapSyms[si] + 21]];
                         }
                     }
-                    // Safe fbC swap-selector sweep using a live swapBegin id and 1..4 scalars / 32..512B structs
+                    // Safe fbC swap-selector sweep using a live swapBegin id (1..6 scalars, 16..4096B structs) + IOMFB metadata & ARM64 selector decode
+                    typedef kern_return_t (*kp_iomfb_get_id_fn)(void *, uint32_t *);
+                    typedef kern_return_t (*kp_iomfb_get_svc_fn)(void *, uint32_t *);
+                    typedef kern_return_t (*kp_iomfb_get_layer_surf_fn)(void *, int, IOSurfaceRef *);
+                    kp_iomfb_get_id_fn fGetID = (kp_iomfb_get_id_fn)dlsym(iomfbFw, "IOMobileFramebufferGetID");
+                    kp_iomfb_get_svc_fn fGetSvc = (kp_iomfb_get_svc_fn)dlsym(iomfbFw, "IOMobileFramebufferGetServiceObject");
+                    kp_iomfb_get_layer_surf_fn fGetDefSurf = (kp_iomfb_get_layer_surf_fn)dlsym(iomfbFw, "IOMobileFramebufferGetLayerDefaultSurface");
+                    uint32_t fbIdVal = 0, fbSvcObj = 0;
+                    IOSurfaceRef defSurf = NULL;
+                    kern_return_t fbIdKr = (mainKr == KERN_SUCCESS && mainDisp && fGetID) ? fGetID(mainDisp, &fbIdVal) : (kern_return_t)0xe00002bd;
+                    kern_return_t fbSvcKr = (mainKr == KERN_SUCCESS && mainDisp && fGetSvc) ? fGetSvc(mainDisp, &fbSvcObj) : (kern_return_t)0xe00002bd;
+                    kern_return_t fbDefKr = (mainKr == KERN_SUCCESS && mainDisp && fGetDefSurf) ? fGetDefSurf(mainDisp, 0, &defSurf) : (kern_return_t)0xe00002bd;
+                    if (defSurf) CFRelease(defSurf);
+
+                    const char *inspectSyms[] = {
+                        "IOMobileFramebufferSwapBegin", "IOMobileFramebufferSwapEnd", "IOMobileFramebufferSwapCancel",
+                        "IOMobileFramebufferSwapSetLayer", "IOMobileFramebufferSwapSetBlit", "IOMobileFramebufferSwapDirtyRegion",
+                        "IOMobileFramebufferSwapWait", "IOMobileFramebufferSwapSetColorMatrix", "IOMobileFramebufferSwapSignal"
+                    };
+                    NSMutableArray<NSString *> *decodedSels = [NSMutableArray array];
+                    for (size_t ii = 0; ii < sizeof(inspectSyms) / sizeof(inspectSyms[0]); ii++) {
+                        void *symPtr = dlsym(iomfbFw, inspectSyms[ii]);
+                        if (!symPtr) continue;
+                        uint32_t insns[24] = {0};
+                        vm_size_t gotBytes = 0;
+                        if (vm_read_overwrite(mach_task_self(), (vm_address_t)symPtr, sizeof(insns), (vm_address_t)insns, &gotBytes) == KERN_SUCCESS && gotBytes >= 16) {
+                            NSMutableArray<NSString *> *imms = [NSMutableArray array];
+                            for (size_t k = 0; k < gotBytes / 4; k++) {
+                                uint32_t ins = insns[k];
+                                if ((ins & 0xFFE0001F) == 0x52800001) { // MOVZ W1, #imm
+                                    [imms addObject:[NSString stringWithFormat:@"w1=%u", (ins >> 5) & 0xFFFF]];
+                                } else if ((ins & 0xFFE0001F) == 0x52800002) { // MOVZ W2, #imm
+                                    [imms addObject:[NSString stringWithFormat:@"w2=%u", (ins >> 5) & 0xFFFF]];
+                                }
+                            }
+                            [decodedSels addObject:[NSString stringWithFormat:@"%s(%@)",
+                                                    inspectSyms[ii] + 21, imms.count ? [imms componentsJoinedByString:@","] : @"branch"]];
+                        } else {
+                            [decodedSels addObject:[NSString stringWithFormat:@"%s(unreadable)", inspectSyms[ii] + 21]];
+                        }
+                    }
+
                     uint32_t swId3 = 0;
                     kern_return_t sbKr3 = (mainKr == KERN_SUCCESS && mainDisp && fSwapBegin) ? fSwapBegin(mainDisp, &swId3) : (kern_return_t)0xe00002bd;
                     NSMutableArray<NSString *> *swapSelHits = [NSMutableArray array];
                     if (sbKr3 == KERN_SUCCESS) {
-                        uint8_t stZero[512] = {0};
-                        const size_t stLens[] = { 32, 64, 128, 256, 512 };
-                        for (uint32_t sel = 0; sel <= 110 && swapSelHits.count < 32; sel++) {
-                            if (sel == 4 || sel == 7 || sel == 8 || sel == 18 || sel == 25 || sel == 72 || sel == 77 || sel == 80 || sel == 82 || sel == 91 || sel == 92 || sel == 98) continue;
-                            uint64_t scIn[4] = { (uint64_t)swId3, 0, 0, 0 };
-                            uint64_t scOut[4] = {0};
-                            uint32_t oc = 4;
-                            kern_return_t kr1 = io->callMethod(fbC, sel, scIn, 1, NULL, 0, scOut, &oc, NULL, NULL);
-                            if (kr1 != (kern_return_t)0xe00002c2 && kr1 != (kern_return_t)0xe00002c7) {
-                                [swapSelHits addObject:[NSString stringWithFormat:@"%u(1sc)=0x%x(oc=%u)", sel, (unsigned)kr1, oc]];
-                                continue;
-                            }
-                            oc = 4;
-                            kern_return_t kr2 = io->callMethod(fbC, sel, scIn, 2, NULL, 0, scOut, &oc, NULL, NULL);
-                            if (kr2 != (kern_return_t)0xe00002c2 && kr2 != (kern_return_t)0xe00002c7) {
-                                [swapSelHits addObject:[NSString stringWithFormat:@"%u(2sc)=0x%x(oc=%u)", sel, (unsigned)kr2, oc]];
-                                continue;
-                            }
-                            for (size_t li = 0; li < sizeof(stLens) / sizeof(stLens[0]); li++) {
-                                uint32_t *sp32 = (uint32_t *)stZero;
-                                sp32[0] = swId3;
-                                sp32[1] = 0;
-                                uint8_t stOut[128] = {0};
-                                size_t stOutSz = sizeof(stOut);
-                                kern_return_t krs = io->callMethod(fbC, sel, NULL, 0, stZero, stLens[li], NULL, NULL, stOut, &stOutSz);
-                                if (krs != (kern_return_t)0xe00002c2 && krs != (kern_return_t)0xe00002c7) {
-                                    [swapSelHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(o=%zu)", sel, stLens[li], (unsigned)krs, stOutSz]];
-                                    break;
+                        uint8_t *stZero = (uint8_t *)calloc(1, 4096);
+                        const size_t stLens[] = { 16, 32, 64, 128, 256, 512, 768, 1024, 2048, 4096 };
+                        if (stZero) {
+                            for (uint32_t sel = 0; sel <= 110 && swapSelHits.count < 48; sel++) {
+                                if (sel == 4 || sel == 7 || sel == 8 || sel == 18 || sel == 25 || sel == 72 || sel == 77 || sel == 80 || sel == 82 || sel == 91 || sel == 92 || sel == 98) continue;
+                                BOOL hit = NO;
+                                for (uint32_t scN = 1; scN <= 6; scN++) {
+                                    uint64_t scIn[6] = { (uint64_t)swId3, 0, 0, 0, 0, 0 };
+                                    uint64_t scOut[4] = {0};
+                                    uint32_t oc = 4;
+                                    kern_return_t krN = io->callMethod(fbC, sel, scIn, scN, NULL, 0, scOut, &oc, NULL, NULL);
+                                    if (krN != (kern_return_t)0xe00002c2 && krN != (kern_return_t)0xe00002c7) {
+                                        [swapSelHits addObject:[NSString stringWithFormat:@"%u(%usc)=0x%x(oc=%u)", sel, scN, (unsigned)krN, oc]];
+                                        hit = YES;
+                                        break;
+                                    }
+                                }
+                                if (hit) continue;
+                                for (size_t li = 0; li < sizeof(stLens) / sizeof(stLens[0]); li++) {
+                                    memset(stZero, 0, stLens[li]);
+                                    uint32_t *sp32 = (uint32_t *)stZero;
+                                    sp32[0] = swId3;
+                                    sp32[1] = 0;
+                                    uint8_t stOut[128] = {0};
+                                    size_t stOutSz = sizeof(stOut);
+                                    kern_return_t krs = io->callMethod(fbC, sel, NULL, 0, stZero, stLens[li], NULL, NULL, stOut, &stOutSz);
+                                    if (krs != (kern_return_t)0xe00002c2 && krs != (kern_return_t)0xe00002c7) {
+                                        [swapSelHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(o=%zu)", sel, stLens[li], (unsigned)krs, stOutSz]];
+                                        break;
+                                    }
                                 }
                             }
+                            free(stZero);
                         }
                         if (fSwapCancel) fSwapCancel(mainDisp, swId3);
                         else if (fSwapEnd) fSwapEnd(mainDisp, swId3);
                     }
-                    [report appendFormat:@"  IOMFB swap_extra: syms=[%@] fbSels=[%@]\n",
-                     foundSwapSyms.count ? [foundSwapSyms componentsJoinedByString:@","] : @"none",
+                    [report appendFormat:@"  IOMFB swap_v5: id=(0x%x:%u) svc=(0x%x:0x%x) defSurf=0x%x(%p) insns=[%@] fbSels=[%@]\n",
+                     (unsigned)fbIdKr, fbIdVal, (unsigned)fbSvcKr, fbSvcObj, (unsigned)fbDefKr, defSurf,
+                     decodedSels.count ? [decodedSels componentsJoinedByString:@","] : @"none",
                      swapSelHits.count ? [swapSelHits componentsJoinedByString:@","] : @"none"];
+                    [report appendFormat:@"  IOMFB swap_extra: syms=[%@]\n",
+                     foundSwapSyms.count ? [foundSwapSyms componentsJoinedByString:@","] : @"none"];
                 }
 
                 io->serviceClose(fbC);

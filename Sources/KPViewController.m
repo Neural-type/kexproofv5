@@ -2,15 +2,11 @@
 #import "KPDeviceInfoModule.h"
 #import "KPResourceLoaderModule.h"
 #import "KPEntitlementSandboxModule.h"
-#import "KPContainerBoundaryModule.h"
 #import "KPXPCDaemonProbeModule.h"
-#import "KPAppIntentsAuditModule.h"
 #import "KPIOSurfaceIOFBProbeModule.h"
 #import "KPIOKitSelectorAuditModule.h"
 #import "KPAudioCompressionProbeModule.h"
-#import "KPANEInterfaceProbeModule.h"
 #import "KPKernelMitigationProbeModule.h"
-#import "KPRebootIsolationModule.h"
 #import "KPLog.h"
 #import "KPLogTerminalView.h"
 #import "KPLogViewController.h"
@@ -125,79 +121,11 @@
         [[KPDeviceInfoModule alloc] init],
         [[KPResourceLoaderModule alloc] init],
         [[KPEntitlementSandboxModule alloc] init],
-        [[KPContainerBoundaryModule alloc] init],
         [[KPXPCDaemonProbeModule alloc] init],
-        [[KPAppIntentsAuditModule alloc] init],
         [[KPIOSurfaceIOFBProbeModule alloc] init],
         [[KPIOKitSelectorAuditModule alloc] init],
         [[KPAudioCompressionProbeModule alloc] init],
-        [[KPANEInterfaceProbeModule alloc] init],
         [[KPKernelMitigationProbeModule alloc] init],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeDecmpfs],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeX420Lrg],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAuto420],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAuto422],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoA420],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoW10],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420Geom],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_64],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420Pad],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_256Pad],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420UserPtr],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_96Pad],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420Tail],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420Layout],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_384Pad],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_512Pad],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420Rect],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_192Pad],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420PlaneInfo],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_192Tail],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_256PlaneInfo],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_192_320PlaneInfo],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_SplitPlaneInfo],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Split192AndBpr],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_BprWidthCross],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_PageBprSweep],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_SurfPlaneBounds],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_AllocTransform],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_NeighborStride],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_DmaWriteOrder],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_HeightSwapProt],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_PostProtBoundary],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_MinHeightAndStride],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_StrideAndAlias],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthMinAndAliasLifecycle],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthEdgeAndAliasRelease],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthFloorAndAliasSource],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_AliasBoundary],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_PageEdgeAndAliasProt],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_PageEndGuard],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthStepAndDARTWindow],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_LargeWidthOOB],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_UpscaleAndMaxWidth],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_MaxDestWidthAndAlias],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_UpperDestAndMinHeight],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_MinHeightAndUpperCutoff],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_HeightFloorAndMaxWidth],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_DestWidthCapAndDARTWindow],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_MaxDestAndStrideFormula],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthAbortAndSourceBounds],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthCutoffAndWriteCap],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_ExactCutoffAndBprControl],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_EdgeStepAndOddBpr],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Sub32EdgeAndAlign],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_ByteEdgeAndOffAlign],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_CapAndOffsetControl],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_BprAndAlignEdge],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Width65762And65764Matrix],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Width65764PlaneAndBpr],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Width65764ScaleAndStep],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Width65764SrcAndWindow],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Width65764SrcAndP1Off],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_Width65764SrcStepControl],
-        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModePosY],
     ];
     NSMutableArray<NSMutableArray<id<KPTestModule>> *> *groups = [NSMutableArray array];
     for (NSUInteger index = 0; index < self.sectionTitles.count; index++) {
@@ -219,7 +147,7 @@
     versionLabel.textColor = UIColor.labelColor;
 
     UILabel *targetLabel = [[UILabel alloc] init];
-    targetLabel.text = @"Clean ipsw-diffs 27.0.1/27.2 surface audit · iPhone 15 Pro";
+    targetLabel.text = @"Active ipsw-diffs 27.0.1 / 27.3 surface probes · iPhone 15 Pro";
     targetLabel.numberOfLines = 0;
     targetLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
     targetLabel.textColor = UIColor.secondaryLabelColor;
@@ -404,8 +332,7 @@
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == (NSInteger)self.groupedModules.count - 1) {
-        return @"Probes verify runtime entitlements, sandbox_check, XPC services, IOKit UserClients, "
-               @"and kernel mitigations derived from blacktop/ipsw-diffs (27.0 -> 27.0.1 -> 27.2).";
+        return @"Active uid=501 surface probes derived from blacktop/ipsw-diffs (27.0.1 -> 27.3).";
     }
     return nil;
 }

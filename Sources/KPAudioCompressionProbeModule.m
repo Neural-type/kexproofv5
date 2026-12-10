@@ -354,133 +354,6 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         [report appendFormat:@"  AudioConverterAC3(fill): new=%d fill=%d outPkts=%u\n", (int)ac3St, (int)fillSt, (unsigned)outPkts];
     }
 
-    // CoreGraphics PDF Type 5 shading range_dimension vs ColorSpace components boundary check (27.0.1 vs 27.2 CG-SEC-187882049)
-    {
-        NSData *(^buildType5Pdf)(BOOL) = ^NSData *(BOOL mismatch) {
-            NSMutableData *pdf = [NSMutableData data];
-            [pdf appendData:[@"%PDF-1.4\n" dataUsingEncoding:NSASCIIStringEncoding]];
-            NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
-            void (^addObj)(NSData *) = ^(NSData *body) {
-                [offsets addObject:@(pdf.length)];
-                [pdf appendData:body];
-            };
-            addObj([@"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
-            addObj([@"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
-            addObj([@"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16 16] /Resources << /Shading << /Sh1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
-            const char *cStr = "/Sh1 sh\n";
-            NSString *cHdr = [NSString stringWithFormat:@"4 0 obj\n<< /Length %zu >>\nstream\n%sendstream\nendobj\n", strlen(cStr), cStr];
-            addObj([cHdr dataUsingEncoding:NSASCIIStringEncoding]);
-            uint8_t mesh[12] = { 0, 0, 0,  255, 0, 128,  0, 255, 128,  255, 255, 255 };
-            NSMutableData *shObj = [NSMutableData data];
-            NSString *fnRef = mismatch ? @"[6 0 R 7 0 R]" : @"6 0 R";
-            NSString *shHdr = [NSString stringWithFormat:@"5 0 obj\n<< /ShadingType 5 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 /VerticesPerRow 2 /Decode [0 16 0 16 0 1] /Function %@ /Length %zu >>\nstream\n", fnRef, sizeof(mesh)];
-            [shObj appendData:[shHdr dataUsingEncoding:NSASCIIStringEncoding]];
-            [shObj appendBytes:mesh length:sizeof(mesh)];
-            [shObj appendData:[@"\nendstream\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]];
-            addObj(shObj);
-            addObj([@"6 0 obj\n<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
-            if (mismatch) {
-                addObj([@"7 0 obj\n<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>\nendobj\n" dataUsingEncoding:NSASCIIStringEncoding]);
-            }
-            NSUInteger xrefOff = pdf.length;
-            NSMutableString *xref = [NSMutableString stringWithFormat:@"xref\n0 %lu\n0000000000 65535 f \n", (unsigned long)(offsets.count + 1)];
-            for (NSNumber *off in offsets) {
-                [xref appendFormat:@"%010lu 00000 n \n", (unsigned long)off.unsignedIntegerValue];
-            }
-            [xref appendFormat:@"trailer\n<< /Size %lu /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n",
-             (unsigned long)(offsets.count + 1), (unsigned long)xrefOff];
-            [pdf appendData:[xref dataUsingEncoding:NSASCIIStringEncoding]];
-            return pdf;
-        };
-        void (^renderType5)(NSData *, size_t *, int *, uint32_t *) = ^(NSData *pdfData, size_t *outPages, int *outNonZero, uint32_t *outFirstPx) {
-            *outPages = 0; *outNonZero = 0; *outFirstPx = 0;
-            if (!pdfData) return;
-            CGDataProviderRef prov = CGDataProviderCreateWithCFData((__bridge CFDataRef)pdfData);
-            if (!prov) return;
-            CGPDFDocumentRef doc = CGPDFDocumentCreateWithProvider(prov);
-            if (doc) {
-                *outPages = CGPDFDocumentGetNumberOfPages(doc);
-                CGPDFPageRef page = (*outPages >= 1) ? CGPDFDocumentGetPage(doc, 1) : NULL;
-                if (page) {
-                    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-                    uint8_t px[16 * 16 * 4] = {0};
-                    CGContextRef ctx = CGBitmapContextCreate(px, 16, 16, 8, 16 * 4, cs,
-                                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-                    if (ctx) {
-                        CGContextDrawPDFPage(ctx, page);
-                        for (size_t pi = 0; pi < sizeof(px); pi += 4) {
-                            if (px[pi] || px[pi + 1] || px[pi + 2] || px[pi + 3]) (*outNonZero)++;
-                        }
-                        memcpy(outFirstPx, px, 4);
-                        CGContextRelease(ctx);
-                    }
-                    if (cs) CGColorSpaceRelease(cs);
-                }
-                CGPDFDocumentRelease(doc);
-            }
-            CGDataProviderRelease(prov);
-        };
-        size_t ctrlPages = 0, misPages = 0;
-        int ctrlNz = 0, misNz = 0;
-        uint32_t ctrlPx0 = 0, misPx0 = 0;
-        renderType5(buildType5Pdf(NO), &ctrlPages, &ctrlNz, &ctrlPx0);
-        renderType5(buildType5Pdf(YES), &misPages, &misNz, &misPx0);
-        [report appendFormat:@"  CGPDFShadingType5: ctrl=(p=%zu,nz=%d,px0=0x%08x) mismatch=(p=%zu,nz=%d,px0=0x%08x)\n",
-         ctrlPages, ctrlNz, ctrlPx0, misPages, misNz, misPx0];
-    }
-
-    // CoreGraphics PDF large-matrix glyph rasterization clamp check (26.7.1 aa_double_to_fixed baseline on 27.0.1)
-    {
-        NSMutableData *gpdf = [NSMutableData data];
-        [gpdf appendData:[@"%PDF-1.4\n" dataUsingEncoding:NSASCIIStringEncoding]];
-        NSMutableArray<NSNumber *> *goff = [NSMutableArray array];
-        void (^addGObj)(NSString *) = ^(NSString *s) {
-            [goff addObject:@(gpdf.length)];
-            [gpdf appendData:[s dataUsingEncoding:NSASCIIStringEncoding]];
-        };
-        addGObj(@"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-        addGObj(@"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-        addGObj(@"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n");
-        const char *gStream = "BT /F1 1 Tf 1000000 0 0 1000000 -500000 -500000 Tm (A) Tj ET\n";
-        addGObj([NSString stringWithFormat:@"4 0 obj\n<< /Length %zu >>\nstream\n%sendstream\nendobj\n", strlen(gStream), gStream]);
-        addGObj(@"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
-        NSUInteger gXrefOff = gpdf.length;
-        NSMutableString *gXref = [NSMutableString stringWithFormat:@"xref\n0 %lu\n0000000000 65535 f \n", (unsigned long)(goff.count + 1)];
-        for (NSNumber *off in goff) {
-            [gXref appendFormat:@"%010lu 00000 n \n", (unsigned long)off.unsignedIntegerValue];
-        }
-        [gXref appendFormat:@"trailer\n<< /Size %lu /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n",
-         (unsigned long)(goff.count + 1), (unsigned long)gXrefOff];
-        [gpdf appendData:[gXref dataUsingEncoding:NSASCIIStringEncoding]];
-
-        size_t gPages = 0;
-        int gNz = 0;
-        CGDataProviderRef gProv = CGDataProviderCreateWithCFData((__bridge CFDataRef)gpdf);
-        if (gProv) {
-            CGPDFDocumentRef gDoc = CGPDFDocumentCreateWithProvider(gProv);
-            if (gDoc) {
-                gPages = CGPDFDocumentGetNumberOfPages(gDoc);
-                CGPDFPageRef gPage = (gPages >= 1) ? CGPDFDocumentGetPage(gDoc, 1) : NULL;
-                if (gPage) {
-                    CGColorSpaceRef gCs = CGColorSpaceCreateDeviceGray();
-                    uint8_t gPx[64 * 64] = {0};
-                    CGContextRef gCtx = CGBitmapContextCreate(gPx, 64, 64, 8, 64, gCs, kCGImageAlphaNone);
-                    if (gCtx) {
-                        CGContextDrawPDFPage(gCtx, gPage);
-                        for (size_t gi = 0; gi < sizeof(gPx); gi++) {
-                            if (gPx[gi]) gNz++;
-                        }
-                        CGContextRelease(gCtx);
-                    }
-                    if (gCs) CGColorSpaceRelease(gCs);
-                }
-                CGPDFDocumentRelease(gDoc);
-            }
-            CGDataProviderRelease(gProv);
-        }
-        [report appendFormat:@"  CGPDFGlyphClamp(1e6): p=%zu nz=%d\n", gPages, gNz];
-    }
-
     [report appendString:@"\n--- Phase 4: VideoToolbox / AppleAVE2 / AppleAVD Boundary ---\n"];
     {
         typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch; } KPCMTime;
@@ -681,24 +554,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
              (int)c4k, (int)c4kEnc, (int)c8kW, (int)c8kWEnc, (int)c8kH, (int)cDrain, (int)undrainEnc,
              (int)c4k10, (int)c4k10Enc, (int)cNonContig];
 
-            // 27.3b1->b2 AppleAVE2 DPB/MCTFOutput overflow + AppleAVE2Driver ucType 0..8 sweep
-            NSMutableArray<NSString *> *aveUcHits = [NSMutableArray array];
-            const KPIOKitAPI *aveIo = KPGetIOKitAPI();
-            if (aveIo && aveIo->ready) {
-                CFMutableDictionaryRef aveMatch = aveIo->matching("AppleAVE2Driver");
-                kp_io_service_t aveSvc = aveMatch ? aveIo->getMatchingService(0, aveMatch) : 0;
-                if (aveSvc) {
-                    for (uint32_t ut = 0; ut <= 8; ut++) {
-                        kp_io_connect_t aveConn = 0;
-                        kern_return_t aKr = aveIo->serviceOpen(aveSvc, mach_task_self(), ut, &aveConn);
-                        [aveUcHits addObject:[NSString stringWithFormat:@"t%u=0x%x", ut, (unsigned)aKr]];
-                        if (aKr == KERN_SUCCESS && aveConn) aveIo->serviceClose(aveConn);
-                    }
-                    aveIo->objectRelease(aveSvc);
-                } else {
-                    [aveUcHits addObject:@"nf"];
-                }
-            }
+            // 27.3b1->b2 AppleAVE2 DPB/MCTFOutput overflow + PrepareToEncodeFrames + EncodeFrame across extreme geometries
             struct KPAveGeom { const char *tag; int32_t w, h; uint32_t codec; int delay; };
             static const struct KPAveGeom aveCases[6] = {
                 { "hevc_32k",   32768, 32768, 'hvc1', 16 },
@@ -713,7 +569,8 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                 CFTypeRef csOv = NULL;
                 OSStatus ovSt = fnCompCreate(kCFAllocatorDefault, aveCases[ai].w, aveCases[ai].h, aveCases[ai].codec,
                                              NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csOv);
-                OSStatus ovProp = -1, ovPrep = -1, ovEnc = -1;
+                OSStatus ovProp = -1, ovPrep = -1, ovEnc = -1, ovEncBadPts = -1;
+                int pbUsedW = 0;
                 if (ovSt == noErr && csOv) {
                     if (fnSetProp) {
                         ovProp = fnSetProp(csOv, CFSTR("AllowTemporalCompression"), kCFBooleanTrue);
@@ -724,12 +581,22 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                     if (fnCompPrepare) {
                         ovPrep = fnCompPrepare(csOv);
                     }
-                    if ((ai == 4 || ai == 5) && fnCompEncode && fnPixCreate) {
+                    if (fnCompEncode && fnPixCreate) {
                         CFTypeRef pbOv = NULL;
                         if (fnPixCreate(kCFAllocatorDefault, (size_t)aveCases[ai].w, (size_t)aveCases[ai].h, '420v',
                                         (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pbOv) == noErr && pbOv) {
-                            KPCMTime p0 = { 0, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
+                            pbUsedW = aveCases[ai].w;
+                        } else if (fnPixCreate(kCFAllocatorDefault, 16384, 8192, '420v',
+                                               (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pbOv) == noErr && pbOv) {
+                            pbUsedW = 16384;
+                        } else if (fnPixCreate(kCFAllocatorDefault, 64, 64, '420v',
+                                               (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pbOv) == noErr && pbOv) {
+                            pbUsedW = 64;
+                        }
+                        if (pbOv) {
+                            KPCMTime p0 = { 0, 30, 1, 0 }, pJump = { 0x7fffffff, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
                             ovEnc = fnCompEncode(csOv, pbOv, p0, dur, NULL, NULL, NULL);
+                            ovEncBadPts = fnCompEncode(csOv, pbOv, pJump, dur, NULL, NULL, NULL);
                             if (ai == 5 && fnCompComplete) fnCompComplete(csOv, invT);
                             CFRelease(pbOv);
                         }
@@ -737,11 +604,10 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                     if (fnCompInv) fnCompInv(csOv);
                     CFRelease(csOv);
                 }
-                [aveOvHits addObject:[NSString stringWithFormat:@"%s=(c=%d,p=%d,pr=%d,e=%d)",
-                                      aveCases[ai].tag, (int)ovSt, (int)ovProp, (int)ovPrep, (int)ovEnc]];
+                [aveOvHits addObject:[NSString stringWithFormat:@"%s=(c=%d,p=%d,pr=%d,pb=%d,e=%d,j=%d)",
+                                      aveCases[ai].tag, (int)ovSt, (int)ovProp, (int)ovPrep, pbUsedW, (int)ovEnc, (int)ovEncBadPts]];
             }
-            [report appendFormat:@"  AVE2 27.3b2 ov: uc=[%@] sess=[%@]\n",
-             [aveUcHits componentsJoinedByString:@","],
+            [report appendFormat:@"  AVE2 27.3b2 ov: sess=[%@]\n",
              [aveOvHits componentsJoinedByString:@","]];
         }
 

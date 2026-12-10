@@ -440,12 +440,10 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
         NSString *timeoutLine = [NSString stringWithFormat:
             @"  %-24s t=%u TIMEOUT after %lldms at sel=%d shape=%d (kernel call blocked)\n",
             serviceName, ucType, timeoutMs, (int)lastSel, (int)lastShape];
-        [KPLog.shared appendFormat:@"[iokit.selectors] %@",
          [timeoutLine stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
         return timeoutLine;
     }
     NSString *firstLine = [[result componentsSeparatedByString:@"\n"] firstObject] ?: @"";
-    [KPLog.shared appendFormat:@"[iokit.selectors] %@",
      [firstLine stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
     return result ?: @"";
 }
@@ -463,28 +461,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
 
     struct { const char *svc; uint32_t ucType; uint32_t maxSel; BOOL getters; } targets[] = {
         { "IOGPU", 1, 63, YES },
-        { "AGXAccelerator", 1, 63, YES },
         { "AppleM2ScalerCSCDriver", 0, 31, YES },
-        { "AppleM2ScalerCSCDriver", 1, 31, YES },
-        { "AppleM2ScalerCSCDriver", 2, 31, YES },
-        { "AppleM2ScalerCSCDriver", 3, 31, YES },
-        { "AppleM2ScalerCSCDriver", 4, 31, YES },
         { "IOSurfaceRoot", 0, 255, YES },
-        { "AppleJPEGDriver", 0, 255, YES },
-        { "AppleJPEGDriver", 1, 63, YES },
-        { "AppleJPEGDriver", 2, 63, YES },
-        { "AppleJPEGDriver", 3, 63, YES },
-        { "AppleJPEGDriver", 4, 63, YES },
-        { "IOHIDEventService", 2, 255, YES },
-        { "IOMobileFramebuffer", 0, 255, YES },
-        { "IOMobileFramebuffer", 1, 63, YES },
-        { "IOMobileFramebuffer", 2, 63, YES },
-        { "IOMobileFramebuffer", 3, 63, YES },
-        { "IOMobileFramebuffer", 4, 63, YES },
-        { "IOMobileFramebuffer", 5, 63, YES },
-        { "IOMobileFramebuffer", 6, 63, YES },
-        { "IOMobileFramebuffer", 7, 63, YES },
-        { "IOMobileFramebuffer", 8, 63, YES }
+        { "IOMobileFramebuffer", 0, 255, YES }
     };
 
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
@@ -506,7 +485,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
     IOSurfaceRef liveSurf = IOSurfaceCreate((__bridge CFDictionaryRef)sProps);
     uint32_t liveSid = liveSurf ? IOSurfaceGetID(liveSurf) : 0;
 
-    [KPLog.shared append:@"[iokit.selectors] start IOGPU t=1 probe"];
     // 1) IOGPU t=1 connected probe (sel[28], sel[41], post-call mapMemory, sid sweep, multi-size structs & scalars)
     CFMutableDictionaryRef gpuMatch = io->matching("IOGPU");
     kp_io_service_t gpuSvc = gpuMatch ? io->getMatchingService(0, gpuMatch) : 0;
@@ -917,7 +895,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             typedef kern_return_t (*KPSel13VmMapFn)(vm_map_t, vm_address_t *, vm_size_t, vm_address_t, int, mach_port_t, vm_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
             KPSel13MakeMemEntryFn makeEntryFn = (KPSel13MakeMemEntryFn)dlsym(RTLD_DEFAULT, "mach_make_memory_entry_64");
             KPSel13VmMapFn vmMapFn = (KPSel13VmMapFn)dlsym(RTLD_DEFAULT, "vm_map");
-            [KPLog.shared append:@"[iokit.selectors] IOGPU sel13 lifecycle start"];
             uint64_t l12Args[2] = { 0x4000, 0 }, l12Out[2] = {0}; size_t l12Sz = sizeof(l12Out);
             kern_return_t l12Kr = io->callMethod(gpuConn, 12, l12Args, 2, NULL, 0, NULL, NULL, l12Out, &l12Sz);
             if (l12Kr == KERN_SUCCESS && l12Out[0] != 0) {
@@ -1070,7 +1047,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 io->serviceClose(gpuConnCross);
             }
 
-            [KPLog.shared append:@"[iokit.selectors] IOGPU closeAlias start"];
             kp_io_connect_t c1Conn = 0;
             if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &c1Conn) == KERN_SUCCESS && c1Conn) {
                 uint64_t c1Args[2] = { 0x4000, 0 }, c1Out[2] = {0}; size_t c1Sz = sizeof(c1Out);
@@ -1575,7 +1551,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     if ([rSet2 respondsToSelector:invResSel]) ((void (*)(id, SEL))[rSet2 methodForSelector:invResSel])(rSet2, invResSel);
                     [evBufs removeAllObjects];
                     // Active-command-buffer evictsImmediately check
-                    [KPLog.shared append:@"[iokit.selectors] MTLResidencySet evictsImmediately start"];
                     int evImmOk = 0;
                     id rDescImm = [[resDescCls alloc] init];
                     SEL setEvImmSel = NSSelectorFromString(@"setEvictsImmediately:");
@@ -2829,7 +2804,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 };
                 NSMutableArray<NSString *> *isoRes = [NSMutableArray array];
                 for (int si = 0; si < 4; si++) {
-                    [KPLog.shared appendFormat:@"[iokit.selectors] IOGPU %s start", spillIso[si].name];
                     kp_io_connect_t isoConn = 0;
                     if (io->serviceOpen(gpuSvc, mach_task_self(), 1, &isoConn) == KERN_SUCCESS && isoConn) {
                         uint8_t *iCqIn = (uint8_t *)calloc(1, cqHitSz);
@@ -3137,7 +3111,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         }
                     }
                     // Also race sel=25 (cmd_id=16 UpdateMappings) against sel=9 (delete_resource) on open mConn
-                    [KPLog.shared append:@"[iokit.selectors] IOGPU mapRace24 start"];
                     int mapOk = 0, mapErr = 0, mapS9Err = 0, mapNzSt = 0;
                     kern_return_t mapFirstErr = KERN_SUCCESS, mapS9FirstErr = KERN_SUCCESS;
                     uint32_t mapFirstNzSt = 0;
@@ -3329,7 +3302,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
     }
     if (gpuSvc) io->objectRelease(gpuSvc);
 
-    [KPLog.shared append:@"[iokit.selectors] start IOSurfaceRoot t=0 probe"];
     // 1B) IOSurfaceRoot t=0 mapMemory + sel[30/36/37]
     CFMutableDictionaryRef srMatch2 = io->matching("IOSurfaceRoot");
     kp_io_service_t srSvc2 = srMatch2 ? io->getMatchingService(0, srMatch2) : 0;
@@ -3400,7 +3372,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
     }
     if (srSvc2) io->objectRelease(srSvc2);
 
-    [KPLog.shared append:@"[iokit.selectors] start AppleJPEGDriver t=0,1 probe"];
     // 1C) AppleJPEGDriver t=0,1 struct input sweep (st32 / st128 / 2-scalar)
     for (uint32_t jt = 0; jt <= 1; jt++) {
         CFMutableDictionaryRef jMatch = io->matching("AppleJPEGDriver");
@@ -3435,7 +3406,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
         if (jSvc) io->objectRelease(jSvc);
     }
 
-    [KPLog.shared append:@"[iokit.selectors] start IOFB/IOHID/M2Scaler probe"];
     // 2) IOMobileFramebuffer t=0 connected scalar outputs (12,13,19,22,31,33,49,51)
     CFMutableDictionaryRef fbMatch = io->matching("IOMobileFramebuffer");
     kp_io_service_t fbSvc = fbMatch ? io->getMatchingService(0, fbMatch) : 0;
@@ -3769,7 +3739,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
     }
     if (m2Svc) io->objectRelease(m2Svc);
 
-    [KPLog.shared append:@"[iokit.selectors] start IOSurfaceAccelerator probe"];
     // 3B) IOSurfaceAccelerator.framework (AppleM2ScalerCSCDriver userspace client & 27.2/27.3b1 bounds target)
     void *isaFw = dlopen("/System/Library/PrivateFrameworks/IOSurfaceAccelerator.framework/IOSurfaceAccelerator", RTLD_LAZY);
     if (isaFw) {
@@ -3999,12 +3968,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
             }
 
-            [KPLog.shared appendFormat:@"[iokit.selectors] IOSA 27.3 extraKeys=%lu", (unsigned long)extraKeyMap.count];
             IOSurfaceRef dstBlit = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
 
             // Comm API slot/type boundary via verified TransferSurface signature (27.2/27.3 diff target)
-            [KPLog.shared setBreadcrumb:@"iokit:iosa_comm"];
-            [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 comm start"];
             NSMutableArray<NSString *> *commRes = [NSMutableArray array];
             if (dstBlit && extraKeyMap[@"Comm"]) {
                 NSArray *commCands = @[
@@ -4026,7 +3992,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             }
 
             // Extra hardware flags (per-key isolated inside @try/@catch) & histogram pixel bins / max pixel value via TransferSurface
-            [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 hwFlags start"];
             NSArray<NSString *> *hwFlagNames = @[
                 @"HighPriority", @"ReadOnly", @"HtpcLargeHeaders",
                 @"VraScaling", @"LockInScaler", @"PixelAveraging", @"NoPowerEarlyBail"
@@ -4047,8 +4012,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             }
 
             // Histogram bin count boundary (256-bin array vs power-of-two sizes + HistogramMaxPixelValue)
-            [KPLog.shared setBreadcrumb:@"iokit:iosa_bins"];
-            [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 bins start"];
             NSMutableArray<NSString *> *binRes = [NSMutableArray array];
             if (dstBlit && isaKeyMap[@"HistogramBinMode"]) {
                 NSArray<NSNumber *> *defaultBins = @[@0, @64, @128, @192, @255];
@@ -4059,7 +4022,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 if (extraKeyMap[@"HistogramPixelBins"]) {
                     NSArray<NSNumber *> *binModes = @[@1, @2, @4, @8];
                     for (NSNumber *bm in binModes) {
-                        [KPLog.shared appendFormat:@"[iokit.selectors] IOSA 27.3 bins mode=%d", bm.intValue];
                         @try {
                             NSMutableDictionary *bmOpts = [histOpts mutableCopy];
                             bmOpts[isaKeyMap[@"HistogramBinMode"]] = bm;
@@ -4124,7 +4086,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         }
                     }
                     if (extraKeyMap[@"HistogramMaxPixelValue"]) {
-                        [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 bins 1+max+px"];
                         @try {
                             NSMutableDictionary *maxOpts = [histOpts mutableCopy];
                             maxOpts[isaKeyMap[@"HistogramBinMode"]] = @1;
@@ -4143,8 +4104,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             if (dstBlit) CFRelease(dstBlit);
 
             // Safe bounded 420v plane offset + stride + HtpcLargeHeaders/PixelAveraging probe inside 64 KiB backing
-            [KPLog.shared setBreadcrumb:@"iokit:iosa_nv12off"];
-            [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 nv12Off start"];
             NSDictionary *nv12OffProps = @{
                 (__bridge NSString *)kIOSurfaceWidth: @64,
                 (__bridge NSString *)kIOSurfaceHeight: @64,
@@ -4207,7 +4166,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             if (dstEdge) CFRelease(dstEdge);
 
             // M2Scaler IOConnectSetCFProperties / IORegistryEntrySetCFProperties / GetProperties + sel[7]/sel[9] + full sel[0..15] shape sweep
-            [KPLog.shared append:@"[iokit.selectors] M2Scaler 664B props start"];
             kern_return_t m2SetConnKr = (kern_return_t)0xe00002c7, m2SetSvcKr = (kern_return_t)0xe00002c7;
             kern_return_t m2GetPropsKr = (kern_return_t)0xe00002c7;
             NSUInteger m2PropsCnt = 0;
@@ -4233,7 +4191,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     m2SetConnKr = io->setCFProperties ? io->setCFProperties(m2C3, (__bridge CFDictionaryRef)m2PropTest) : (kern_return_t)0xe00002c7;
                     uint8_t m2Cfg[664] = {0}; size_t m2CfgSz = sizeof(m2Cfg);
                     if (io->callMethod(m2C3, 11, NULL, 0, NULL, 0, NULL, NULL, m2Cfg, &m2CfgSz) == KERN_SUCCESS) {
-                        [KPLog.shared append:@"[iokit.selectors] M2Scaler 664B sel7/sel9 start"];
                         m2s7_664 = io->callMethod(m2C3, 7, NULL, 0, m2Cfg, m2CfgSz, NULL, NULL, NULL, NULL);
                         m2s9_664 = io->callMethod(m2C3, 9, NULL, 0, m2Cfg, m2CfgSz, NULL, NULL, NULL, NULL);
                     }
@@ -4280,7 +4237,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
              [m2s79Combos componentsJoinedByString:@","]];
 
             // IOSA 27.0.1 Mach-O cstring key discovery + symbol presence + large M2 struct sweep (>664B)
-            [KPLog.shared append:@"[iokit.selectors] IOSA cstring/m2big start"];
             NSMutableArray<NSString *> *isaCStrings = [NSMutableArray array];
             NSMutableArray<NSString *> *isaExtraCStrings = [NSMutableArray array];
             Dl_info isaDl = {0};
@@ -4371,7 +4327,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
             if (m2S4) io->objectRelease(m2S4);
 
             // Comm candidate dict keys + 420v tight plane offset + TransformSurface test
-            [KPLog.shared append:@"[iokit.selectors] IOSA commDeep start"];
             NSMutableArray<NSString *> *commDeep = [NSMutableArray array];
             IOSurfaceRef dstDeep = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
             if (dstDeep && extraKeyMap[@"Comm"]) {
@@ -4390,7 +4345,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                     }
                 }
             }
-            [KPLog.shared append:@"[iokit.selectors] IOSA nvTight start"];
             NSDictionary *nvTightProps = @{
                 (__bridge NSString *)kIOSurfaceWidth: @64,
                 (__bridge NSString *)kIOSurfaceHeight: @64,
@@ -4439,7 +4393,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
              [isaExtraCStrings componentsJoinedByString:@"|"]];
 
             // M2Scaler Direct Pointer-Trap Audit (27.0.1 vs 27.2 sel=4,7,8,9,10,11 + CommApi extra shapes)
-            [KPLog.shared append:@"[iokit.selectors] M2Scaler direct ptr-traps start"];
             CFMutableDictionaryRef m2M5 = io->matching("AppleM2ScalerCSCDriver");
             kp_io_service_t m2S5 = m2M5 ? io->getMatchingService(0, m2M5) : 0;
             kp_io_connect_t m2C5 = 0;
@@ -5055,7 +5008,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                 }
 
                 // CommApi extra payload probes (array-of-NSData lengths 16..4096 to map accepted Comm data size)
-                [KPLog.shared append:@"[iokit.selectors] IOSA CommApi sweep start"];
                 NSMutableArray<NSString *> *commApiExtra = [NSMutableArray array];
                 IOSurfaceRef dstComm = IOSurfaceCreate((__bridge CFDictionaryRef)bgra64Props);
                 if (dstComm && extraKeyMap[@"Comm"]) {
@@ -5289,8 +5241,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                      piodmaOk, piodmaErr, (unsigned)piodmaHistKr];
 
                     // 27.3 AppleM2ScalerCSCDriver validateBufferRegions: tiled/HTPC metadata & offset bounds, yOffset, CustomFilter, key cstrings
-                    [KPLog.shared setBreadcrumb:@"iokit:iosa_tile_filter"];
-                    [KPLog.shared append:@"[iokit.selectors] IOSA 27.3 tile/yOffset/Filter start"];
                     NSMutableArray<NSString *> *isaAllKeys = [NSMutableArray array];
                     if (isaDl.dli_fbase) {
                         unsigned long kSecSz = 0;
@@ -5853,7 +5803,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         }
                     }
 
-                    // 27.3 AppleM2ScalerCSCDriver validateBufferRegions: tiled/planar offset near AllocSize + HCU/Interchange opts
+                    // 27.3 AppleM2ScalerCSCDriver validateBufferRegions + get_iosaDiag_gated (24C5049d diff)
                     NSMutableArray<NSString *> *tileOffHits = [NSMutableArray array];
                     {
                         IOSurfaceRef tileDst = IOSurfaceCreate((__bridge CFDictionaryRef)@{
@@ -5862,8 +5812,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
                             (__bridge NSString *)kIOSurfaceAllocSize: @16384,
                             @"IOSurfacePlaneInfo": @[
-                                @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @12288, @"IOSurfacePlaneSize": @4096 },
-                                @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @14336, @"IOSurfacePlaneSize": @2048 }
+                                @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @4096 },
+                                @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @10240, @"IOSurfacePlaneSize": @2048 }
                             ]
                         });
                         if (tileDst && fTransfer) {
@@ -5874,6 +5824,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             }, NULL, NULL, NULL);
                             [tileOffHits addObject:[NSString stringWithFormat:@"420edge=(0x%x,hcu=0x%x)", (unsigned)tOffKr, (unsigned)tHcuKr]];
                             CFRelease(tileDst);
+                        } else {
+                            [tileOffHits addObject:@"420edge=surf_nil"];
                         }
                         IOSurfaceRef v08Dst = IOSurfaceCreate((__bridge CFDictionaryRef)@{
                             (__bridge NSString *)kIOSurfaceWidth: @128,
@@ -5889,6 +5841,18 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             [tileOffHits addObject:[NSString stringWithFormat:@"v08=0x%x(pl=%zu,sz=%zu)",
                                                     (unsigned)v08Kr, IOSurfaceGetPlaneCount(v08Dst), IOSurfaceGetAllocSize(v08Dst)]];
                             CFRelease(v08Dst);
+                        }
+                        typedef kern_return_t (*KPGDiagFn)(CFTypeRef, void *, size_t);
+                        KPGDiagFn fGetDiag = (KPGDiagFn)dlsym(isaFw, "IOSurfaceAcceleratorGetDiag");
+                        if (fGetDiag) {
+                            uint8_t d0[64] = {0};
+                            uint8_t d4k[4096] = {0};
+                            kern_return_t dg0 = fGetDiag(accel, NULL, 0);
+                            kern_return_t dg64 = fGetDiag(accel, d0, sizeof(d0));
+                            kern_return_t dg4k = fGetDiag(accel, d4k, sizeof(d4k));
+                            kern_return_t dgBig = fGetDiag(accel, d4k, 0x10000000ULL);
+                            [tileOffHits addObject:[NSString stringWithFormat:@"diag=(nil:0x%x,64:0x%x,4k:0x%x,big:0x%x)",
+                                                    (unsigned)dg0, (unsigned)dg64, (unsigned)dg4k, (unsigned)dgBig]];
                         }
                     }
 
@@ -5934,568 +5898,6 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
         if (accel) CFRelease(accel);
     } else {
         [report appendString:@"  IOSurfaceAccelerator: UNAVAILABLE\n"];
-    }
-
-    [KPLog.shared setBreadcrumb:@"iokit:applejpeg"];
-    [KPLog.shared append:@"[iokit.selectors] start AppleJPEG + IOConnectAddClient"];
-    // 3C) AppleJPEG.framework export availability check
-    void *ajFw = dlopen("/System/Library/PrivateFrameworks/AppleJPEG.framework/AppleJPEG", RTLD_LAZY);
-    if (ajFw) {
-        const char *ajSyms[] = {
-            "applejpeg_decode_create",
-            "applejpeg_decode_open_mem",
-            "applejpeg_decode_destroy",
-            "applejpeg_encode_create",
-            "applejpeg_encode_destroy",
-            "applejpeg_resize_plugin_set_preferred_format"
-        };
-        NSMutableArray<NSString *> *ajPresent = [NSMutableArray array];
-        for (size_t i = 0; i < sizeof(ajSyms) / sizeof(ajSyms[0]); i++) {
-            if (dlsym(ajFw, ajSyms[i]) != NULL) {
-                [ajPresent addObject:[NSString stringWithUTF8String:ajSyms[i]]];
-            }
-        }
-        [report appendFormat:@"  AppleJPEG.framework: loaded=YES syms=[%@]\n", [ajPresent componentsJoinedByString:@","]];
-        NSMutableArray<NSString *> *ajCStrings = [NSMutableArray array];
-        void *ajCreateSym = dlsym(ajFw, "applejpeg_decode_create");
-        Dl_info ajDl = {0};
-        if (ajCreateSym && dladdr(ajCreateSym, &ajDl) && ajDl.dli_fbase) {
-            unsigned long ajSecSz = 0;
-            const uint8_t *ajSec = getsectiondata((const struct mach_header_64 *)ajDl.dli_fbase, "__TEXT", "__cstring", &ajSecSz);
-            uint8_t ajChk = 0;
-            if (ajSec && ajSecSz > 0 && ajSecSz < (1024 * 1024) && KPSafeReadU8((vm_address_t)ajSec, 0, &ajChk)) {
-                size_t apos = 0;
-                vm_size_t ajLastPg = (vm_size_t)-1;
-                while (apos < ajSecSz && ajCStrings.count < 24) {
-                    vm_size_t curPg = ((vm_address_t)ajSec + apos) >> 14;
-                    if (curPg != ajLastPg) {
-                        uint8_t pChk = 0;
-                        if (!KPSafeReadU8((vm_address_t)ajSec, apos, &pChk)) break;
-                        ajLastPg = curPg;
-                    }
-                    const char *s = (const char *)(ajSec + apos);
-                    size_t slen = strnlen(s, ajSecSz - apos);
-                    if (slen > 3 && slen < 96 &&
-                        (strstr(s, "AppleJPEG") != NULL || strstr(s, "ajpeg") != NULL ||
-                         strstr(s, "UserClient") != NULL || strstr(s, "boundary") != NULL ||
-                         strstr(s, "IOSurface") != NULL)) {
-                        NSString *ns = [NSString stringWithUTF8String:s];
-                        if (ns && ![ajCStrings containsObject:ns]) [ajCStrings addObject:ns];
-                    }
-                    apos += slen + 1;
-                }
-            }
-        }
-        // Generate real valid baseline 64x64 JPEG via CoreGraphics + UIImageJPEGRepresentation (thread-safe)
-        NSData *jpgData = nil;
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        if (cs) {
-            uint8_t *px = (uint8_t *)calloc(1, 64 * 64 * 4);
-            if (px) {
-                for (size_t i = 0; i < 64 * 64; i++) {
-                    px[i * 4 + 0] = (uint8_t)(i & 0xff);
-                    px[i * 4 + 1] = 0x80;
-                    px[i * 4 + 2] = 0x40;
-                    px[i * 4 + 3] = 0xff;
-                }
-                CGContextRef ctx = CGBitmapContextCreate(px, 64, 64, 8, 64 * 4, cs, kCGImageAlphaPremultipliedLast);
-                if (ctx) {
-                    CGImageRef imgRef = CGBitmapContextCreateImage(ctx);
-                    if (imgRef) {
-                        UIImage *srcUi = [UIImage imageWithCGImage:imgRef];
-                        jpgData = UIImageJPEGRepresentation(srcUi, 0.85);
-                        CGImageRelease(imgRef);
-                    }
-                    CGContextRelease(ctx);
-                }
-                free(px);
-            }
-            CGColorSpaceRelease(cs);
-        }
-        UIImage *jpgImg = jpgData ? [UIImage imageWithData:jpgData] : nil;
-        CGSize jpgSz = jpgImg ? jpgImg.size : CGSizeZero;
-        typedef void *(*KPAJDecCreateFn)(const void *opts);
-        typedef int (*KPAJDecOpenMemFn)(void *dec, const uint8_t *buf, size_t len);
-        typedef int (*KPAJDecDestroyFn)(void *dec);
-        KPAJDecCreateFn fnAjCreate = (KPAJDecCreateFn)dlsym(ajFw, "applejpeg_decode_create");
-        KPAJDecOpenMemFn fnAjOpenMem = (KPAJDecOpenMemFn)dlsym(ajFw, "applejpeg_decode_open_mem");
-        KPAJDecDestroyFn fnAjDestroy = (KPAJDecDestroyFn)dlsym(ajFw, "applejpeg_decode_destroy");
-        void *ajDec = fnAjCreate ? fnAjCreate(NULL) : NULL;
-        int ajOm = (ajDec && fnAjOpenMem && jpgData.length > 0) ? fnAjOpenMem(ajDec, (const uint8_t *)jpgData.bytes, jpgData.length) : -1;
-        if (ajDec && fnAjDestroy) fnAjDestroy(ajDec);
-
-        // Force full AppleJPEG decode via CGImage bitmap render (triggers AppleJPEGDriver hardware decode path safely)
-        int ajCgDrawOk = 0;
-        if (jpgImg && jpgImg.CGImage) {
-            CGColorSpaceRef dcs = CGColorSpaceCreateDeviceRGB();
-            if (dcs) {
-                uint8_t *dpx = (uint8_t *)calloc(1, 64 * 64 * 4);
-                if (dpx) {
-                    CGContextRef dctx = CGBitmapContextCreate(dpx, 64, 64, 8, 64 * 4, dcs, kCGImageAlphaPremultipliedLast);
-                    if (dctx) {
-                        CGContextDrawImage(dctx, CGRectMake(0, 0, 64, 64), jpgImg.CGImage);
-                        ajCgDrawOk = (dpx[3] == 0xff) ? 1 : 2;
-                        CGContextRelease(dctx);
-                    }
-                    free(dpx);
-                }
-                CGColorSpaceRelease(dcs);
-            }
-        }
-
-        // Mutate SOF0 dimensions (65535x1, 1x65535, 17x17) -> applejpeg_decode_open_mem + UIImage/CGContextDrawImage boundary (27.3 ajpeg_drv_set_image_boundary)
-        int ajSofWideOm = -1, ajSofTallOm = -1, ajSofOddOm = -1, ajSofOddUi = 0;
-        if (jpgData.length > 32 && fnAjCreate && fnAjOpenMem && fnAjDestroy) {
-            const uint16_t dims[3][2] = { { 65535, 1 }, { 1, 65535 }, { 17, 17 } };
-            int omRes[3] = { -1, -1, -1 };
-            for (int di = 0; di < 3; di++) {
-                NSMutableData *mut = [jpgData mutableCopy];
-                uint8_t *mb = (uint8_t *)mut.mutableBytes;
-                size_t mlen = mut.length;
-                for (size_t off = 2; off + 9 < mlen; off++) {
-                    if (mb[off] == 0xff && (mb[off + 1] == 0xc0 || mb[off + 1] == 0xc2)) {
-                        uint16_t h = dims[di][1], w = dims[di][0];
-                        mb[off + 5] = (uint8_t)(h >> 8);
-                        mb[off + 6] = (uint8_t)(h & 0xff);
-                        mb[off + 7] = (uint8_t)(w >> 8);
-                        mb[off + 8] = (uint8_t)(w & 0xff);
-                        break;
-                    }
-                }
-                void *d2 = fnAjCreate(NULL);
-                if (d2) {
-                    omRes[di] = fnAjOpenMem(d2, (const uint8_t *)mut.bytes, mut.length);
-                    fnAjDestroy(d2);
-                }
-                UIImage *mutUi = [UIImage imageWithData:mut];
-                if (di == 2 && mutUi && mutUi.CGImage) {
-                    CGColorSpaceRef ocs = CGColorSpaceCreateDeviceRGB();
-                    if (ocs) {
-                        uint8_t *opx = (uint8_t *)calloc(1, 32 * 32 * 4);
-                        if (opx) {
-                            CGContextRef octx = CGBitmapContextCreate(opx, 17, 17, 8, 17 * 4, ocs, kCGImageAlphaPremultipliedLast);
-                            if (octx) {
-                                CGContextDrawImage(octx, CGRectMake(0, 0, 17, 17), mutUi.CGImage);
-                                ajSofOddUi = 1;
-                                CGContextRelease(octx);
-                            }
-                            free(opx);
-                        }
-                        CGColorSpaceRelease(ocs);
-                    }
-                }
-            }
-            ajSofWideOm = omRes[0]; ajSofTallOm = omRes[1]; ajSofOddOm = omRes[2];
-        }
-        int ajImgIoOk = 0, ajImgIoOddOk = 0;
-        void *iioFw = dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO", RTLD_LAZY);
-        if (iioFw && jpgData.length > 32) {
-            typedef const void *(*KPCGImgSrcDataFn)(CFDataRef, CFDictionaryRef);
-            typedef CGImageRef (*KPCGImgSrcAtIdxFn)(const void *, size_t, CFDictionaryRef);
-            KPCGImgSrcDataFn fnSrcData = (KPCGImgSrcDataFn)dlsym(iioFw, "CGImageSourceCreateWithData");
-            KPCGImgSrcAtIdxFn fnSrcImg = (KPCGImgSrcAtIdxFn)dlsym(iioFw, "CGImageSourceCreateImageAtIndex");
-            if (fnSrcData && fnSrcImg) {
-                NSDictionary *iioOpts = @{ @"kCGImageSourceShouldCacheImmediately": @YES };
-                const void *s0 = fnSrcData((__bridge CFDataRef)jpgData, (__bridge CFDictionaryRef)iioOpts);
-                if (s0) {
-                    CGImageRef g0 = fnSrcImg(s0, 0, (__bridge CFDictionaryRef)iioOpts);
-                    if (g0) { ajImgIoOk = 1; CGImageRelease(g0); }
-                    CFRelease(s0);
-                }
-                NSMutableData *mutOdd = [jpgData mutableCopy];
-                uint8_t *mb2 = (uint8_t *)mutOdd.mutableBytes;
-                for (size_t off = 2; off + 9 < mutOdd.length; off++) {
-                    if (mb2[off] == 0xff && (mb2[off + 1] == 0xc0 || mb2[off + 1] == 0xc2)) {
-                        mb2[off + 5] = 0; mb2[off + 6] = 17; mb2[off + 7] = 0; mb2[off + 8] = 17;
-                        break;
-                    }
-                }
-                const void *s1 = fnSrcData((__bridge CFDataRef)mutOdd, (__bridge CFDictionaryRef)iioOpts);
-                if (s1) {
-                    CGImageRef g1 = fnSrcImg(s1, 0, (__bridge CFDictionaryRef)iioOpts);
-                    if (g1) { ajImgIoOddOk = 1; CGImageRelease(g1); }
-                    CFRelease(s1);
-                }
-            }
-        }
-        [report appendFormat:@"  AppleJPEG probe: uiImg=%d(%.0fx%.0f,len=%lu,cg=%d) dec=(h=%d,om=%d) sof=(w65k=%d,h65k=%d,odd=%d/%d) imgio=(%d/%d) cstrs=[%@]\n",
-         jpgImg != nil, jpgSz.width, jpgSz.height, (unsigned long)jpgData.length, ajCgDrawOk,
-         ajDec != NULL, ajOm,
-         ajSofWideOm, ajSofTallOm, ajSofOddOm, ajSofOddUi, ajImgIoOk, ajImgIoOddOk,
-         ajCStrings.count ? [ajCStrings componentsJoinedByString:@"|"] : @"none"];
-    } else {
-        [report appendString:@"  AppleJPEG.framework: UNAVAILABLE\n"];
-    }
-
-    // 4) AppleJPEGDriver t=0..2 mapMemory + structured selector sweep (16..512B)
-    CFMutableDictionaryRef jpgMatch = io->matching("AppleJPEGDriver");
-    kp_io_service_t jpgSvc = jpgMatch ? io->getMatchingService(0, jpgMatch) : 0;
-    kp_io_connect_t jpgConn = 0;
-    if (jpgSvc && io->serviceOpen(jpgSvc, mach_task_self(), 0, &jpgConn) == KERN_SUCCESS && jpgConn) {
-        NSMutableArray<NSString *> *jpgMaps = [NSMutableArray array];
-        if (io->mapMemory) {
-            for (uint32_t mt = 0; mt <= 8; mt++) {
-                mach_vm_address_t ma = 0; mach_vm_size_t ms = 0;
-                kern_return_t mkr = io->mapMemory(jpgConn, mt, mach_task_self(), &ma, &ms, 1);
-                if (mkr == KERN_SUCCESS && ma) {
-                    [jpgMaps addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mt, (unsigned long long)ma, (unsigned long long)ms]];
-                    if (io->unmapMemory) io->unmapMemory(jpgConn, mt, mach_task_self(), ma);
-                } else if (mkr != (kern_return_t)0xe00002c7 && mkr != (kern_return_t)0xe00002c2) {
-                    [jpgMaps addObject:[NSString stringWithFormat:@"t%u=0x%x", mt, mkr]];
-                }
-            }
-        }
-        NSMutableArray<NSString *> *jpgHits = [NSMutableArray array];
-        uint8_t jpgIn[2048] = {0};
-        if (liveSid) memcpy(jpgIn, &liveSid, sizeof(liveSid));
-        size_t jpgSzs[] = { 8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048 };
-        for (uint32_t sel = 0; sel <= 16; sel++) {
-            BOOL hit = NO;
-            for (uint32_t scCnt = 1; scCnt <= 4 && !hit; scCnt++) {
-                uint64_t jSc[4] = { (uint64_t)liveSid, 0, 0, 0 };
-                uint64_t jOut[2] = {0}; uint32_t joc = 2;
-                kern_return_t r = io->callMethod(jpgConn, sel, jSc, scCnt, NULL, 0, jOut, &joc, NULL, NULL);
-                if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
-                    [jpgHits addObject:[NSString stringWithFormat:@"%u(%usc)=0x%x(oc=%u)", sel, scCnt, r, joc]];
-                    hit = YES;
-                }
-            }
-            for (size_t si = 0; si < sizeof(jpgSzs) / sizeof(jpgSzs[0]) && !hit; si++) {
-                uint8_t jOutSt[256] = {0}; size_t jOst = sizeof(jOutSt);
-                kern_return_t r = io->callMethod(jpgConn, sel, NULL, 0, jpgIn, jpgSzs[si], NULL, NULL, jOutSt, &jOst);
-                if (r != (kern_return_t)0xe00002c7 && r != (kern_return_t)0xe00002c2) {
-                    [jpgHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(ost=%zu)", sel, jpgSzs[si], r, jOst]];
-                    hit = YES;
-                }
-            }
-        }
-        [report appendFormat:@"  AppleJPEGDriver t=0: map=[%@] hits(0..16)=[%@]\n",
-         jpgMaps.count ? [jpgMaps componentsJoinedByString:@","] : @"none",
-         jpgHits.count ? [jpgHits componentsJoinedByString:@","] : @"none"];
-        io->serviceClose(jpgConn);
-    }
-    if (jpgSvc) io->objectRelease(jpgSvc);
-
-    // 4B) Bidirectional IOConnectAddClient matrix across open UserClients <-> IOSurfaceRoot
-    [KPLog.shared append:@"[iokit.selectors] IOConnectAddClient matrix start"];
-    if (io->addClient) {
-        const char *clientPairs[] = { "AppleM2ScalerCSCDriver", "IOMobileFramebuffer", "AppleJPEGDriver" };
-        CFMutableDictionaryRef srM3 = io->matching("IOSurfaceRoot");
-        kp_io_service_t srS3 = srM3 ? io->getMatchingService(0, srM3) : 0;
-        kp_io_connect_t srC3 = 0;
-        NSMutableArray<NSString *> *acOut = [NSMutableArray array];
-        if (srS3 && io->serviceOpen(srS3, mach_task_self(), 0, &srC3) == KERN_SUCCESS && srC3) {
-            for (size_t pi = 0; pi < sizeof(clientPairs) / sizeof(clientPairs[0]); pi++) {
-                CFMutableDictionaryRef pm = io->matching(clientPairs[pi]);
-                kp_io_service_t ps = pm ? io->getMatchingService(0, pm) : 0;
-                kp_io_connect_t pc = 0;
-                if (ps && io->serviceOpen(ps, mach_task_self(), 0, &pc) == KERN_SUCCESS && pc) {
-                    kern_return_t a2s = io->addClient(pc, srC3);
-                    kern_return_t s2a = io->addClient(srC3, pc);
-                    [acOut addObject:[NSString stringWithFormat:@"%s(->sr=0x%x,sr->=0x%x)", clientPairs[pi], a2s, s2a]];
-                    io->serviceClose(pc);
-                }
-                if (ps) io->objectRelease(ps);
-            }
-            io->serviceClose(srC3);
-        }
-        if (srS3) io->objectRelease(srS3);
-        [report appendFormat:@"  IOConnectAddClient(matrix): [%@]\n", [acOut componentsJoinedByString:@", "]];
-    }
-
-    // 4C) AppleKeyStore container reachability, ucType sweep & expanded selector/shape map (0..159)
-    [KPLog.shared setBreadcrumb:@"iokit:applekeystore"];
-    {
-        CFMutableDictionaryRef aksMatch = io->matching("AppleKeyStore");
-        kp_io_service_t aksSvc = aksMatch ? io->getMatchingService(0, aksMatch) : 0;
-        kp_io_connect_t aksConn = 0;
-        kern_return_t aksOpen = aksSvc ? io->serviceOpen(aksSvc, mach_task_self(), 0, &aksConn) : (kern_return_t)0xe00002f0;
-        kern_return_t aksSel0 = (kern_return_t)0xe00002bd, aksSel2 = (kern_return_t)0xe00002bd, aksSel10 = (kern_return_t)0xe00002bd, aksSel147 = (kern_return_t)0xe00002bd;
-        kern_return_t s31Kr = (kern_return_t)0xe00002bd;
-        size_t s31OutSz = 0, s31Nz = 0;
-        uint64_t s31Q0 = 0, s31Q1 = 0;
-        NSMutableArray<NSString *> *aksUcTypes = [NSMutableArray array];
-        NSMutableArray<NSString *> *aksMapHits = [NSMutableArray array];
-        NSMutableArray<NSString *> *aksSelHits = [NSMutableArray array];
-        NSMutableArray<NSString *> *aksUcSelHits = [NSMutableArray array];
-        NSMutableArray<NSString *> *aksT1Out = [NSMutableArray array];
-        NSMutableArray<NSString *> *s31Swp = [NSMutableArray array];
-        if (aksSvc) {
-            for (uint32_t ut = 0; ut <= 8; ut++) {
-                kp_io_connect_t uC = 0;
-                kern_return_t ukr = io->serviceOpen(aksSvc, mach_task_self(), ut, &uC);
-                if (ukr == KERN_SUCCESS && uC) {
-                    [aksUcTypes addObject:[NSString stringWithFormat:@"t%u=0x0", ut]];
-                    if (ut >= 1 && ut <= 8) {
-                        const uint32_t ucProbeSels[] = { 0, 1, 16, 17, 31, 35, 54 };
-                        for (uint32_t us = 0; us < 64 && aksUcSelHits.count < 48; us++) {
-                            uint64_t uo[4] = {0}; uint32_t uoc = 4;
-                            kern_return_t ur0 = io->callMethod(uC, us, NULL, 0, NULL, 0, uo, &uoc, NULL, NULL);
-                            if (ur0 != (kern_return_t)0xe00002c1 && ur0 != (kern_return_t)0xe00002c7 && ur0 != (kern_return_t)0xe00002e2 && ur0 != (kern_return_t)0xe00002c2) {
-                                [aksUcSelHits addObject:[NSString stringWithFormat:@"t%u.s%u=0x%x(0x%llx)", ut, us, ur0, uo[0]]];
-                            }
-                        }
-                        for (size_t ui = 0; ui < sizeof(ucProbeSels) / sizeof(ucProbeSels[0]) && aksUcSelHits.count < 64; ui++) {
-                            uint32_t usel = ucProbeSels[ui];
-                            uint64_t usc = 0; uint32_t uin32 = 0;
-                            uint8_t uout[256] = {0}; size_t uosz = sizeof(uout);
-                            kern_return_t urm = io->callMethod(uC, usel, &usc, 1, &uin32, sizeof(uin32), NULL, NULL, uout, &uosz);
-                            if (urm != (kern_return_t)0xe00002c1 && urm != (kern_return_t)0xe00002c7 && urm != (kern_return_t)0xe00002e2 && urm != (kern_return_t)0xe00002c2 && urm != (kern_return_t)0xe00002e6) {
-                                [aksUcSelHits addObject:[NSString stringWithFormat:@"t%u.s%u(m)=0x%x(o%zu)", ut, usel, urm, uosz]];
-                                if (ut == 1 && (usel == 17 || usel == 35 || usel == 31)) {
-                                    uint64_t uq0 = 0, uq1 = 0;
-                                    if (uosz >= 8) memcpy(&uq0, uout, 8);
-                                    if (uosz >= 16) memcpy(&uq1, uout + 8, 8);
-                                    [aksT1Out addObject:[NSString stringWithFormat:@"s%u(o%zu,q=[0x%llx,0x%llx])", usel, uosz, uq0, uq1]];
-                                }
-                            }
-                        }
-                        if (ut == 1) {
-                            const size_t t1DerSzs[] = { 4096, 16384, 65536 };
-                            for (size_t tdi = 0; tdi < sizeof(t1DerSzs) / sizeof(t1DerSzs[0]); tdi++) {
-                                size_t tdSz = t1DerSzs[tdi];
-                                uint8_t *tDer = (uint8_t *)calloc(1, tdSz);
-                                if (tDer) {
-                                    tDer[0] = 0x30;
-                                    if (tdSz <= 128) {
-                                        tDer[1] = (uint8_t)(tdSz - 2);
-                                    } else if (tdSz <= 65535 + 4) {
-                                        size_t inner = tdSz - 4;
-                                        tDer[1] = 0x82;
-                                        tDer[2] = (uint8_t)((inner >> 8) & 0xff);
-                                        tDer[3] = (uint8_t)(inner & 0xff);
-                                    } else {
-                                        size_t inner = tdSz - 5;
-                                        tDer[1] = 0x83;
-                                        tDer[2] = (uint8_t)((inner >> 16) & 0xff);
-                                        tDer[3] = (uint8_t)((inner >> 8) & 0xff);
-                                        tDer[4] = (uint8_t)(inner & 0xff);
-                                    }
-                                    uint64_t tSc = 0; uint8_t tOut[256] = {0}; size_t tOut17 = sizeof(tOut), tOut35 = sizeof(tOut);
-                                    kern_return_t tk17 = io->callMethod(uC, 17, &tSc, 1, tDer, tdSz, NULL, NULL, tOut, &tOut17);
-                                    kern_return_t tk35 = io->callMethod(uC, 35, &tSc, 1, tDer, tdSz, NULL, NULL, tOut, &tOut35);
-                                    [aksT1Out addObject:[NSString stringWithFormat:@"t1der%zu(17=0x%x/o%zu,35=0x%x/o%zu)", tdSz, tk17, tOut17, tk35, tOut35]];
-                                    free(tDer);
-                                }
-                            }
-                        }
-                        if (ut == 1 && io->mapMemory) {
-                            for (uint32_t umt = 0; umt <= 4; umt++) {
-                                mach_vm_address_t uma = 0; mach_vm_size_t ums = 0;
-                                kern_return_t umkr = io->mapMemory(uC, umt, mach_task_self(), &uma, &ums, 1);
-                                if (umkr == KERN_SUCCESS && uma) {
-                                    [aksT1Out addObject:[NSString stringWithFormat:@"map%u=0x%llx(%lluB)", umt, (unsigned long long)uma, (unsigned long long)ums]];
-                                    if (io->unmapMemory) io->unmapMemory(uC, umt, mach_task_self(), uma);
-                                } else if (umkr != (kern_return_t)0xe00002c7 && umkr != (kern_return_t)0xe00002c2) {
-                                    [aksT1Out addObject:[NSString stringWithFormat:@"map%u=0x%x", umt, umkr]];
-                                }
-                            }
-                        }
-                    }
-                    io->serviceClose(uC);
-                } else if (ukr != (kern_return_t)0xe00002c2 && ukr != (kern_return_t)0xe00002c7) {
-                    [aksUcTypes addObject:[NSString stringWithFormat:@"t%u=0x%x", ut, ukr]];
-                }
-            }
-        }
-        if (aksOpen == KERN_SUCCESS && aksConn) {
-            uint64_t aksOut = 0; uint32_t aksOutCnt = 1;
-            aksSel0 = io->callMethod(aksConn, 0, NULL, 0, NULL, 0, &aksOut, &aksOutCnt, NULL, NULL);
-            uint64_t s2In[6] = {0}; uint64_t s2Out = 0; uint32_t s2OutCnt = 1;
-            aksSel2 = io->callMethod(aksConn, 2, s2In, 6, NULL, 0, &s2Out, &s2OutCnt, NULL, NULL);
-            uint8_t s10Out[64] = {0}; size_t s10OutSz = sizeof(s10Out);
-            aksSel10 = io->callMethod(aksConn, 10, NULL, 0, NULL, 0, NULL, NULL, s10Out, &s10OutSz);
-            uint64_t s147Out = 0; uint32_t s147OutCnt = 1;
-            aksSel147 = io->callMethod(aksConn, 147, NULL, 0, NULL, 0, &s147Out, &s147OutCnt, NULL, NULL);
-            if (io->mapMemory) {
-                for (uint32_t mt = 0; mt <= 2; mt++) {
-                    mach_vm_address_t ma = 0; mach_vm_size_t ms = 0;
-                    kern_return_t mkr = io->mapMemory(aksConn, mt, mach_task_self(), &ma, &ms, 1);
-                    if (mkr == KERN_SUCCESS && ma) {
-                        [aksMapHits addObject:[NSString stringWithFormat:@"t%u=0x%llx(%lluB)", mt, (unsigned long long)ma, (unsigned long long)ms]];
-                        if (io->unmapMemory) io->unmapMemory(aksConn, mt, mach_task_self(), ma);
-                    } else if (mkr != (kern_return_t)0xe00002c7 && mkr != (kern_return_t)0xe00002c2) {
-                        [aksMapHits addObject:[NSString stringWithFormat:@"t%u=0x%x", mt, mkr]];
-                    }
-                }
-            }
-            uint8_t s31Out[256] = {0};
-            s31OutSz = sizeof(s31Out);
-            uint64_t s31Sc = 0; uint32_t s31In32 = 0;
-            s31Kr = io->callMethod(aksConn, 31, &s31Sc, 1, &s31In32, sizeof(s31In32), NULL, NULL, s31Out, &s31OutSz);
-            if (s31Kr == KERN_SUCCESS && s31OutSz >= 16) {
-                memcpy(&s31Q0, s31Out, 8);
-                memcpy(&s31Q1, s31Out + 8, 8);
-            }
-            if (s31Kr == KERN_SUCCESS) {
-                for (size_t bi = 0; bi < s31OutSz && bi < sizeof(s31Out); bi++) {
-                    if (s31Out[bi]) s31Nz++;
-                }
-                for (uint64_t scv = 1; scv <= 4; scv++) {
-                    uint8_t so2[256] = {0}; size_t so2Sz = sizeof(so2);
-                    uint32_t si2 = 0;
-                    kern_return_t skr2 = io->callMethod(aksConn, 31, &scv, 1, &si2, sizeof(si2), NULL, NULL, so2, &so2Sz);
-                    [s31Swp addObject:[NSString stringWithFormat:@"%llu=0x%x(o%zu)", scv, skr2, so2Sz]];
-                }
-            }
-            // 27.0->27.2 AppleSEPKeyStore DER cache size sweep (sels 17, 35: 4B .. 64KiB)
-            const size_t derSzs[] = { 4, 256, 1024, 4096, 8192, 16384, 32768, 65536 };
-            for (size_t di = 0; di < sizeof(derSzs) / sizeof(derSzs[0]); di++) {
-                size_t dSz = derSzs[di];
-                uint8_t *derBuf = (uint8_t *)calloc(1, dSz);
-                if (derBuf) {
-                    derBuf[0] = 0x30;
-                    if (dSz <= 128) {
-                        derBuf[1] = (uint8_t)(dSz - 2);
-                    } else if (dSz <= 65535 + 4) {
-                        size_t inner = dSz - 4;
-                        derBuf[1] = 0x82;
-                        derBuf[2] = (uint8_t)((inner >> 8) & 0xff);
-                        derBuf[3] = (uint8_t)(inner & 0xff);
-                    } else {
-                        size_t inner = dSz - 5;
-                        derBuf[1] = 0x83;
-                        derBuf[2] = (uint8_t)((inner >> 16) & 0xff);
-                        derBuf[3] = (uint8_t)((inner >> 8) & 0xff);
-                        derBuf[4] = (uint8_t)(inner & 0xff);
-                    }
-                    uint64_t dSc = 0; uint8_t dOut[256] = {0}; size_t dOutSz = sizeof(dOut);
-                    kern_return_t dk17 = io->callMethod(aksConn, 17, &dSc, 1, derBuf, dSz, NULL, NULL, dOut, &dOutSz);
-                    uint64_t dq0 = 0;
-                    if (dk17 == KERN_SUCCESS && dOutSz >= 8) memcpy(&dq0, dOut, 8);
-                    size_t dOut35Sz = sizeof(dOut);
-                    kern_return_t dk35 = io->callMethod(aksConn, 35, &dSc, 1, derBuf, dSz, NULL, NULL, dOut, &dOut35Sz);
-                    [aksT1Out addObject:[NSString stringWithFormat:@"der%zu(17=0x%x/o%zu/q=0x%llx,35=0x%x/o%zu)", dSz, dk17, dOutSz, dq0, dk35, dOut35Sz]];
-                    free(derBuf);
-                }
-            }
-            uint8_t aksInSt[256] = {0};
-            const size_t aksStSzs[] = { 4, 8, 16, 24, 32, 48, 64, 128, 256 };
-            for (uint32_t sel = 0; sel < 160; sel++) {
-                uint64_t gOut[4] = {0}; uint32_t gCnt = 4;
-                kern_return_t r0 = io->callMethod(aksConn, sel, NULL, 0, NULL, 0, gOut, &gCnt, NULL, NULL);
-                if (r0 != (kern_return_t)0xe00002c1 && r0 != (kern_return_t)0xe00002c7 && r0 != (kern_return_t)0xe00002e2 && r0 != (kern_return_t)0xe00002c2) {
-                    [aksSelHits addObject:[NSString stringWithFormat:@"%u(0)=0x%x(oc=%u,v=0x%llx/0x%llx)", sel, r0, gCnt, gOut[0], gOut[1]]];
-                    continue;
-                }
-                BOOL matched = NO;
-                for (uint32_t scN = 1; scN <= 4 && !matched; scN++) {
-                    uint64_t scBuf[4] = {0}; uint64_t oSc[4] = {0}; uint32_t ocN = 4;
-                    kern_return_t rN = io->callMethod(aksConn, sel, scBuf, scN, NULL, 0, oSc, &ocN, NULL, NULL);
-                    if (rN != (kern_return_t)0xe00002c1 && rN != (kern_return_t)0xe00002c7 && rN != (kern_return_t)0xe00002e2 && rN != (kern_return_t)0xe00002c2) {
-                        [aksSelHits addObject:[NSString stringWithFormat:@"%u(%usc)=0x%x(v=0x%llx)", sel, scN, rN, oSc[0]]];
-                        matched = YES;
-                    }
-                }
-                for (size_t si = 0; si < sizeof(aksStSzs) / sizeof(aksStSzs[0]) && !matched; si++) {
-                    uint8_t oSt[256] = {0}; size_t oStSz = sizeof(oSt);
-                    kern_return_t rs = io->callMethod(aksConn, sel, NULL, 0, aksInSt, aksStSzs[si], NULL, NULL, oSt, &oStSz);
-                    if (rs != (kern_return_t)0xe00002c1 && rs != (kern_return_t)0xe00002c7 && rs != (kern_return_t)0xe00002e2 && rs != (kern_return_t)0xe00002c2) {
-                        [aksSelHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(o=%zu)", sel, aksStSzs[si], rs, oStSz]];
-                        matched = YES;
-                    }
-                }
-                if (!matched && aksSelHits.count < 36) {
-                    const size_t mixSzs[] = { 4, 16, 32, 64 };
-                    for (uint32_t msc = 1; msc <= 2 && !matched; msc++) {
-                        uint64_t mScBuf[2] = {0};
-                        for (size_t mi = 0; mi < sizeof(mixSzs) / sizeof(mixSzs[0]) && !matched; mi++) {
-                            uint8_t oMix[256] = {0}; size_t oMixSz = sizeof(oMix);
-                            kern_return_t rm = io->callMethod(aksConn, sel, mScBuf, msc, aksInSt, mixSzs[mi], NULL, NULL, oMix, &oMixSz);
-                            if (rm != (kern_return_t)0xe00002c1 && rm != (kern_return_t)0xe00002c7 && rm != (kern_return_t)0xe00002e2 && rm != (kern_return_t)0xe00002c2) {
-                                [aksSelHits addObject:[NSString stringWithFormat:@"%u(%usc+st%zu)=0x%x(o=%zu)", sel, msc, mixSzs[mi], rm, oMixSz]];
-                                matched = YES;
-                            }
-                        }
-                    }
-                }
-            }
-            io->serviceClose(aksConn);
-        }
-        if (aksSvc) io->objectRelease(aksSvc);
-        [report appendFormat:@"  AppleKeyStore t=0: open=0x%x sel0=0x%x sel2=0x%x sel10=0x%x sel147=0x%x s31=(0x%x,o=%zu,nz=%zu,q=[0x%llx,0x%llx],sw=[%@]) uc=[%@] ucHits=[%@] t1=[%@] map=[%@] hits=[%@]\n",
-         aksOpen, aksSel0, aksSel2, aksSel10, aksSel147,
-         s31Kr, s31OutSz, s31Nz, s31Q0, s31Q1,
-         s31Swp.count ? [s31Swp componentsJoinedByString:@","] : @"none",
-         aksUcTypes.count ? [aksUcTypes componentsJoinedByString:@","] : @"none",
-         aksUcSelHits.count ? [aksUcSelHits componentsJoinedByString:@","] : @"none",
-         aksT1Out.count ? [aksT1Out componentsJoinedByString:@","] : @"none",
-         aksMapHits.count ? [aksMapHits componentsJoinedByString:@","] : @"none",
-         aksSelHits.count ? [aksSelHits componentsJoinedByString:@","] : @"none"];
-    }
-
-    // 4D) Remaining openable HID/Sensor classes (t=2) + Audio/Skywalk/Security IORegistry match audit
-    [KPLog.shared setBreadcrumb:@"iokit:hid_audio_extra"];
-    {
-        const char *openSensors[] = {
-            "AppleSPUHIDDriver", "AppleSPUVD6287", "IOHIDEventDriver",
-            "AppleSphinxProxHIDEventDriver", "AppleM68Buttons", "AppleARMPMUTempSensor",
-            "AppleEmbeddedNVMeTemperatureSensor", "AHSTemperatureReporter"
-        };
-        NSMutableArray<NSString *> *sensorSummary = [NSMutableArray array];
-        for (size_t si = 0; si < sizeof(openSensors) / sizeof(openSensors[0]); si++) {
-            CFMutableDictionaryRef sm = io->matching(openSensors[si]);
-            kp_io_service_t ss = sm ? io->getMatchingService(0, sm) : 0;
-            if (!ss) {
-                [sensorSummary addObject:[NSString stringWithFormat:@"%s=nf", openSensors[si]]];
-                continue;
-            }
-            kp_io_connect_t sc = 0;
-            kern_return_t okr = io->serviceOpen(ss, mach_task_self(), 2, &sc);
-            if (okr == KERN_SUCCESS && sc) {
-                NSMutableArray<NSString *> *sHits = [NSMutableArray array];
-                for (uint32_t sel = 0; sel < 16 && sHits.count < 8; sel++) {
-                    uint64_t oSc[4] = {0}; uint32_t oCnt = 4;
-                    kern_return_t r0 = io->callMethod(sc, sel, NULL, 0, NULL, 0, oSc, &oCnt, NULL, NULL);
-                    if (r0 != (kern_return_t)0xe00002c2 && r0 != (kern_return_t)0xe00002c7 && r0 != (kern_return_t)0xe00002c1) {
-                        [sHits addObject:[NSString stringWithFormat:@"%u=0x%x(oc=%u,v=0x%llx)", sel, (unsigned)r0, oCnt, oCnt ? oSc[0] : 0ULL]];
-                    } else {
-                        uint64_t in1 = 0;
-                        oCnt = 4;
-                        kern_return_t r1 = io->callMethod(sc, sel, &in1, 1, NULL, 0, oSc, &oCnt, NULL, NULL);
-                        if (r1 != (kern_return_t)0xe00002c2 && r1 != (kern_return_t)0xe00002c7 && r1 != (kern_return_t)0xe00002c1) {
-                            [sHits addObject:[NSString stringWithFormat:@"%u(1sc)=0x%x(oc=%u,v=0x%llx)", sel, (unsigned)r1, oCnt, oCnt ? oSc[0] : 0ULL]];
-                        }
-                    }
-                }
-                mach_vm_address_t ma = 0; mach_vm_size_t ms = 0;
-                kern_return_t mkr = io->mapMemory ? io->mapMemory(sc, 0, mach_task_self(), &ma, &ms, 1) : (kern_return_t)0xe00002c7;
-                if (mkr == KERN_SUCCESS && ma && io->unmapMemory) io->unmapMemory(sc, 0, mach_task_self(), ma);
-                [sensorSummary addObject:[NSString stringWithFormat:@"%s(m0=0x%x/0x%llx,hits=[%@])",
-                                          openSensors[si], (unsigned)mkr, (unsigned long long)ms,
-                                          sHits.count ? [sHits componentsJoinedByString:@","] : @"none"]];
-                io->serviceClose(sc);
-            } else {
-                [sensorSummary addObject:[NSString stringWithFormat:@"%s=0x%x", openSensors[si], (unsigned)okr]];
-            }
-            io->objectRelease(ss);
-        }
-        const char *extraSvcs[] = {
-            "AppleARMIISAudio", "IOAudio2Device", "AppleAOPAudio", "AppleEmbeddedAudio",
-            "IOSkywalkLegacyEthernet", "AppleImage4", "AppleMobileApNonce", "IONVRAM",
-            "CoreAnalyticsHub", "AppleNANDConfig"
-        };
-        NSMutableArray<NSString *> *extraOut = [NSMutableArray array];
-        for (size_t ei = 0; ei < sizeof(extraSvcs) / sizeof(extraSvcs[0]); ei++) {
-            CFMutableDictionaryRef em = io->matching(extraSvcs[ei]);
-            kp_io_service_t es = em ? io->getMatchingService(0, em) : 0;
-            if (!es) {
-                [extraOut addObject:[NSString stringWithFormat:@"%s=nf", extraSvcs[ei]]];
-                continue;
-            }
-            kp_io_connect_t ec = 0;
-            kern_return_t ekr = io->serviceOpen(es, mach_task_self(), 0, &ec);
-            if (ekr == KERN_SUCCESS && ec) {
-                [extraOut addObject:[NSString stringWithFormat:@"%s=OPEN_OK", extraSvcs[ei]]];
-                io->serviceClose(ec);
-            } else {
-                [extraOut addObject:[NSString stringWithFormat:@"%s=0x%x", extraSvcs[ei], (unsigned)ekr]];
-            }
-            io->objectRelease(es);
-        }
-        [report appendFormat:@"  HID/Sensor t=2 sweep: [%@]\n  Extra IORegistry match: [%@]\n",
-         [sensorSummary componentsJoinedByString:@" | "],
-         [extraOut componentsJoinedByString:@", "]];
     }
 
     if (liveSurf) CFRelease(liveSurf);

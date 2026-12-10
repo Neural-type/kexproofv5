@@ -234,6 +234,9 @@ static BOOL KPOpenLiveLog(void) {
         }
     }
 
+    if (!unfinished) {
+        return nil;
+    }
     if (unfinishedOut) *unfinishedOut = unfinished;
     return summary;
 }
