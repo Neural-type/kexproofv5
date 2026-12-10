@@ -12,6 +12,8 @@ typedef struct {
     CFTypeRef capturedFmt;
     OSStatus status;
     uint32_t infoFlags;
+    uint32_t cbCount;
+    size_t lastBytes;
 } KPVTEncCapCtx;
 
 static void KPVTEncOutputCB(void *outputCallbackRefCon, void *sourceFrameRefCon, OSStatus status, uint32_t infoFlags, CFTypeRef sampleBuffer) {
@@ -20,6 +22,7 @@ static void KPVTEncOutputCB(void *outputCallbackRefCon, void *sourceFrameRefCon,
     if (!ctx) return;
     ctx->status = status;
     ctx->infoFlags = infoFlags;
+    ctx->cbCount++;
     if (sampleBuffer && !ctx->capturedSample) {
         ctx->capturedSample = CFRetain(sampleBuffer);
     }
@@ -370,6 +373,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         typedef OSStatus (*KPVTCompCompleteFn)(CFTypeRef, KPCMTime);
         typedef void (*KPVTCompInvFn)(CFTypeRef);
         typedef OSStatus (*KPVTSessSetPropFn)(CFTypeRef, CFStringRef, CFTypeRef);
+        typedef OSStatus (*KPVTSessCopyPropFn)(CFTypeRef, CFStringRef, CFAllocatorRef, CFTypeRef *);
         typedef OSStatus (*KPCVPixelCreateFn)(CFAllocatorRef, size_t, size_t, uint32_t, CFDictionaryRef, CFTypeRef *);
         typedef OSStatus (*KPCMH264FmtCreateFn)(CFAllocatorRef, size_t, const uint8_t * const *, const size_t *, int, CFTypeRef *);
         typedef CFTypeRef (*KPCMSampleGetFmtFn)(CFTypeRef);
@@ -389,6 +393,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         KPVTCompCompleteFn fnCompComplete = vtH ? (KPVTCompCompleteFn)dlsym(vtH, "VTCompressionSessionCompleteFrames") : NULL;
         KPVTCompInvFn fnCompInv = vtH ? (KPVTCompInvFn)dlsym(vtH, "VTCompressionSessionInvalidate") : NULL;
         KPVTSessSetPropFn fnSetProp = vtH ? (KPVTSessSetPropFn)dlsym(vtH, "VTSessionSetProperty") : NULL;
+        KPVTSessCopyPropFn fnCopyProp = vtH ? (KPVTSessCopyPropFn)dlsym(vtH, "VTSessionCopyProperty") : NULL;
         KPCVPixelCreateFn fnPixCreate = cvH ? (KPCVPixelCreateFn)dlsym(cvH, "CVPixelBufferCreate") : NULL;
         KPCMH264FmtCreateFn fnH264Fmt = cmH ? (KPCMH264FmtCreateFn)dlsym(cmH, "CMVideoFormatDescriptionCreateFromH264ParameterSets") : NULL;
         KPCMSampleGetFmtFn fnSmpGetFmt = cmH ? (KPCMSampleGetFmtFn)dlsym(cmH, "CMSampleBufferGetFormatDescription") : NULL;
@@ -554,7 +559,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
              (int)c4k, (int)c4kEnc, (int)c8kW, (int)c8kWEnc, (int)c8kH, (int)cDrain, (int)undrainEnc,
              (int)c4k10, (int)c4k10Enc, (int)cNonContig];
 
-            // 27.3b1->b2 AppleAVE2 DPB/MCTFOutput overflow + PrepareToEncodeFrames + EncodeFrame across extreme geometries
+            // 27.3b1->b2 AppleAVE2 DPB/MCTFOutput overflow + PrepareToEncodeFrames + EncodeFrame + CompleteFrames + output callback status across extreme geometries
             struct KPAveGeom { const char *tag; int32_t w, h; uint32_t codec; int delay; };
             static const struct KPAveGeom aveCases[6] = {
                 { "hevc_32k",   32768, 32768, 'hvc1', 16 },
@@ -567,16 +572,25 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             NSMutableArray<NSString *> *aveOvHits = [NSMutableArray array];
             for (size_t ai = 0; ai < 6; ai++) {
                 CFTypeRef csOv = NULL;
+                KPVTEncCapCtx ovCap = {0};
+                ovCap.status = -1;
                 OSStatus ovSt = fnCompCreate(kCFAllocatorDefault, aveCases[ai].w, aveCases[ai].h, aveCases[ai].codec,
-                                             NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csOv);
-                OSStatus ovProp = -1, ovPrep = -1, ovEnc = -1, ovEncBadPts = -1;
-                int pbUsedW = 0;
+                                             NULL, NULL, kCFAllocatorDefault, (void *)KPVTEncOutputCB, &ovCap, &csOv);
+                OSStatus ovProp = -1, ovPrep = -1, ovEnc = -1, ovEncBadPts = -1, ovComp = -1;
+                int pbUsedW = 0, hwEnc = -1;
                 if (ovSt == noErr && csOv) {
                     if (fnSetProp) {
                         ovProp = fnSetProp(csOv, CFSTR("AllowTemporalCompression"), kCFBooleanTrue);
                         fnSetProp(csOv, CFSTR("AllowFrameReordering"), kCFBooleanTrue);
                         fnSetProp(csOv, CFSTR("RealTime"), kCFBooleanFalse);
                         fnSetProp(csOv, CFSTR("MaxFrameDelayCount"), (__bridge CFTypeRef)@(aveCases[ai].delay));
+                    }
+                    if (fnCopyProp) {
+                        CFTypeRef hwVal = NULL;
+                        if (fnCopyProp(csOv, CFSTR("UsingHardwareAcceleratedVideoEncoder"), kCFAllocatorDefault, &hwVal) == noErr && hwVal) {
+                            if (CFGetTypeID(hwVal) == CFBooleanGetTypeID()) hwEnc = CFBooleanGetValue((CFBooleanRef)hwVal) ? 1 : 0;
+                            CFRelease(hwVal);
+                        }
                     }
                     if (fnCompPrepare) {
                         ovPrep = fnCompPrepare(csOv);
@@ -597,15 +611,24 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                             KPCMTime p0 = { 0, 30, 1, 0 }, pJump = { 0x7fffffff, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
                             ovEnc = fnCompEncode(csOv, pbOv, p0, dur, NULL, NULL, NULL);
                             ovEncBadPts = fnCompEncode(csOv, pbOv, pJump, dur, NULL, NULL, NULL);
-                            if (ai == 5 && fnCompComplete) fnCompComplete(csOv, invT);
+                            if (fnCompComplete) ovComp = fnCompComplete(csOv, invT);
                             CFRelease(pbOv);
                         }
+                    }
+                    if (ovCap.capturedSample) {
+                        if (fnSmpGetData && fnBlkLen) {
+                            CFTypeRef db = fnSmpGetData(ovCap.capturedSample);
+                            if (db) ovCap.lastBytes = fnBlkLen(db);
+                        }
+                        CFRelease(ovCap.capturedSample);
                     }
                     if (fnCompInv) fnCompInv(csOv);
                     CFRelease(csOv);
                 }
-                [aveOvHits addObject:[NSString stringWithFormat:@"%s=(c=%d,p=%d,pr=%d,pb=%d,e=%d,j=%d)",
-                                      aveCases[ai].tag, (int)ovSt, (int)ovProp, (int)ovPrep, pbUsedW, (int)ovEnc, (int)ovEncBadPts]];
+                [aveOvHits addObject:[NSString stringWithFormat:@"%s=(c=%d,p=%d,hw=%d,pr=%d,pb=%d,e=%d,j=%d,cmp=%d,cb=%u:%d:%zu)",
+                                      aveCases[ai].tag, (int)ovSt, (int)ovProp, hwEnc, (int)ovPrep, pbUsedW,
+                                      (int)ovEnc, (int)ovEncBadPts, (int)ovComp,
+                                      ovCap.cbCount, (int)ovCap.status, ovCap.lastBytes]];
             }
             [report appendFormat:@"  AVE2 27.3b2 ov: sess=[%@]\n",
              [aveOvHits componentsJoinedByString:@","]];

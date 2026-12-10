@@ -1767,7 +1767,70 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         [pBufs removeAllObjects];
                         [pSets removeAllObjects];
                     }
-                    [report appendFormat:@"  MTLResidencySet pressure(27.3b1): %@\n", resPressInfo];
+                    // Overlapping shared-member residency sets + concurrent commit/removeAll/evict stress (27.3 IOGPUGroupMemory::evict)
+                    NSString *resOvInfo = @"skip";
+                    if (mtlQ && [mtlQ respondsToSelector:qAddResSel] && [mtlQ respondsToSelector:qCmdBufSel]) {
+                        SEL recMaxSel = NSSelectorFromString(@"recommendedMaxWorkingSetSize");
+                        SEL curAllocSel = NSSelectorFromString(@"currentAllocatedSize");
+                        SEL rmAllSel3 = NSSelectorFromString(@"removeAllAllocations");
+                        uint64_t recMax = [mtlDev respondsToSelector:recMaxSel] ?
+                            ((uint64_t (*)(id, SEL))[mtlDev methodForSelector:recMaxSel])(mtlDev, recMaxSel) : 0ULL;
+                        id ovSetA = rDescImm ? ((id (*)(id, SEL, id, NSError **))[mtlDev methodForSelector:newResSel])(mtlDev, newResSel, rDescImm, &immErr) : nil;
+                        id ovSetB = rDescImm ? ((id (*)(id, SEL, id, NSError **))[mtlDev methodForSelector:newResSel])(mtlDev, newResSel, rDescImm, &immErr) : nil;
+                        NSMutableArray *ovBufs = [NSMutableArray arrayWithCapacity:64];
+                        if (ovSetA && ovSetB) {
+                            for (int bi = 0; bi < 64; bi++) {
+                                id ob = [mtlDev respondsToSelector:bufLenSel] ?
+                                    ((id (*)(id, SEL, NSUInteger, NSUInteger))[mtlDev methodForSelector:bufLenSel])(mtlDev, bufLenSel, 1048576, 0) : nil;
+                                if (ob) {
+                                    [ovBufs addObject:ob];
+                                    if ([ovSetA respondsToSelector:addAllocSel]) ((void (*)(id, SEL, id))[ovSetA methodForSelector:addAllocSel])(ovSetA, addAllocSel, ob);
+                                    if ([ovSetB respondsToSelector:addAllocSel]) ((void (*)(id, SEL, id))[ovSetB methodForSelector:addAllocSel])(ovSetB, addAllocSel, ob);
+                                }
+                            }
+                            if ([ovSetA respondsToSelector:commitResSel]) ((void (*)(id, SEL))[ovSetA methodForSelector:commitResSel])(ovSetA, commitResSel);
+                            if ([ovSetB respondsToSelector:commitResSel]) ((void (*)(id, SEL))[ovSetB methodForSelector:commitResSel])(ovSetB, commitResSel);
+                            ((void (*)(id, SEL, id))[mtlQ methodForSelector:qAddResSel])(mtlQ, qAddResSel, ovSetA);
+                            ((void (*)(id, SEL, id))[mtlQ methodForSelector:qAddResSel])(mtlQ, qAddResSel, ovSetB);
+                            id ocb = ((id (*)(id, SEL))[mtlQ methodForSelector:qCmdBufSel])(mtlQ, qCmdBufSel);
+                            if (ocb && [ocb respondsToSelector:cbCommitSel]) ((void (*)(id, SEL))[ocb methodForSelector:cbCommitSel])(ocb, cbCommitSel);
+                            dispatch_group_t og = dispatch_group_create();
+                            dispatch_queue_t oq = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+                            for (int wi = 0; wi < 4; wi++) {
+                                dispatch_group_async(og, oq, ^{
+                                    for (int iter = 0; iter < 8; iter++) {
+                                        if ((wi & 1) == 0) {
+                                            if ([ovSetA respondsToSelector:rmAllSel3]) ((void (*)(id, SEL))[ovSetA methodForSelector:rmAllSel3])(ovSetA, rmAllSel3);
+                                            if ([ovSetA respondsToSelector:commitResSel]) ((void (*)(id, SEL))[ovSetA methodForSelector:commitResSel])(ovSetA, commitResSel);
+                                            for (NSUInteger bi = 0; bi < ovBufs.count; bi += 2) {
+                                                if ([ovSetA respondsToSelector:addAllocSel]) ((void (*)(id, SEL, id))[ovSetA methodForSelector:addAllocSel])(ovSetA, addAllocSel, ovBufs[bi]);
+                                            }
+                                            if ([ovSetA respondsToSelector:commitResSel]) ((void (*)(id, SEL))[ovSetA methodForSelector:commitResSel])(ovSetA, commitResSel);
+                                        } else {
+                                            if ([ovSetB respondsToSelector:reqResSel]) ((void (*)(id, SEL))[ovSetB methodForSelector:reqResSel])(ovSetB, reqResSel);
+                                            if ([ovSetB respondsToSelector:endResSel]) ((void (*)(id, SEL))[ovSetB methodForSelector:endResSel])(ovSetB, endResSel);
+                                        }
+                                    }
+                                });
+                            }
+                            dispatch_group_wait(og, DISPATCH_TIME_FOREVER);
+                            if (ocb && [ocb respondsToSelector:cbWaitSel]) ((void (*)(id, SEL))[ocb methodForSelector:cbWaitSel])(ocb, cbWaitSel);
+                            uint64_t curAlloc = [mtlDev respondsToSelector:curAllocSel] ?
+                                ((uint64_t (*)(id, SEL))[mtlDev methodForSelector:curAllocSel])(mtlDev, curAllocSel) : 0ULL;
+                            if ([mtlQ respondsToSelector:qRemResSel]) {
+                                ((void (*)(id, SEL, id))[mtlQ methodForSelector:qRemResSel])(mtlQ, qRemResSel, ovSetA);
+                                ((void (*)(id, SEL, id))[mtlQ methodForSelector:qRemResSel])(mtlQ, qRemResSel, ovSetB);
+                            }
+                            if ([ovSetA respondsToSelector:endResSel]) ((void (*)(id, SEL))[ovSetA methodForSelector:endResSel])(ovSetA, endResSel);
+                            if ([ovSetB respondsToSelector:endResSel]) ((void (*)(id, SEL))[ovSetB methodForSelector:endResSel])(ovSetB, endResSel);
+                            if ([ovSetA respondsToSelector:invResSel]) ((void (*)(id, SEL))[ovSetA methodForSelector:invResSel])(ovSetA, invResSel);
+                            if ([ovSetB respondsToSelector:invResSel]) ((void (*)(id, SEL))[ovSetB methodForSelector:invResSel])(ovSetB, invResSel);
+                            resOvInfo = [NSString stringWithFormat:@"recMax=%lluMB,cur=%lluMB,bufs=%lu",
+                                         recMax >> 20, curAlloc >> 20, (unsigned long)ovBufs.count];
+                        }
+                        [ovBufs removeAllObjects];
+                    }
+                    [report appendFormat:@"  MTLResidencySet pressure(27.3b1): %@ | overlap=[%@]\n", resPressInfo, resOvInfo];
                 }
             } else {
                 [report appendFormat:@"  MTLResidencySet: nil err=%@\n", rErr ? rErr.localizedDescription : @"none"];
