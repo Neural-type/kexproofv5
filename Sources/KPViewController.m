@@ -176,6 +176,7 @@
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_PageEndGuard],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthStepAndDARTWindow],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_LargeWidthOOB],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_UpscaleAndMaxWidth],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModePosY],
     ];
     NSMutableArray<NSMutableArray<id<KPTestModule>> *> *groups = [NSMutableArray array];

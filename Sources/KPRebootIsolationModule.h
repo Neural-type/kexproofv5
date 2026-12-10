@@ -44,7 +44,8 @@ typedef NS_ENUM(NSInteger, KPRebootIsolationMode) {
     KPRebootIsolationModeAutoX420_PageEdgeAndAliasProt = 40,
     KPRebootIsolationModeAutoX420_PageEndGuard = 41,
     KPRebootIsolationModeAutoX420_WidthStepAndDARTWindow = 42,
-    KPRebootIsolationModeAutoX420_LargeWidthOOB = 43
+    KPRebootIsolationModeAutoX420_LargeWidthOOB = 43,
+    KPRebootIsolationModeAutoX420_UpscaleAndMaxWidth = 44
 };
 
 @interface KPRebootIsolationModule : NSObject <KPTestModule>
