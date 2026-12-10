@@ -61,7 +61,8 @@ typedef NS_ENUM(NSInteger, KPRebootIsolationMode) {
     KPRebootIsolationModeAutoX420_CapAndOffsetControl = 57,
     KPRebootIsolationModeAutoX420_BprAndAlignEdge = 58,
     KPRebootIsolationModeAutoX420_Width65762And65764Matrix = 59,
-    KPRebootIsolationModeAutoX420_Width65764PlaneAndBpr = 60
+    KPRebootIsolationModeAutoX420_Width65764PlaneAndBpr = 60,
+    KPRebootIsolationModeAutoX420_Width65764ScaleAndStep = 61
 };
 
 @interface KPRebootIsolationModule : NSObject <KPTestModule>
