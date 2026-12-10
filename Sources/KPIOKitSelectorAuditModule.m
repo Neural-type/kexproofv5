@@ -440,11 +440,8 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
         NSString *timeoutLine = [NSString stringWithFormat:
             @"  %-24s t=%u TIMEOUT after %lldms at sel=%d shape=%d (kernel call blocked)\n",
             serviceName, ucType, timeoutMs, (int)lastSel, (int)lastShape];
-         [timeoutLine stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
         return timeoutLine;
     }
-    NSString *firstLine = [[result componentsSeparatedByString:@"\n"] firstObject] ?: @"";
-     [firstLine stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
     return result ?: @"";
 }
 
