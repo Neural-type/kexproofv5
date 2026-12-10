@@ -429,6 +429,58 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
          ctrlPages, ctrlNz, ctrlPx0, misPages, misNz, misPx0];
     }
 
+    // CoreGraphics PDF large-matrix glyph rasterization clamp check (26.7.1 aa_double_to_fixed baseline on 27.0.1)
+    {
+        NSMutableData *gpdf = [NSMutableData data];
+        [gpdf appendData:[@"%PDF-1.4\n" dataUsingEncoding:NSASCIIStringEncoding]];
+        NSMutableArray<NSNumber *> *goff = [NSMutableArray array];
+        void (^addGObj)(NSString *) = ^(NSString *s) {
+            [goff addObject:@(gpdf.length)];
+            [gpdf appendData:[s dataUsingEncoding:NSASCIIStringEncoding]];
+        };
+        addGObj(@"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        addGObj(@"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        addGObj(@"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n");
+        const char *gStream = "BT /F1 1 Tf 1000000 0 0 1000000 -500000 -500000 Tm (A) Tj ET\n";
+        addGObj([NSString stringWithFormat:@"4 0 obj\n<< /Length %zu >>\nstream\n%sendstream\nendobj\n", strlen(gStream), gStream]);
+        addGObj(@"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+        NSUInteger gXrefOff = gpdf.length;
+        NSMutableString *gXref = [NSMutableString stringWithFormat:@"xref\n0 %lu\n0000000000 65535 f \n", (unsigned long)(goff.count + 1)];
+        for (NSNumber *off in goff) {
+            [gXref appendFormat:@"%010lu 00000 n \n", (unsigned long)off.unsignedIntegerValue];
+        }
+        [gXref appendFormat:@"trailer\n<< /Size %lu /Root 1 0 R >>\nstartxref\n%lu\n%%%%EOF\n",
+         (unsigned long)(goff.count + 1), (unsigned long)gXrefOff];
+        [gpdf appendData:[gXref dataUsingEncoding:NSASCIIStringEncoding]];
+
+        size_t gPages = 0;
+        int gNz = 0;
+        CGDataProviderRef gProv = CGDataProviderCreateWithCFData((__bridge CFDataRef)gpdf);
+        if (gProv) {
+            CGPDFDocumentRef gDoc = CGPDFDocumentCreateWithProvider(gProv);
+            if (gDoc) {
+                gPages = CGPDFDocumentGetNumberOfPages(gDoc);
+                CGPDFPageRef gPage = (gPages >= 1) ? CGPDFDocumentGetPage(gDoc, 1) : NULL;
+                if (gPage) {
+                    CGColorSpaceRef gCs = CGColorSpaceCreateDeviceGray();
+                    uint8_t gPx[64 * 64] = {0};
+                    CGContextRef gCtx = CGBitmapContextCreate(gPx, 64, 64, 8, 64, gCs, kCGImageAlphaNone);
+                    if (gCtx) {
+                        CGContextDrawPDFPage(gCtx, gPage);
+                        for (size_t gi = 0; gi < sizeof(gPx); gi++) {
+                            if (gPx[gi]) gNz++;
+                        }
+                        CGContextRelease(gCtx);
+                    }
+                    if (gCs) CGColorSpaceRelease(gCs);
+                }
+                CGPDFDocumentRelease(gDoc);
+            }
+            CGDataProviderRelease(gProv);
+        }
+        [report appendFormat:@"  CGPDFGlyphClamp(1e6): p=%zu nz=%d\n", gPages, gNz];
+    }
+
     [report appendString:@"\n--- Phase 4: VideoToolbox / AppleAVE2 / AppleAVD Boundary ---\n"];
     {
         typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch; } KPCMTime;
