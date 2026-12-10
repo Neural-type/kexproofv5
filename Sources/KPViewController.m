@@ -185,6 +185,7 @@
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_MaxDestAndStrideFormula],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthAbortAndSourceBounds],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_WidthCutoffAndWriteCap],
+        [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModeAutoX420_ExactCutoffAndBprControl],
         [[KPRebootIsolationModule alloc] initWithMode:KPRebootIsolationModePosY],
     ];
     NSMutableArray<NSMutableArray<id<KPTestModule>> *> *groups = [NSMutableArray array];
