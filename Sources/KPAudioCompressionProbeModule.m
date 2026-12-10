@@ -681,10 +681,10 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
 
             // 27.3b1->b2 AppleAVE2 DPB/MCTFOutput overflow + AppleAVE2Driver ucType 0..8 sweep
             NSMutableArray<NSString *> *aveUcHits = [NSMutableArray array];
-            const KPIOConnectSyms *aveIo = KPLoadIOKitSymbols();
-            if (aveIo && aveIo->serviceMatching && aveIo->getMatchingService && aveIo->serviceOpen && aveIo->serviceClose && aveIo->objectRelease) {
-                CFMutableDictionaryRef aveMatch = aveIo->serviceMatching("AppleAVE2Driver");
-                io_object_t aveSvc = aveMatch ? aveIo->getMatchingService(0, aveMatch) : 0;
+            const KPIOKitAPI *aveIo = KPGetIOKitAPI();
+            if (aveIo && aveIo->ready) {
+                CFMutableDictionaryRef aveMatch = aveIo->matching("AppleAVE2Driver");
+                kp_io_service_t aveSvc = aveMatch ? aveIo->getMatchingService(0, aveMatch) : 0;
                 if (aveSvc) {
                     for (uint32_t ut = 0; ut <= 8; ut++) {
                         kp_io_connect_t aveConn = 0;
