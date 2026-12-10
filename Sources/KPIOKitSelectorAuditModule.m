@@ -5853,6 +5853,45 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         }
                     }
 
+                    // 27.3 AppleM2ScalerCSCDriver validateBufferRegions: tiled/planar offset near AllocSize + HCU/Interchange opts
+                    NSMutableArray<NSString *> *tileOffHits = [NSMutableArray array];
+                    {
+                        IOSurfaceRef tileDst = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                            (__bridge NSString *)kIOSurfaceWidth: @64,
+                            (__bridge NSString *)kIOSurfaceHeight: @64,
+                            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                            (__bridge NSString *)kIOSurfaceAllocSize: @16384,
+                            @"IOSurfacePlaneInfo": @[
+                                @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @12288, @"IOSurfacePlaneSize": @4096 },
+                                @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @14336, @"IOSurfacePlaneSize": @2048 }
+                            ]
+                        });
+                        if (tileDst && fTransfer) {
+                            kern_return_t tOffKr = fTransfer(accel, liveSurf, tileDst, NULL, NULL, NULL, NULL);
+                            kern_return_t tHcuKr = fTransfer(accel, liveSurf, tileDst, (__bridge CFDictionaryRef)@{
+                                @"IOSurfaceAcceleratorHCUApiVersion": @1,
+                                @"Transform": @1
+                            }, NULL, NULL, NULL);
+                            [tileOffHits addObject:[NSString stringWithFormat:@"420edge=(0x%x,hcu=0x%x)", (unsigned)tOffKr, (unsigned)tHcuKr]];
+                            CFRelease(tileDst);
+                        }
+                        IOSurfaceRef v08Dst = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                            (__bridge NSString *)kIOSurfaceWidth: @128,
+                            (__bridge NSString *)kIOSurfaceHeight: @128,
+                            (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'&v08'),
+                            (__bridge NSString *)kIOSurfaceAllocSize: @32768
+                        });
+                        if (v08Dst && fTransfer) {
+                            kern_return_t v08Kr = fTransfer(accel, liveSurf, v08Dst, (__bridge CFDictionaryRef)@{
+                                @"IOSurfaceAcceleratorHCUApiVersion": @1,
+                                @"HtpcLargeHeaders": @YES
+                            }, NULL, NULL, NULL);
+                            [tileOffHits addObject:[NSString stringWithFormat:@"v08=0x%x(pl=%zu,sz=%zu)",
+                                                    (unsigned)v08Kr, IOSurfaceGetPlaneCount(v08Dst), IOSurfaceGetAllocSize(v08Dst)]];
+                            CFRelease(v08Dst);
+                        }
+                    }
+
                     NSMutableArray<NSString *> *hcuCstrs = [NSMutableArray array];
                     if (isaDl.dli_fbase) {
                         unsigned long hSecSz = 0;
@@ -5861,7 +5900,7 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                         if (hSecPtr && hSecSz > 0 && hSecSz < (1024 * 1024) && KPSafeReadU8((vm_address_t)hSecPtr, 0, &hChk0)) {
                             size_t hPos = 0;
                             vm_size_t hLastPg = (vm_size_t)-1;
-                            while (hPos < hSecSz && hcuCstrs.count < 48) {
+                            while (hPos < hSecSz && hcuCstrs.count < 64) {
                                 vm_size_t hCurPg = ((vm_address_t)hSecPtr + hPos) >> 14;
                                 if (hCurPg != hLastPg) {
                                     uint8_t pk = 0;
@@ -5871,10 +5910,9 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                                 const char *hs = (const char *)(hSecPtr + hPos);
                                 size_t hlen = strnlen(hs, hSecSz - hPos);
                                 if (hlen > 2 && hlen < 96 &&
-                                    (strstr(hs, "HCU") != NULL || strstr(hs, "Comm") != NULL ||
-                                     strstr(hs, "Rect") != NULL || strstr(hs, "Tile") != NULL ||
-                                     strstr(hs, "tile") != NULL || strstr(hs, "Offset") != NULL ||
-                                     strstr(hs, "Transform") != NULL)) {
+                                    (strstr(hs, "HCU") != NULL || strstr(hs, "Interchange") != NULL ||
+                                     strstr(hs, "Tile") != NULL || strstr(hs, "tile") != NULL ||
+                                     strstr(hs, "HTPC") != NULL || strstr(hs, "Macro") != NULL)) {
                                     NSString *hns = [NSString stringWithUTF8String:hs];
                                     if (hns && ![hcuCstrs containsObject:hns]) [hcuCstrs addObject:hns];
                                 }
@@ -5882,10 +5920,11 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                             }
                         }
                     }
-                    [report appendFormat:@"  IOSA 27.3 rect/tileFmt: 420rect=[%@] bgraRect=[%@] compFmts=[%@] hcuCstrs=[%@]\n",
+                    [report appendFormat:@"  IOSA 27.3 rect/tileFmt: 420rect=[%@] bgraRect=[%@] compFmts=[%@] tileOff=[%@] hcuCstrs=[%@]\n",
                      s1RectHits.count ? [s1RectHits componentsJoinedByString:@","] : @"none",
                      bgraRectHits.count ? [bgraRectHits componentsJoinedByString:@","] : @"none",
                      compFmtHits.count ? [compFmtHits componentsJoinedByString:@","] : @"none",
+                     tileOffHits.count ? [tileOffHits componentsJoinedByString:@","] : @"none",
                      hcuCstrs.count ? [hcuCstrs componentsJoinedByString:@"|"] : @"none"];
                 }
                 io->serviceClose(m2C5);

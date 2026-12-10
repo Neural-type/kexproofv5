@@ -1397,7 +1397,7 @@
                 [report appendFormat:@"  IOFB sel85=[%@] sel78(t0..2)=[0x%x,0x%x,0x%x] sel79bc(t1..2)=[0x%x:%u,0x%x:%u]\n",
                  [s85Blk componentsJoinedByString:@","], r78t0, r78t1, r78t2, r79t1, cnt79t1, r79t2, cnt79t2];
 
-                // Probe IOMobileFramebuffer.framework swap symbols & main display handle (27.3b3 swap_submit_with_tags diff)
+                // Probe IOMobileFramebuffer.framework swap symbols & main display handle (27.3b3/24C5058a swap_submit_with_tags diff)
                 void *iomfbFw = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_LAZY);
                 if (iomfbFw) {
                     typedef kern_return_t (*kp_iomfb_main_fn)(void **);
@@ -1417,17 +1417,87 @@
                      fMain != NULL, fSwapCreate != NULL, fSwapSetLayer != NULL, fSwapSubmit != NULL, fSwapEnd != NULL,
                      (unsigned)mainKr, mainDisp, (unsigned)scKr, swapId, (unsigned)seKr];
                     typedef kern_return_t (*kp_iomfb_swap_begin_fn)(void *, uint32_t *);
+                    typedef kern_return_t (*kp_iomfb_swap_cancel_fn)(void *, uint32_t);
                     kp_iomfb_swap_begin_fn fSwapBegin = (kp_iomfb_swap_begin_fn)dlsym(iomfbFw, "IOMobileFramebufferSwapBegin");
                     void *fSwapWait = dlsym(iomfbFw, "IOMobileFramebufferSwapWait");
-                    void *fSwapCancel = dlsym(iomfbFw, "IOMobileFramebufferSwapCancel");
+                    kp_iomfb_swap_cancel_fn fSwapCancel = (kp_iomfb_swap_cancel_fn)dlsym(iomfbFw, "IOMobileFramebufferSwapCancel");
                     void *fSwapDirty = dlsym(iomfbFw, "IOMobileFramebufferSwapDirtyRegion");
                     void *fSwapStart = dlsym(iomfbFw, "IOMobileFramebufferSwapStart");
-                    uint32_t sbId = 0;
+                    uint32_t sbId = 0, sbId2 = 0;
                     kern_return_t sbKr = (mainKr == KERN_SUCCESS && mainDisp && fSwapBegin) ? fSwapBegin(mainDisp, &sbId) : (kern_return_t)0xe00002bd;
                     kern_return_t sbEndKr = (sbKr == KERN_SUCCESS && mainDisp && fSwapEnd) ? fSwapEnd(mainDisp, sbId) : (kern_return_t)0xe00002bd;
-                    [report appendFormat:@"  IOMFB swap27_3: syms=(begin=%d,wait=%d,cancel=%d,dirty=%d,start=%d) swapBegin=0x%x(id=%u) end=0x%x\n",
+                    kern_return_t sbKr2 = (mainKr == KERN_SUCCESS && mainDisp && fSwapBegin) ? fSwapBegin(mainDisp, &sbId2) : (kern_return_t)0xe00002bd;
+                    kern_return_t sbCanKr = (sbKr2 == KERN_SUCCESS && mainDisp && fSwapCancel) ? fSwapCancel(mainDisp, sbId2) : (kern_return_t)0xe00002bd;
+                    [report appendFormat:@"  IOMFB swap27_3: syms=(begin=%d,wait=%d,cancel=%d,dirty=%d,start=%d) swapBegin=0x%x(id=%u) end=0x%x cancel=(0x%x,id=%u->0x%x)\n",
                      fSwapBegin != NULL, fSwapWait != NULL, fSwapCancel != NULL, fSwapDirty != NULL, fSwapStart != NULL,
-                     (unsigned)sbKr, sbId, (unsigned)sbEndKr];
+                     (unsigned)sbKr, sbId, (unsigned)sbEndKr, (unsigned)sbKr2, sbId2, (unsigned)sbCanKr];
+
+                    // Scan extra IOMobileFramebufferSwap* symbols + externalMethod swap selectors on fbC (27.3b3 24C5058a blit/swap_submit_with_tags)
+                    const char *extraSwapSyms[] = {
+                        "IOMobileFramebufferSwapSetBlit",
+                        "IOMobileFramebufferSwapSetLayerList",
+                        "IOMobileFramebufferSwapSetDisplaySize",
+                        "IOMobileFramebufferSwapSetColorMatrix",
+                        "IOMobileFramebufferSwapSetGammaTable",
+                        "IOMobileFramebufferSwapSetTimestamp",
+                        "IOMobileFramebufferSwapSetDebugFlags",
+                        "IOMobileFramebufferSwapSetEventFlags",
+                        "IOMobileFramebufferSwapSetBackgroundColor",
+                        "IOMobileFramebufferSwapSetBrightness",
+                        "IOMobileFramebufferSwapSignal",
+                        "IOMobileFramebufferSwapWorkAvailable",
+                        "IOMobileFramebufferGetLayerDefaultSurface",
+                        "IOMobileFramebufferGetServiceObject",
+                        "IOMobileFramebufferGetID"
+                    };
+                    NSMutableArray<NSString *> *foundSwapSyms = [NSMutableArray array];
+                    for (size_t si = 0; si < sizeof(extraSwapSyms) / sizeof(extraSwapSyms[0]); si++) {
+                        if (dlsym(iomfbFw, extraSwapSyms[si]) != NULL) {
+                            [foundSwapSyms addObject:[NSString stringWithUTF8String:extraSwapSyms[si] + 21]];
+                        }
+                    }
+                    // Safe fbC swap-selector sweep using a live swapBegin id and 1..4 scalars / 32..512B structs
+                    uint32_t swId3 = 0;
+                    kern_return_t sbKr3 = (mainKr == KERN_SUCCESS && mainDisp && fSwapBegin) ? fSwapBegin(mainDisp, &swId3) : (kern_return_t)0xe00002bd;
+                    NSMutableArray<NSString *> *swapSelHits = [NSMutableArray array];
+                    if (sbKr3 == KERN_SUCCESS) {
+                        uint8_t stZero[512] = {0};
+                        const size_t stLens[] = { 32, 64, 128, 256, 512 };
+                        for (uint32_t sel = 0; sel <= 110 && swapSelHits.count < 32; sel++) {
+                            if (sel == 4 || sel == 7 || sel == 8 || sel == 18 || sel == 25 || sel == 72 || sel == 77 || sel == 80 || sel == 82 || sel == 91 || sel == 92 || sel == 98) continue;
+                            uint64_t scIn[4] = { (uint64_t)swId3, 0, 0, 0 };
+                            uint64_t scOut[4] = {0};
+                            uint32_t oc = 4;
+                            kern_return_t kr1 = io->callMethod(fbC, sel, scIn, 1, NULL, 0, scOut, &oc, NULL, NULL);
+                            if (kr1 != (kern_return_t)0xe00002c2 && kr1 != (kern_return_t)0xe00002c7) {
+                                [swapSelHits addObject:[NSString stringWithFormat:@"%u(1sc)=0x%x(oc=%u)", sel, (unsigned)kr1, oc]];
+                                continue;
+                            }
+                            oc = 4;
+                            kern_return_t kr2 = io->callMethod(fbC, sel, scIn, 2, NULL, 0, scOut, &oc, NULL, NULL);
+                            if (kr2 != (kern_return_t)0xe00002c2 && kr2 != (kern_return_t)0xe00002c7) {
+                                [swapSelHits addObject:[NSString stringWithFormat:@"%u(2sc)=0x%x(oc=%u)", sel, (unsigned)kr2, oc]];
+                                continue;
+                            }
+                            for (size_t li = 0; li < sizeof(stLens) / sizeof(stLens[0]); li++) {
+                                uint32_t *sp32 = (uint32_t *)stZero;
+                                sp32[0] = swId3;
+                                sp32[1] = 0;
+                                uint8_t stOut[128] = {0};
+                                size_t stOutSz = sizeof(stOut);
+                                kern_return_t krs = io->callMethod(fbC, sel, NULL, 0, stZero, stLens[li], NULL, NULL, stOut, &stOutSz);
+                                if (krs != (kern_return_t)0xe00002c2 && krs != (kern_return_t)0xe00002c7) {
+                                    [swapSelHits addObject:[NSString stringWithFormat:@"%u(st%zu)=0x%x(o=%zu)", sel, stLens[li], (unsigned)krs, stOutSz]];
+                                    break;
+                                }
+                            }
+                        }
+                        if (fSwapCancel) fSwapCancel(mainDisp, swId3);
+                        else if (fSwapEnd) fSwapEnd(mainDisp, swId3);
+                    }
+                    [report appendFormat:@"  IOMFB swap_extra: syms=[%@] fbSels=[%@]\n",
+                     foundSwapSyms.count ? [foundSwapSyms componentsJoinedByString:@","] : @"none",
+                     swapSelHits.count ? [swapSelHits componentsJoinedByString:@","] : @"none"];
                 }
 
                 io->serviceClose(fbC);

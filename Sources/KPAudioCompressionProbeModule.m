@@ -492,6 +492,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         void *cvH = dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", RTLD_LAZY);
 
         typedef OSStatus (*KPVTCompCreateFn)(CFAllocatorRef, int32_t, int32_t, uint32_t, CFDictionaryRef, CFDictionaryRef, CFAllocatorRef, void *, void *, CFTypeRef *);
+        typedef OSStatus (*KPVTCompPrepareFn)(CFTypeRef);
         typedef OSStatus (*KPVTCompEncodeFn)(CFTypeRef, CFTypeRef, KPCMTime, KPCMTime, CFDictionaryRef, void *, uint32_t *);
         typedef OSStatus (*KPVTCompCompleteFn)(CFTypeRef, KPCMTime);
         typedef void (*KPVTCompInvFn)(CFTypeRef);
@@ -510,6 +511,7 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
         typedef OSStatus (*KPCMSampleCreateFn)(CFAllocatorRef, CFTypeRef, Boolean, void *, void *, CFTypeRef, size_t, size_t, const KPCMSampleTimingInfo *, size_t, const size_t *, CFTypeRef *);
 
         KPVTCompCreateFn fnCompCreate = vtH ? (KPVTCompCreateFn)dlsym(vtH, "VTCompressionSessionCreate") : NULL;
+        KPVTCompPrepareFn fnCompPrepare = vtH ? (KPVTCompPrepareFn)dlsym(vtH, "VTCompressionSessionPrepareToEncodeFrames") : NULL;
         KPVTCompEncodeFn fnCompEncode = vtH ? (KPVTCompEncodeFn)dlsym(vtH, "VTCompressionSessionEncodeFrame") : NULL;
         KPVTCompCompleteFn fnCompComplete = vtH ? (KPVTCompCompleteFn)dlsym(vtH, "VTCompressionSessionCompleteFrames") : NULL;
         KPVTCompInvFn fnCompInv = vtH ? (KPVTCompInvFn)dlsym(vtH, "VTCompressionSessionInvalidate") : NULL;
@@ -698,38 +700,45 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
                 }
             }
             struct KPAveGeom { const char *tag; int32_t w, h; uint32_t codec; int delay; };
-            static const struct KPAveGeom aveCases[5] = {
+            static const struct KPAveGeom aveCases[6] = {
                 { "hevc_32k",   32768, 32768, 'hvc1', 16 },
                 { "hevc_65x32", 65536, 32768, 'hvc1', 16 },
                 { "hevc_16x65", 16384, 65536, 'hvc1', 32 },
                 { "avc_32k",    32768, 32768, 'avc1', 16 },
+                { "hevc_16x8",  16384,  8192, 'hvc1', 32 },
                 { "hevc_8x4",    8192,  4320, 'hvc1', 32 }
             };
             NSMutableArray<NSString *> *aveOvHits = [NSMutableArray array];
-            for (size_t ai = 0; ai < 5; ai++) {
+            for (size_t ai = 0; ai < 6; ai++) {
                 CFTypeRef csOv = NULL;
                 OSStatus ovSt = fnCompCreate(kCFAllocatorDefault, aveCases[ai].w, aveCases[ai].h, aveCases[ai].codec,
                                              NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csOv);
-                OSStatus ovProp = -1, ovEnc = -1;
+                OSStatus ovProp = -1, ovPrep = -1, ovEnc = -1;
                 if (ovSt == noErr && csOv) {
                     if (fnSetProp) {
                         ovProp = fnSetProp(csOv, CFSTR("AllowTemporalCompression"), kCFBooleanTrue);
+                        fnSetProp(csOv, CFSTR("AllowFrameReordering"), kCFBooleanTrue);
                         fnSetProp(csOv, CFSTR("RealTime"), kCFBooleanFalse);
                         fnSetProp(csOv, CFSTR("MaxFrameDelayCount"), (__bridge CFTypeRef)@(aveCases[ai].delay));
                     }
-                    if (ai == 4 && fnCompEncode && fnPixCreate) {
-                        CFTypeRef pb8x4 = NULL;
-                        if (fnPixCreate(kCFAllocatorDefault, 8192, 4320, 'x420', (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pb8x4) == noErr && pb8x4) {
+                    if (fnCompPrepare) {
+                        ovPrep = fnCompPrepare(csOv);
+                    }
+                    if ((ai == 4 || ai == 5) && fnCompEncode && fnPixCreate) {
+                        CFTypeRef pbOv = NULL;
+                        if (fnPixCreate(kCFAllocatorDefault, (size_t)aveCases[ai].w, (size_t)aveCases[ai].h, '420v',
+                                        (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pbOv) == noErr && pbOv) {
                             KPCMTime p0 = { 0, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
-                            ovEnc = fnCompEncode(csOv, pb8x4, p0, dur, NULL, NULL, NULL);
-                            if (fnCompComplete) fnCompComplete(csOv, invT);
-                            CFRelease(pb8x4);
+                            ovEnc = fnCompEncode(csOv, pbOv, p0, dur, NULL, NULL, NULL);
+                            if (ai == 5 && fnCompComplete) fnCompComplete(csOv, invT);
+                            CFRelease(pbOv);
                         }
                     }
                     if (fnCompInv) fnCompInv(csOv);
                     CFRelease(csOv);
                 }
-                [aveOvHits addObject:[NSString stringWithFormat:@"%s=(c=%d,p=%d,e=%d)", aveCases[ai].tag, (int)ovSt, (int)ovProp, (int)ovEnc]];
+                [aveOvHits addObject:[NSString stringWithFormat:@"%s=(c=%d,p=%d,pr=%d,e=%d)",
+                                      aveCases[ai].tag, (int)ovSt, (int)ovProp, (int)ovPrep, (int)ovEnc]];
             }
             [report appendFormat:@"  AVE2 27.3b2 ov: uc=[%@] sess=[%@]\n",
              [aveUcHits componentsJoinedByString:@","],
