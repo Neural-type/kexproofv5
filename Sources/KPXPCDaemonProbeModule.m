@@ -2452,7 +2452,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                             }
                                             // v5.0.116-149: st_nlink=2 + UF_COMPRESSED + nodst/same-dir/t4/decmpfs/raw/target-boundary variants
                                             {
-                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; BOOL forceChf; BOOL canUf; BOOL bigRaw; BOOL mode0Can; BOOL bigCan; BOOL canXa; BOOL roDirCan; BOOL big4kCan; BOOL hl2Can; BOOL symSrc; BOOL emptyCan; BOOL nodumpCan; BOOL twoAdd; BOOL appendCan; BOOL immutCan; BOOL cachesCan; BOOL big16kCan; BOOL postChf; BOOL symRealUf; int dpClass; BOOL big64kCan; BOOL zeroClaim; BOOL keepCanFd; BOOL keepCanRwFlock; BOOL badZlib; } n2uCases[102] = {
+                                                struct { const char *tag; BOOL useZlib; BOOL symDst; BOOL truncZero; BOOL preLinkDst; BOOL sameDirCan; BOOL noDecmp; BOOL useT4; BOOL skipChf; BOOL noAli; BOOL plainXa; BOOL roCan; BOOL docsCan; BOOL extraXa; BOOL forceChf; BOOL canUf; BOOL bigRaw; BOOL mode0Can; BOOL bigCan; BOOL canXa; BOOL roDirCan; BOOL big4kCan; BOOL hl2Can; BOOL symSrc; BOOL emptyCan; BOOL nodumpCan; BOOL twoAdd; BOOL appendCan; BOOL immutCan; BOOL cachesCan; BOOL big16kCan; BOOL postChf; BOOL symRealUf; int dpClass; BOOL big64kCan; BOOL zeroClaim; BOOL keepCanFd; BOOL keepCanRwFlock; BOOL badZlib; BOOL dirDst; BOOL roSrc; } n2uCases[106] = {
                                                     { "n2uf", NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO },
                                                     { "n2z3", YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO },
                                                     { "n2sym", YES, YES, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO },
@@ -2552,11 +2552,15 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     { "n2_dc_t3_ali_sym_rodir", YES, YES, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO },
                                                     { "n2_dc_t3_ali_append_post", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, YES, NO, 0, NO, NO, NO, NO, NO },
                                                     { "n2_dc_t3_ali_immut_post", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, YES, NO, 0, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_ali_nodump", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO },
-                                                    { "n2_dc_t3_ali_rodir_hl", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO }
+                                                    { "n2_dc_t3_ali_nodump", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ali_rodir_hl", YES, NO, NO, YES, NO, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ali_dir_dst", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO, YES, NO },
+                                                    { "n2_dc_t3_ali_16k_ro", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, 0, NO, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ali_64k_hl2", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, YES, NO, NO, NO, NO, NO, NO },
+                                                    { "n2_dc_t3_ali_ro_src", YES, NO, NO, YES, YES, NO, NO, YES, NO, NO, YES, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, NO, 0, NO, NO, NO, NO, NO, NO, YES }
                                                 };
                                                 NSString *docsDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] ?: NSTemporaryDirectory();
-                                                for (int ci = 0; ci < 102; ci++) {
+                                                for (int ci = 0; ci < 106; ci++) {
                                                     [KPLog.shared setBreadcrumb:[NSString stringWithFormat:@"xpc:rev:%s", n2uCases[ci].tag]];
                                                     NSString *uSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_src.txt", n2uCases[ci].tag]];
                                                     NSString *uAli = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_ali.txt", n2uCases[ci].tag]];
@@ -2659,13 +2663,16 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                     struct stat preCanSt = {0};
                                                     stat(uCan.fileSystemRepresentation, &preCanSt);
                                                     unlink(uAli.fileSystemRepresentation);
+                                                    rmdir(uDst.fileSystemRepresentation);
                                                     unlink(uDst.fileSystemRepresentation);
                                                     int aliRc = n2uCases[ci].noAli ? 0 : link(uSrc.fileSystemRepresentation, uAli.fileSystemRepresentation);
                                                     int dstRc = -1;
                                                     if (n2uCases[ci].preLinkDst) {
-                                                        dstRc = n2uCases[ci].symDst
-                                                            ? symlink(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation)
-                                                            : link(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation);
+                                                        dstRc = n2uCases[ci].dirDst
+                                                            ? mkdir(uDst.fileSystemRepresentation, 0755)
+                                                            : (n2uCases[ci].symDst
+                                                                ? symlink(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation)
+                                                                : link(uCan.fileSystemRepresentation, uDst.fileSystemRepresentation));
                                                     }
                                                     if (n2uCases[ci].postChf && n2uCases[ci].appendCan) {
                                                         chflags(uCan.fileSystemRepresentation, UF_APPEND);
@@ -2774,6 +2781,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         xaRc = setxattr(uSrc.fileSystemRepresentation, "user.kp5_test", exVal, strlen(exVal), 0, 0);
                                                     } else if (n2uCases[ci].forceChf && !n2uCases[ci].skipChf) {
                                                         chfRc = chflags(uSrc.fileSystemRepresentation, UF_COMPRESSED);
+                                                    }
+                                                    if (n2uCases[ci].roSrc) {
+                                                        chmod(uSrc.fileSystemRepresentation, 0444);
                                                     }
                                                     __block int uOk = 0; __block NSString *uErr = @"none"; __block NSString *uAddPath = @"nil";
                                                     int heldCanFd = n2uCases[ci].keepCanFd
@@ -2885,6 +2895,9 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         chmod(uCan.fileSystemRepresentation, 0644);
                                                     }
                                                     chflags(uSrc.fileSystemRepresentation, 0);
+                                                    if (n2uCases[ci].roSrc) {
+                                                        chmod(uSrc.fileSystemRepresentation, 0644);
+                                                    }
                                                     unlink(uSrc.fileSystemRepresentation);
                                                     if (n2uCases[ci].symSrc) {
                                                         NSString *uRealSrc = [liveStgPfx stringByAppendingPathComponent:[NSString stringWithFormat:@"kp5_%s_real_%d.txt", n2uCases[ci].tag, getpid()]];
@@ -2892,6 +2905,7 @@ static const KPXPCAPI *KPGetXPCAPI(void) {
                                                         unlink(uRealSrc.fileSystemRepresentation);
                                                     }
                                                     unlink(uAli.fileSystemRepresentation);
+                                                    rmdir(uDst.fileSystemRepresentation);
                                                     unlink(uDst.fileSystemRepresentation);
                                                     unlink(uCan.fileSystemRepresentation);
                                                     if (n2uCases[ci].hl2Can) unlink(uCan2.fileSystemRepresentation);
