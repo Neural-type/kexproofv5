@@ -5693,6 +5693,200 @@ static void KPReadIODataQueueEntries(uint64_t nqAddr,
                      (unsigned)h64HiKr, (unsigned)h64NegKr, (unsigned)asyncFlushKr,
                      moreKeyHits.count ? [moreKeyHits componentsJoinedByString:@","] : @"none",
                      isaAllKeys.count ? [isaAllKeys componentsJoinedByString:@"|"] : @"none"];
+
+                    // 27.3 AppleM2ScalerCSCDriver validateBufferRegions: sel[1] srcRect/dstRect (yOffset/xOffset) + compressed FourCC + HCU/Rect/Tile cstrings
+                    NSMutableArray<NSString *> *s1RectHits = [NSMutableArray array];
+                    {
+                        vm_size_t pgSzR = vm_page_size ? vm_page_size : 16384;
+                        vm_size_t backSz = pgSzR * 2;
+                        vm_address_t rPtr = 0, rAlias = 0;
+                        if (vm_allocate(mach_task_self(), &rPtr, backSz, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && rPtr) {
+                            vm_prot_t rCur = 0, rMax = 0;
+                            kern_return_t rRm = vm_remap(mach_task_self(), &rAlias, backSz, 0,
+                                                         VM_FLAGS_ANYWHERE | VM_FLAGS_RETURN_DATA_ADDR,
+                                                         mach_task_self(), rPtr, FALSE, &rCur, &rMax, VM_INHERIT_SHARE);
+                            vm_protect(mach_task_self(), rPtr + pgSzR, pgSzR, FALSE, VM_PROT_NONE);
+                            NSDictionary *r420Props = @{
+                                (__bridge NSString *)kIOSurfaceWidth: @64,
+                                (__bridge NSString *)kIOSurfaceHeight: @64,
+                                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                                (__bridge NSString *)kIOSurfaceAllocSize: @(pgSzR),
+                                @"IOSurfaceAddress": @((uint64_t)rPtr),
+                                @"IOSurfacePlaneInfo": @[
+                                    @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @4096 },
+                                    @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @8192, @"IOSurfacePlaneSize": @2048 }
+                                ]
+                            };
+                            IOSurfaceRef rDst = IOSurfaceCreate((__bridge CFDictionaryRef)r420Props);
+                            IOSurfaceRef rSrc = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                                (__bridge NSString *)kIOSurfaceWidth: @64,
+                                (__bridge NSString *)kIOSurfaceHeight: @64,
+                                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'420v'),
+                                @"IOSurfacePlaneInfo": @[
+                                    @{ @"IOSurfacePlaneWidth": @64, @"IOSurfacePlaneHeight": @64, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @0, @"IOSurfacePlaneSize": @4096 },
+                                    @{ @"IOSurfacePlaneWidth": @32, @"IOSurfacePlaneHeight": @32, @"IOSurfacePlaneBytesPerRow": @64, @"IOSurfacePlaneOffset": @4096, @"IOSurfacePlaneSize": @2048 }
+                                ]
+                            });
+                            if (rSrc && IOSurfaceLock(rSrc, 0, NULL) == KERN_SUCCESS) {
+                                void *sb = IOSurfaceGetBaseAddress(rSrc);
+                                size_t sSz = IOSurfaceGetAllocSize(rSrc);
+                                if (sb && sSz > 0) memset(sb, 0x5a, sSz);
+                                IOSurfaceUnlock(rSrc, 0, NULL);
+                            }
+                            if (rDst && rSrc && rRm == KERN_SUCCESS && rAlias) {
+                                uint32_t rSrcId = IOSurfaceGetID(rSrc);
+                                uint32_t rDstId = IOSurfaceGetID(rDst);
+                                struct KPRectCase { const char *tag; uint32_t sx, sy, sw, sh, dx, dy, dw, dh; };
+                                static const struct KPRectCase rc[6] = {
+                                    { "y0",    0,  0, 64, 64,  0,          0, 64, 64 },
+                                    { "dy32",  0,  0, 64, 64,  0,         32, 64, 64 },
+                                    { "dy192", 0,  0, 64, 64,  0,        192, 64, 64 },
+                                    { "dyNeg", 0,  0, 64, 64,  0, 0xffffffff, 64, 64 },
+                                    { "dx32",  0,  0, 64, 64, 32,          0, 64, 64 },
+                                    { "sy32",  0, 32, 64, 64,  0,          0, 64, 64 }
+                                };
+                                for (size_t ri = 0; ri < 6; ri++) {
+                                    memset((void *)rAlias, 0x11, backSz);
+                                    uint8_t s1R[432] = {0};
+                                    uint32_t *wR = (uint32_t *)s1R;
+                                    wR[0] = rSrcId; wR[1] = rDstId;
+                                    wR[0x40 / 4] = rc[ri].sx; wR[0x44 / 4] = rc[ri].sy;
+                                    wR[0x48 / 4] = rc[ri].sw; wR[0x4c / 4] = rc[ri].sh;
+                                    wR[0x60 / 4] = rc[ri].dx; wR[0x64 / 4] = rc[ri].dy;
+                                    wR[0x68 / 4] = rc[ri].dw; wR[0x6c / 4] = rc[ri].dh;
+                                    wR[0x70 / 4] = rc[ri].dw; wR[0x74 / 4] = rc[ri].dh;
+                                    kern_return_t rk = io->callMethod(m2C5, 1, NULL, 0, s1R, sizeof(s1R), NULL, NULL, NULL, NULL);
+                                    const uint8_t *ab = (const uint8_t *)rAlias;
+                                    size_t lo = SIZE_MAX, hi = 0, nz = 0, ovr = 0;
+                                    for (size_t bi = 0; bi < backSz; bi++) {
+                                        if (ab[bi] != 0x11) {
+                                            if (lo == SIZE_MAX) lo = bi;
+                                            hi = bi;
+                                            nz++;
+                                            if (bi >= 10240) ovr++;
+                                        }
+                                    }
+                                    [s1RectHits addObject:[NSString stringWithFormat:@"%s=0x%x(nz=%zu,lo=%zu,hi=%zu,ovr=%zu)",
+                                                           rc[ri].tag, (unsigned)rk, nz, lo == SIZE_MAX ? 0 : lo, hi, ovr]];
+                                }
+                            }
+                            if (rDst) CFRelease(rDst);
+                            if (rSrc) CFRelease(rSrc);
+                            if (rAlias) vm_deallocate(mach_task_self(), rAlias, backSz);
+                            vm_deallocate(mach_task_self(), rPtr, backSz);
+                        }
+                    }
+
+                    NSMutableArray<NSString *> *bgraRectHits = [NSMutableArray array];
+                    {
+                        vm_size_t pgSzB = vm_page_size ? vm_page_size : 16384;
+                        vm_size_t backSzB = pgSzB * 2;
+                        vm_address_t bPtr = 0, bAlias = 0;
+                        if (vm_allocate(mach_task_self(), &bPtr, backSzB, VM_FLAGS_ANYWHERE) == KERN_SUCCESS && bPtr) {
+                            vm_prot_t bCur = 0, bMax = 0;
+                            kern_return_t bRm = vm_remap(mach_task_self(), &bAlias, backSzB, 0,
+                                                         VM_FLAGS_ANYWHERE | VM_FLAGS_RETURN_DATA_ADDR,
+                                                         mach_task_self(), bPtr, FALSE, &bCur, &bMax, VM_INHERIT_SHARE);
+                            vm_protect(mach_task_self(), bPtr + pgSzB, pgSzB, FALSE, VM_PROT_NONE);
+                            IOSurfaceRef bDst = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                                (__bridge NSString *)kIOSurfaceWidth: @64,
+                                (__bridge NSString *)kIOSurfaceHeight: @64,
+                                (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+                                (__bridge NSString *)kIOSurfaceBytesPerRow: @256,
+                                (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+                                (__bridge NSString *)kIOSurfaceAllocSize: @(pgSzB),
+                                @"IOSurfaceAddress": @((uint64_t)bPtr)
+                            });
+                            if (bDst && bRm == KERN_SUCCESS && bAlias) {
+                                uint32_t bDstId = IOSurfaceGetID(bDst);
+                                struct KPBgraRect { const char *tag; uint32_t dy, dh; };
+                                static const struct KPBgraRect brc[3] = {
+                                    { "bg_dy32",  32, 64 },
+                                    { "bg_dy64",  64, 64 },
+                                    { "bg_dyNeg", 0xffffffff, 64 }
+                                };
+                                for (size_t bi = 0; bi < 3; bi++) {
+                                    memset((void *)bAlias, 0x11, backSzB);
+                                    uint8_t s1B[432] = {0};
+                                    uint32_t *wB = (uint32_t *)s1B;
+                                    wB[0] = liveSid; wB[1] = bDstId;
+                                    wB[0x48 / 4] = 64; wB[0x4c / 4] = 64;
+                                    wB[0x64 / 4] = brc[bi].dy;
+                                    wB[0x68 / 4] = 64; wB[0x6c / 4] = brc[bi].dh;
+                                    wB[0x70 / 4] = 64; wB[0x74 / 4] = brc[bi].dh;
+                                    kern_return_t bk = io->callMethod(m2C5, 1, NULL, 0, s1B, sizeof(s1B), NULL, NULL, NULL, NULL);
+                                    const uint8_t *ab = (const uint8_t *)bAlias;
+                                    size_t nz = 0, ovr = 0;
+                                    for (size_t off = 0; off < backSzB; off++) {
+                                        if (ab[off] != 0x11) { nz++; if (off >= pgSzB) ovr++; }
+                                    }
+                                    [bgraRectHits addObject:[NSString stringWithFormat:@"%s=0x%x(nz=%zu,ovr=%zu)", brc[bi].tag, (unsigned)bk, nz, ovr]];
+                                }
+                            }
+                            if (bDst) CFRelease(bDst);
+                            if (bAlias) vm_deallocate(mach_task_self(), bAlias, backSzB);
+                            vm_deallocate(mach_task_self(), bPtr, backSzB);
+                        }
+                    }
+
+                    NSMutableArray<NSString *> *compFmtHits = [NSMutableArray array];
+                    const uint32_t compFmts[] = {
+                        '&v10', '&v08', '&x20', '&42v', '&42f', '&b42', '&f42',
+                        'L008', 'L010', 'b32a', 'b64a', 'r408', 'v408', 'w30r',
+                        'R10k', 'x422', 'v210', '420f', '422v', '2vuy'
+                    };
+                    for (size_t fi = 0; fi < sizeof(compFmts) / sizeof(compFmts[0]); fi++) {
+                        uint32_t cf = compFmts[fi];
+                        IOSurfaceRef cDst = IOSurfaceCreate((__bridge CFDictionaryRef)@{
+                            (__bridge NSString *)kIOSurfaceWidth: @64,
+                            (__bridge NSString *)kIOSurfaceHeight: @64,
+                            (__bridge NSString *)kIOSurfacePixelFormat: @(cf)
+                        });
+                        if (cDst) {
+                            kern_return_t cKr = fTransfer ? fTransfer(accel, liveSurf, cDst, NULL, NULL, NULL, NULL) : (kern_return_t)0xe00002c7;
+                            if (cKr == KERN_SUCCESS || (cKr != (kern_return_t)0xe00002c7 && cKr != (kern_return_t)0xe00002c2)) {
+                                [compFmtHits addObject:[NSString stringWithFormat:@"%c%c%c%c=0x%x(pl=%zu,sz=%zu)",
+                                                        (char)(cf >> 24), (char)(cf >> 16), (char)(cf >> 8), (char)cf,
+                                                        (unsigned)cKr, IOSurfaceGetPlaneCount(cDst), IOSurfaceGetAllocSize(cDst)]];
+                            }
+                            CFRelease(cDst);
+                        }
+                    }
+
+                    NSMutableArray<NSString *> *hcuCstrs = [NSMutableArray array];
+                    if (isaDl.dli_fbase) {
+                        unsigned long hSecSz = 0;
+                        const uint8_t *hSecPtr = getsectiondata((const struct mach_header_64 *)isaDl.dli_fbase, "__TEXT", "__cstring", &hSecSz);
+                        uint8_t hChk0 = 0;
+                        if (hSecPtr && hSecSz > 0 && hSecSz < (1024 * 1024) && KPSafeReadU8((vm_address_t)hSecPtr, 0, &hChk0)) {
+                            size_t hPos = 0;
+                            vm_size_t hLastPg = (vm_size_t)-1;
+                            while (hPos < hSecSz && hcuCstrs.count < 48) {
+                                vm_size_t hCurPg = ((vm_address_t)hSecPtr + hPos) >> 14;
+                                if (hCurPg != hLastPg) {
+                                    uint8_t pk = 0;
+                                    if (!KPSafeReadU8((vm_address_t)hSecPtr, hPos, &pk)) break;
+                                    hLastPg = hCurPg;
+                                }
+                                const char *hs = (const char *)(hSecPtr + hPos);
+                                size_t hlen = strnlen(hs, hSecSz - hPos);
+                                if (hlen > 2 && hlen < 96 &&
+                                    (strstr(hs, "HCU") != NULL || strstr(hs, "Comm") != NULL ||
+                                     strstr(hs, "Rect") != NULL || strstr(hs, "Tile") != NULL ||
+                                     strstr(hs, "tile") != NULL || strstr(hs, "Offset") != NULL ||
+                                     strstr(hs, "Transform") != NULL)) {
+                                    NSString *hns = [NSString stringWithUTF8String:hs];
+                                    if (hns && ![hcuCstrs containsObject:hns]) [hcuCstrs addObject:hns];
+                                }
+                                hPos += hlen + 1;
+                            }
+                        }
+                    }
+                    [report appendFormat:@"  IOSA 27.3 rect/tileFmt: 420rect=[%@] bgraRect=[%@] compFmts=[%@] hcuCstrs=[%@]\n",
+                     s1RectHits.count ? [s1RectHits componentsJoinedByString:@","] : @"none",
+                     bgraRectHits.count ? [bgraRectHits componentsJoinedByString:@","] : @"none",
+                     compFmtHits.count ? [compFmtHits componentsJoinedByString:@","] : @"none",
+                     hcuCstrs.count ? [hcuCstrs componentsJoinedByString:@"|"] : @"none"];
                 }
                 io->serviceClose(m2C5);
             }

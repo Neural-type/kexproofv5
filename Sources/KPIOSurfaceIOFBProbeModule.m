@@ -1416,6 +1416,18 @@
                     [report appendFormat:@"  IOMFB fw: syms=(main=%d,sc=%d,sl=%d,ss=%d,se=%d) main=0x%x(%p) swapCreate=0x%x(id=%u) swapEnd=0x%x\n",
                      fMain != NULL, fSwapCreate != NULL, fSwapSetLayer != NULL, fSwapSubmit != NULL, fSwapEnd != NULL,
                      (unsigned)mainKr, mainDisp, (unsigned)scKr, swapId, (unsigned)seKr];
+                    typedef kern_return_t (*kp_iomfb_swap_begin_fn)(void *, uint32_t *);
+                    kp_iomfb_swap_begin_fn fSwapBegin = (kp_iomfb_swap_begin_fn)dlsym(iomfbFw, "IOMobileFramebufferSwapBegin");
+                    void *fSwapWait = dlsym(iomfbFw, "IOMobileFramebufferSwapWait");
+                    void *fSwapCancel = dlsym(iomfbFw, "IOMobileFramebufferSwapCancel");
+                    void *fSwapDirty = dlsym(iomfbFw, "IOMobileFramebufferSwapDirtyRegion");
+                    void *fSwapStart = dlsym(iomfbFw, "IOMobileFramebufferSwapStart");
+                    uint32_t sbId = 0;
+                    kern_return_t sbKr = (mainKr == KERN_SUCCESS && mainDisp && fSwapBegin) ? fSwapBegin(mainDisp, &sbId) : (kern_return_t)0xe00002bd;
+                    kern_return_t sbEndKr = (sbKr == KERN_SUCCESS && mainDisp && fSwapEnd) ? fSwapEnd(mainDisp, sbId) : (kern_return_t)0xe00002bd;
+                    [report appendFormat:@"  IOMFB swap27_3: syms=(begin=%d,wait=%d,cancel=%d,dirty=%d,start=%d) swapBegin=0x%x(id=%u) end=0x%x\n",
+                     fSwapBegin != NULL, fSwapWait != NULL, fSwapCancel != NULL, fSwapDirty != NULL, fSwapStart != NULL,
+                     (unsigned)sbKr, sbId, (unsigned)sbEndKr];
                 }
 
                 io->serviceClose(fbC);

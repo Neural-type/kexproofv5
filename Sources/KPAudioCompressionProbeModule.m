@@ -678,6 +678,62 @@ static OSStatus KPAC3InputDataProc(AudioConverterRef inAudioConverter,
             [report appendFormat:@"  AVE2 27.3b2: 4k=(%d,enc=%d) 8kW=(%d,enc=%d) 8kH=%d undrain=(%d,enc=%d) x420_4k=(%d,%d,nc=%d)\n",
              (int)c4k, (int)c4kEnc, (int)c8kW, (int)c8kWEnc, (int)c8kH, (int)cDrain, (int)undrainEnc,
              (int)c4k10, (int)c4k10Enc, (int)cNonContig];
+
+            // 27.3b1->b2 AppleAVE2 DPB/MCTFOutput overflow + AppleAVE2Driver ucType 0..8 sweep
+            NSMutableArray<NSString *> *aveUcHits = [NSMutableArray array];
+            const KPIOConnectSyms *aveIo = KPLoadIOKitSymbols();
+            if (aveIo && aveIo->serviceMatching && aveIo->getMatchingService && aveIo->serviceOpen && aveIo->serviceClose && aveIo->objectRelease) {
+                CFMutableDictionaryRef aveMatch = aveIo->serviceMatching("AppleAVE2Driver");
+                io_object_t aveSvc = aveMatch ? aveIo->getMatchingService(0, aveMatch) : 0;
+                if (aveSvc) {
+                    for (uint32_t ut = 0; ut <= 8; ut++) {
+                        kp_io_connect_t aveConn = 0;
+                        kern_return_t aKr = aveIo->serviceOpen(aveSvc, mach_task_self(), ut, &aveConn);
+                        [aveUcHits addObject:[NSString stringWithFormat:@"t%u=0x%x", ut, (unsigned)aKr]];
+                        if (aKr == KERN_SUCCESS && aveConn) aveIo->serviceClose(aveConn);
+                    }
+                    aveIo->objectRelease(aveSvc);
+                } else {
+                    [aveUcHits addObject:@"nf"];
+                }
+            }
+            struct KPAveGeom { const char *tag; int32_t w, h; uint32_t codec; int delay; };
+            static const struct KPAveGeom aveCases[5] = {
+                { "hevc_32k",   32768, 32768, 'hvc1', 16 },
+                { "hevc_65x32", 65536, 32768, 'hvc1', 16 },
+                { "hevc_16x65", 16384, 65536, 'hvc1', 32 },
+                { "avc_32k",    32768, 32768, 'avc1', 16 },
+                { "hevc_8x4",    8192,  4320, 'hvc1', 32 }
+            };
+            NSMutableArray<NSString *> *aveOvHits = [NSMutableArray array];
+            for (size_t ai = 0; ai < 5; ai++) {
+                CFTypeRef csOv = NULL;
+                OSStatus ovSt = fnCompCreate(kCFAllocatorDefault, aveCases[ai].w, aveCases[ai].h, aveCases[ai].codec,
+                                             NULL, NULL, kCFAllocatorDefault, NULL, NULL, &csOv);
+                OSStatus ovProp = -1, ovEnc = -1;
+                if (ovSt == noErr && csOv) {
+                    if (fnSetProp) {
+                        ovProp = fnSetProp(csOv, CFSTR("AllowTemporalCompression"), kCFBooleanTrue);
+                        fnSetProp(csOv, CFSTR("RealTime"), kCFBooleanFalse);
+                        fnSetProp(csOv, CFSTR("MaxFrameDelayCount"), (__bridge CFTypeRef)@(aveCases[ai].delay));
+                    }
+                    if (ai == 4 && fnCompEncode && fnPixCreate) {
+                        CFTypeRef pb8x4 = NULL;
+                        if (fnPixCreate(kCFAllocatorDefault, 8192, 4320, 'x420', (__bridge CFDictionaryRef)@{ @"IOSurfaceProperties": @{} }, &pb8x4) == noErr && pb8x4) {
+                            KPCMTime p0 = { 0, 30, 1, 0 }, dur = { 1, 30, 1, 0 }, invT = { 0, 0, 0, 0 };
+                            ovEnc = fnCompEncode(csOv, pb8x4, p0, dur, NULL, NULL, NULL);
+                            if (fnCompComplete) fnCompComplete(csOv, invT);
+                            CFRelease(pb8x4);
+                        }
+                    }
+                    if (fnCompInv) fnCompInv(csOv);
+                    CFRelease(csOv);
+                }
+                [aveOvHits addObject:[NSString stringWithFormat:@"%s=(c=%d,p=%d,e=%d)", aveCases[ai].tag, (int)ovSt, (int)ovProp, (int)ovEnc]];
+            }
+            [report appendFormat:@"  AVE2 27.3b2 ov: uc=[%@] sess=[%@]\n",
+             [aveUcHits componentsJoinedByString:@","],
+             [aveOvHits componentsJoinedByString:@","]];
         }
 
         // AppleAVD bounds: feed real AVE2-captured CMFormatDescriptionRef + IDR, short slice, oversized AVCC NAL len, cross-codec & multi-slice (27.3b2 validateFields)
